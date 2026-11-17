@@ -1,0 +1,402 @@
+use crate::inbox;
+use crate::ipc;
+use crate::model;
+use serde_json::{json, Value};
+use std::io::{self, BufReader, BufWriter, Read, Write};
+#[cfg(test)]
+use std::io::Cursor;
+
+/// Largest message the host accepts (Chrome allows 64 MiB, a request is tiny).
+const MAX_MESSAGE_BYTES: u32 = 8 * 1024 * 1024;
+
+/// The name the browser uses to reach the host.
+pub const HOST_NAME: &str = "com.flowget.host";
+
+/// The id of the extension. It is pinned by the key in its manifest, so it
+/// never changes and the host manifest can list it exactly.
+pub const EXTENSION_ID: &str = "lipnnafdccpiiccngcfnmcadeapcolah";
+
+/// Native messaging protocol (Chrome / Edge / Firefox): a 4-byte little-endian
+/// unsigned length prefix followed by a UTF-8 JSON string. Responses use the same
+/// framing, and must be flushed before the host exits.
+fn read_message<R: Read>(r: &mut R) -> io::Result<Option<Value>> {
+    let mut len_buf = [0u8; 4];
+    let got = read_full(r, &mut len_buf)?;
+    if got == 0 {
+        // EOF
+        return Ok(None);
+    }
+    let len = u32::from_le_bytes([len_buf[0], len_buf[1], len_buf[2], len_buf[3]]);
+    if len > MAX_MESSAGE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "native host: message too large",
+        ));
+    }
+    let mut buf = vec![0u8; len as usize];
+    let mut read = 0usize;
+    while read < buf.len() {
+        let r = r.read(&mut buf[read..])?;
+        if r == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "native host: truncated message",
+            ));
+        }
+        read += r;
+    }
+    let text = String::from_utf8(buf)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("native host: bad json: {e}"),
+        )
+    })?;
+    if v.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(v))
+}
+
+fn read_full<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<usize> {
+    let mut total = 0usize;
+    while total < buf.len() {
+        let n = r.read(&mut buf[total..])?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    Ok(total)
+}
+
+fn write_message<W: Write>(w: &mut W, v: &Value) -> io::Result<()> {
+    let text = serde_json::to_string(v)?;
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(4 + bytes.len());
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+    w.write_all(&out)?;
+    w.flush()?;
+    Ok(())
+}
+
+/// Leaves the download in the inbox and starts the desktop app, so the app
+/// picks it up (it owns the download list and decides what starts).
+fn queue_in_inbox(capture_id: &str, msg: &Value) -> Value {
+    let url = msg.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if url.is_empty() {
+        return json!({ "status": "error", "message": "missing url" });
+    }
+    let filename = msg.get("filename").and_then(|v| v.as_str()).unwrap_or("");
+    let referrer = msg.get("referrer").and_then(|v| v.as_str()).unwrap_or("");
+    if let Err(err) = inbox::write_entry(capture_id, url, filename, referrer) {
+        return json!({
+            "status": "error",
+            "message": format!("could not queue the download: {err}")
+        });
+    }
+    // The app is closed: open it so the download starts right away.
+    start_gui(&["--show"]);
+    json!({
+        "status": "ok",
+        "action": "download",
+        "queued": capture_id,
+        "delivered": "queue",
+    })
+}
+
+/// Starts the desktop application. The standard streams are detached so the
+/// child can never write into the browser's native messaging pipe.
+fn start_gui(args: &[&str]) {
+    let Some(exe) = ipc::gui_exe_path() else {
+        return;
+    };
+    use std::process::{Command, Stdio};
+    let _ = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+/// Hands the command to the running desktop app. Falls back to the inbox when
+/// nothing is running or the app did not answer, so a capture is never lost.
+fn handle_download(msg: &Value) -> Value {
+    let url = msg.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    if url.trim().is_empty() {
+        return json!({ "status": "error", "message": "missing url" });
+    }
+
+    // The id travels with the capture: if the command has to be queued as
+    // well, the app recognises it and does not add it twice.
+    let capture_id = inbox::new_capture_id();
+    let mut command = msg.clone();
+    if let Some(object) = command.as_object_mut() {
+        object.insert("capture_id".to_string(), json!(capture_id.clone()));
+    }
+
+    match ipc::send_to_app(&command) {
+        Ok(Some(mut response)) => {
+            let status = response.get("status").and_then(|v| v.as_str()).unwrap_or("");
+            if status == "ok" {
+                if let Some(obj) = response.as_object_mut() {
+                    obj.insert("delivered".to_string(), json!("app"));
+                    obj.insert("capture_id".to_string(), json!(capture_id));
+                }
+                return response;
+            }
+            // The app refused the link for good (an invalid address): there is
+            // no point in queueing it.
+            if response
+                .get("rejected")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                return response;
+            }
+            // The app did not answer: queue the capture so it is not lost.
+            let queued = queue_in_inbox(&capture_id, &command);
+            if queued.get("status").and_then(|v| v.as_str()) == Some("ok") {
+                return queued;
+            }
+            response
+        }
+        // Nothing answered. The app may still be starting up, so it is waited
+        // for a moment before the capture is queued and a second copy of the
+        // app is started.
+        _ => {
+            if ipc::wait_for_app(std::time::Duration::from_secs(3)) {
+                if let Ok(Some(mut response)) = ipc::send_to_app(&command) {
+                    if response.get("status").and_then(|v| v.as_str()) == Some("ok") {
+                        if let Some(obj) = response.as_object_mut() {
+                            obj.insert("delivered".to_string(), json!("app"));
+                            obj.insert("capture_id".to_string(), json!(capture_id));
+                        }
+                        return response;
+                    }
+                }
+            }
+            queue_in_inbox(&capture_id, &command)
+        }
+    }
+}
+
+/// Sends the command to the app. It is tried a few times: the app may still
+/// be starting up, and a browser that asks too early would think the app is
+/// closed.
+fn send_to_app_waiting(msg: &Value) -> Option<Value> {
+    for attempt in 0..3 {
+        if let Ok(Some(response)) = ipc::send_to_app(msg) {
+            if response.get("status").and_then(|v| v.as_str()) == Some("ok") {
+                return Some(response);
+            }
+        }
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+        }
+    }
+    None
+}
+
+fn handle_sniff_media(msg: &Value) -> Value {
+    let url = msg.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    if url.trim().is_empty() {
+        return json!({ "status": "error", "message": "missing url" });
+    }
+    // Prefer the running instance: it already owns the window and the state.
+    if let Some(response) = send_to_app_waiting(msg) {
+        return response;
+    }
+    // Nothing running: start the app with the page to scan.
+    start_gui(&["--sniff-media", url]);
+    json!({
+        "status": "ok",
+        "action": "sniff_media",
+        "message": "Media sniffing started",
+        "delivered": "app"
+    })
+}
+
+fn handle_show(msg: &Value) -> Value {
+    // Ask the running instance to show its window instead of opening a second
+    // copy of the app (two copies would fight over the state file).
+    if let Some(response) = send_to_app_waiting(msg) {
+        return response;
+    }
+    start_gui(&["--show"]);
+    json!({ "status": "ok", "action": "show" })
+}
+
+fn handle_ping(msg: &Value) -> Value {
+    if let Some(response) = send_to_app_waiting(msg) {
+        return response;
+    }
+    // The app did not answer: it is closed (or it is still starting up).
+    let path = ipc::ipc_port_path();
+    log_command(&format!(
+        "the app did not answer (port file {} exists: {})",
+        path.display(),
+        path.exists()
+    ));
+    json!({
+        "status": "ok",
+        "action": "pong",
+        "version": env!("CARGO_PKG_VERSION"),
+        "running": false
+    })
+}
+
+fn handle_status(msg: &Value) -> Value {
+    if let Some(response) = send_to_app_waiting(msg) {
+        return response;
+    }
+    let state = model::load_state_raw().unwrap_or_default();
+    let active = state
+        .downloads
+        .iter()
+        .filter(|d| d.status == model::Status::Downloading)
+        .count();
+    let queued = state
+        .downloads
+        .iter()
+        .filter(|d| d.status == model::Status::Queued)
+        .count();
+    json!({
+        "status": "ok",
+        "action": "status",
+        "downloads_total": state.downloads.len(),
+        "downloads_active": active,
+        "downloads_queued": queued,
+        "running": false
+    })
+}
+
+fn handle_about(_msg: &Value) -> Value {
+    json!({
+        "status": "ok",
+        "action": "about",
+        "name": "FlowGet",
+        "version": env!("CARGO_PKG_VERSION"),
+        "description": "FlowGet native messaging host"
+    })
+}
+
+/// The settings of the browser bridge live in the app. When the app is
+/// closed they are read from the state file, so the extension always shows
+/// the same values.
+fn handle_get_settings(msg: &Value) -> Value {
+    if let Ok(Some(response)) = ipc::send_to_app(msg) {
+        if response.get("status").and_then(|v| v.as_str()) == Some("ok") {
+            return response;
+        }
+    }
+    let settings = model::load_browser_settings().unwrap_or_default();
+    json!({
+        "status": "ok",
+        "action": "get_settings",
+        "settings": settings,
+        "host_name": HOST_NAME,
+        "running": false
+    })
+}
+
+/// Only the running app may change the settings: it owns them.
+fn handle_set_settings(msg: &Value) -> Value {
+    match ipc::send_to_app(msg) {
+        Ok(Some(response)) => response,
+        _ => json!({
+            "status": "error",
+            "message": "The FlowGet app is not running."
+        }),
+    }
+}
+
+/// Writes one line to the browser log, so the user can see what the browser
+/// asked for and what the answer was.
+fn log_command(line: &str) {
+    let path = model::browser_log_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    // Rotate by renaming, so a concurrent writer never loses a line.
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > 64 * 1024 {
+            let _ = std::fs::rename(&path, path.with_extension("log.old"));
+        }
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        use std::io::Write;
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let _ = writeln!(file, "[{stamp}] {line}");
+    }
+}
+
+/// Reads one message from the browser, answers it, and ends.
+///
+/// The browser starts a **new host process for every message** and keeps the
+/// pipe of the input open while it waits for the answer. A host that waits
+/// for a second message therefore never ends, and the browser never gets its
+/// answer: the extension waits forever and nothing happens. So the host
+/// reads exactly one message, writes the answer, flushes it and exits.
+pub fn run_native_host() -> io::Result<()> {
+    let stdin = std::io::stdin();
+    let handle = stdin.lock();
+    let mut reader = BufReader::new(handle);
+    let stdout = std::io::stdout();
+    let mut writer = BufWriter::new(stdout.lock());
+
+    let Some(msg) = read_message(&mut reader)? else {
+        return Ok(());
+    };
+    let action = msg.get("action").and_then(|v| v.as_str()).unwrap_or("?");
+    let response = match action {
+        "download" => handle_download(&msg),
+        "sniff_media" => handle_sniff_media(&msg),
+        "show" => handle_show(&msg),
+        "ping" => handle_ping(&msg),
+        "status" => handle_status(&msg),
+        "about" => handle_about(&msg),
+        "get_settings" => handle_get_settings(&msg),
+        "set_settings" => handle_set_settings(&msg),
+        _ => json!({ "status": "error", "message": "unknown action" })
+    };
+    log_command(&format!(
+        "{action} -> {}",
+        response
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("?")
+    ));
+    write_message(&mut writer, &response)?;
+    writer.flush()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_messaging_framing_roundtrip() {
+        let mut buf = Vec::new();
+        let v = json!({ "action": "download", "url": "https://example.com/movie.zip" });
+        write_message(&mut buf, &v).unwrap();
+        let mut cur = Cursor::new(buf.clone());
+        let got = read_message(&mut cur).unwrap().unwrap();
+        assert_eq!(got["action"].as_str().unwrap(), "download");
+        assert_eq!(
+            got["url"].as_str().unwrap(),
+            "https://example.com/movie.zip"
+        );
+        // EOF now (empty cursor => EOF).
+        let mut cur2 = Cursor::new(Vec::<u8>::new());
+        assert!(read_message(&mut cur2).unwrap().is_none());
+    }
+}

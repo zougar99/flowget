@@ -1,0 +1,9434 @@
+use crate::engine::{self, GrabFilter, GrabLink, LiveStatus, TaskRuntime};
+use crate::i18n::Locale;
+use crate::media_merge::{self, DashPair};
+use crate::model::*;
+use crate::torrent;
+use chrono::Timelike;
+use eframe::egui::{
+    self, Align, Align2, Color32, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2,
+};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use tray_icon::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    Icon, TrayIcon, TrayIconBuilder,
+};
+
+struct ClipboardMonitor {
+    last_content: String,
+    enabled: bool,
+    check_interval: Duration,
+    last_check: Instant,
+}
+
+impl Default for ClipboardMonitor {
+    fn default() -> Self {
+        Self {
+            last_content: String::new(),
+            enabled: true,
+            check_interval: Duration::from_millis(500),
+            last_check: Instant::now(),
+        }
+    }
+}
+
+impl ClipboardMonitor {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            ..Default::default()
+        }
+    }
+
+    /// Reads the text of the Windows clipboard.
+    ///
+    /// The clipboard is asked directly (instead of waiting for a paste inside
+    /// the window), so a link that is copied in another program is noticed —
+    /// the way FlowGet offers to download it.
+    fn system_clipboard_text() -> Option<String> {
+        #[cfg(target_os = "windows")]
+        {
+            use std::ffi::c_void;
+            extern "system" {
+                fn OpenClipboard(hwnd: *mut c_void) -> i32;
+                fn CloseClipboard() -> i32;
+                fn GetClipboardData(format: u32) -> *mut c_void;
+                fn GlobalLock(handle: *mut c_void) -> *mut u16;
+                fn GlobalUnlock(handle: *mut c_void) -> i32;
+                fn IsClipboardFormatAvailable(format: u32) -> i32;
+            }
+            const CF_UNICODETEXT: u32 = 13;
+
+            unsafe {
+                // Another program may hold the clipboard for a moment.
+                let mut opened = false;
+                for _ in 0..6 {
+                    if OpenClipboard(std::ptr::null_mut()) != 0 {
+                        opened = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if !opened {
+                    return None;
+                }
+                let mut result = None;
+                if IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 {
+                    let handle = GetClipboardData(CF_UNICODETEXT);
+                    if !handle.is_null() {
+                        let text = GlobalLock(handle);
+                        if !text.is_null() {
+                            let mut length = 0usize;
+                            while *text.add(length) != 0 {
+                                length += 1;
+                            }
+                            let slice = std::slice::from_raw_parts(text, length);
+                            result = Some(String::from_utf16_lossy(slice));
+                            GlobalUnlock(handle);
+                        }
+                    }
+                }
+                CloseClipboard();
+                result
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            None
+        }
+    }
+
+    fn check(&mut self, _ctx: &egui::Context) -> Option<String> {
+        if !self.enabled || self.last_check.elapsed() < self.check_interval {
+            return None;
+        }
+        self.last_check = Instant::now();
+
+        let text = Self::system_clipboard_text()?;
+        let trimmed = text.trim().to_string();
+        if !trimmed.is_empty() && trimmed != self.last_content && is_web_url(&trimmed) {
+            self.last_content = trimmed.clone();
+            return Some(trimmed);
+        }
+        None
+    }
+
+    /// A link that the app copied itself is not offered again.
+    fn ignore(&mut self, text: &str) {
+        self.last_content = text.trim().to_string();
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+}
+
+/// True when the dark theme is on. The painted parts of the window follow it.
+static DARK_MODE: AtomicBool = AtomicBool::new(false);
+/// The colour of the text in the window.
+fn text_color() -> Color32 {
+    if DARK_MODE.load(Ordering::Relaxed) {
+        Color32::from_rgb(0xE7, 0xEA, 0xF0)
+    } else {
+        TEXT
+    }
+}
+
+/// The soft accent (the chosen row, the chosen category).
+fn accent_soft_color(theme: Theme) -> Color32 {
+    match theme {
+        Theme::Light => ACCENT_SOFT,
+        Theme::Dark => Color32::from_rgb(0x24, 0x26, 0x42),
+    }
+}
+
+/// The colour of the accent text (the column that is sorted).
+fn accent_text_color() -> Color32 {
+    if DARK_MODE.load(Ordering::Relaxed) {
+        Color32::from_rgb(0xA5, 0xB4, 0xFC)
+    } else {
+        ACCENT_DARK
+    }
+}
+
+/// The colour of the quiet text in the window.
+fn muted_color() -> Color32 {
+    if DARK_MODE.load(Ordering::Relaxed) {
+        Color32::from_rgb(0x94, 0x9D, 0xAE)
+    } else {
+        MUTED
+    }
+}
+
+fn is_web_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// True when the file is an archive that the app can open.
+fn is_archive(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("zip")
+    )
+}
+
+/// The folder where an archive is opened: a folder of its own, next to it.
+fn extract_folder(path: &Path) -> PathBuf {
+    let name = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "archive".to_string());
+    let parent = path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    parent.join(format!("{name}_extracted"))
+}
+
+/// "just now", "3 minutes ago", ...
+fn describe_ago(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs();
+    if seconds < 5 {
+        "just now".to_string()
+    } else if seconds < 60 {
+        format!("{seconds} seconds ago")
+    } else if seconds < 3600 {
+        let minutes = seconds / 60;
+        format!("{minutes} minute{} ago", if minutes == 1 { "" } else { "s" })
+    } else {
+        let hours = seconds / 3600;
+        format!("{hours} hour{} ago", if hours == 1 { "" } else { "s" })
+    }
+}
+
+const BG: Color32 = Color32::from_rgb(0xF6, 0xF8, 0xFB);
+const WHITE: Color32 = Color32::WHITE;
+
+fn panel_fill(theme: Theme) -> Color32 {
+    match theme {
+        Theme::Light => BG,
+        Theme::Dark => Color32::from_rgb(0x0F, 0x11, 0x17),
+    }
+}
+
+fn card_fill(theme: Theme) -> Color32 {
+    match theme {
+        Theme::Light => WHITE,
+        Theme::Dark => Color32::from_rgb(0x17, 0x1A, 0x22),
+    }
+}
+
+fn card_text(theme: Theme) -> Color32 {
+    match theme {
+        Theme::Light => TEXT,
+        Theme::Dark => Color32::from_rgb(0xE7, 0xEA, 0xF0),
+    }
+}
+
+fn card_muted(theme: Theme) -> Color32 {
+    match theme {
+        Theme::Light => MUTED,
+        Theme::Dark => Color32::from_rgb(0x9A, 0xA3, 0xB4),
+    }
+}
+
+fn card_border(theme: Theme) -> Color32 {
+    match theme {
+        Theme::Light => BORDER,
+        Theme::Dark => Color32::from_rgb(0x26, 0x2B, 0x36),
+    }
+}
+
+fn menu_fill(theme: Theme) -> Color32 {
+    match theme {
+        Theme::Light => MENU_BG,
+        Theme::Dark => Color32::from_rgb(0x1B, 0x1F, 0x28),
+    }
+}
+
+fn sidebar_fill(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0x12, 0x14, 0x1C)
+    } else {
+        SIDEBAR
+    }
+}
+
+fn toolbar_fill(theme: Theme) -> Color32 {
+    match theme {
+        Theme::Light => WHITE,
+        Theme::Dark => Color32::from_rgb(0x17, 0x1A, 0x22),
+    }
+}
+
+fn status_bar_fill(theme: Theme) -> Color32 {
+    match theme {
+        Theme::Light => Color32::from_rgb(0xF1, 0xF5, 0xF9),
+        Theme::Dark => Color32::from_rgb(0x13, 0x16, 0x1D),
+    }
+}
+
+fn table_header_fill(theme: Theme) -> Color32 {
+    match theme {
+        Theme::Light => Color32::from_rgb(0xF8, 0xFA, 0xFC),
+        Theme::Dark => Color32::from_rgb(0x1B, 0x1F, 0x28),
+    }
+}
+
+fn grid_fill(theme: Theme) -> Color32 {
+    match theme {
+        Theme::Light => GRID,
+        Theme::Dark => Color32::from_rgb(0x24, 0x29, 0x33),
+    }
+}
+
+const SIDEBAR: Color32 = Color32::from_rgb(0xF8, 0xFA, 0xFC);
+const MENU_BG: Color32 = Color32::from_rgb(0xF1, 0xF5, 0xF9);
+const BORDER: Color32 = Color32::from_rgb(0xE3, 0xE8, 0xEF);
+const GRID: Color32 = Color32::from_rgb(0xEE, 0xF2, 0xF7);
+const TEXT: Color32 = Color32::from_rgb(0x0F, 0x17, 0x2A);
+const MUTED: Color32 = Color32::from_rgb(0x64, 0x74, 0x8B);
+const ACCENT: Color32 = Color32::from_rgb(0x4F, 0x46, 0xE5);
+const ACCENT_DARK: Color32 = Color32::from_rgb(0x43, 0x3B, 0xC9);
+const ACCENT_SOFT: Color32 = Color32::from_rgb(0xEE, 0xF0, 0xFE);
+const GREEN: Color32 = Color32::from_rgb(0x0E, 0x9F, 0x6E);
+const AMBER: Color32 = Color32::from_rgb(0xD9, 0x83, 0x04);
+const RED: Color32 = Color32::from_rgb(0xDC, 0x26, 0x3C);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    All,
+    Unfinished,
+    Finished,
+    Queued,
+    Category(Category),
+    /// The downloads that failed.
+    Failed,
+    /// The big files (more than 100 MB).
+    Big,
+    /// The downloads of today.
+    Today,
+    /// The downloads of a given order (high, normal, low).
+    Priority(Priority),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SortKey {
+    Manual,
+    Name,
+    Status,
+    Size,
+    Progress,
+    Speed,
+    Eta,
+    Priority,
+}
+
+impl SortKey {
+    fn label(self) -> &'static str {
+        match self {
+            SortKey::Manual => "manual order",
+            SortKey::Name => "name",
+            SortKey::Status => "status",
+            SortKey::Size => "size",
+            SortKey::Progress => "progress",
+            SortKey::Speed => "speed",
+            SortKey::Eta => "time left",
+            SortKey::Priority => "priority",
+        }
+    }
+}
+
+impl Filter {
+    fn title(self) -> &'static str {
+        match self {
+            Filter::All => "All Downloads",
+            Filter::Unfinished => "Unfinished",
+            Filter::Finished => "Finished",
+            Filter::Queued => "Queued",
+            Filter::Category(c) => c.label(),
+            Filter::Failed => "Failed",
+            Filter::Big => "Big files",
+            Filter::Today => "Today",
+            Filter::Priority(_) => "Priority",
+        }
+    }
+
+    fn matches(self, d: &Download) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Unfinished => d.status.is_unfinished(),
+            Filter::Finished => d.status == Status::Complete,
+            Filter::Queued => d.status == Status::Queued,
+            Filter::Category(c) => d.category == c,
+            Filter::Failed => d.status == Status::Error,
+            Filter::Big => d.total_bytes >= 100 * 1024 * 1024,
+            Filter::Today => {
+                let day = chrono::Local::now().date_naive();
+                let added = chrono::DateTime::from_timestamp(d.added_at, 0)
+                    .map(|at| at.date_naive())
+                    .unwrap_or(day);
+                added == day
+            }
+            Filter::Priority(p) => d.priority == p,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    AddUrl,
+    StartSelected,
+    PauseSelected,
+    RemoveSelected,
+    StartAll,
+    PauseAll,
+    RemoveFinished,
+    Options,
+    Browser,
+    Scheduler,
+    Grabber,
+    MediaSniffer,
+    FileInfo,
+    Stats,
+    About,
+    Quit,
+    SetFilter(Filter),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowAction {
+    OpenFile,
+    OpenFolder,
+    CopyLink,
+    ToggleRun,
+    Remove,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum RowMenu {
+    OpenFile,
+    OpenFolder,
+    CopyLink,
+    FileInfo,
+    ToggleRun,
+    SetPriority(Priority),
+    SetLimit(u32),
+    ScheduleLater,
+    MoveUp,
+    MoveDown,
+    MoveTop,
+    Remove,
+}
+
+/// The pages of the preferences window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrefTab {
+    General,
+    Downloads,
+    Categories,
+    Columns,
+    Lists,
+    Network,
+}
+
+impl PrefTab {
+    fn label(self) -> &'static str {
+        match self {
+            PrefTab::General => "General",
+            PrefTab::Downloads => "Downloads",
+            PrefTab::Categories => "Categories",
+            PrefTab::Columns => "Columns",
+            PrefTab::Lists => "Lists",
+            PrefTab::Network => "Network",
+        }
+    }
+
+    fn all() -> [PrefTab; 6] {
+        [
+            PrefTab::General,
+            PrefTab::Downloads,
+            PrefTab::Categories,
+            PrefTab::Columns,
+            PrefTab::Lists,
+            PrefTab::Network,
+        ]
+    }
+}
+
+/// What to do with a file that is already in the folder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DuplicateOutcome {
+    Continue,
+    Rename,
+    Skip,
+    Ask,
+}
+
+/// The file info window that shows the details of a file before it is fetched.
+///
+/// It is the same window as the one of FlowGet: the address, the category with
+/// a button to make a new one, the place the file is saved to, a note about
+/// it, and the three buttons at the bottom.
+#[derive(Clone)]
+struct FileInfoForm {
+    id: u64,
+    url: String,
+    /// The whole path of the file, the way FlowGet shows it in "Save As".
+    path: String,
+    filename: String,
+    folder: String,
+    /// The note of the user. It is empty when the description of the file is
+    /// only the address of the page it came from (FlowGet leaves the box empty
+    /// in that case).
+    note: String,
+    /// The kind of the file: one of the built-in ones.
+    category: Category,
+    /// The name of the category that is shown. It is the name of a user
+    /// category when there is one.
+    category_label: String,
+    /// The user category the file belongs to, if any.
+    custom_category: Option<String>,
+    /// Remember the folder for this category, so the next file of the same
+    /// kind goes there without asking again.
+    remember_path: bool,
+    /// The size of the file when the server told it.
+    size: u64,
+    /// The order of the download.
+    priority: Priority,
+    /// The list (queue) the download belongs to.
+    queue: String,
+    /// The speed limit of this file alone, in KB/s.
+    speed_limit_kbps: u32,
+    /// The download stops by itself at this size.
+    stop_at_bytes: Option<u64>,
+    /// The download starts at this moment (seconds since 1970).
+    scheduled_at: Option<i64>,
+    /// The cookies that are sent with the request.
+    cookies: String,
+    /// The name of the file is built from this template.
+    name_template: String,
+    /// The other addresses of the same file (the mirrors).
+    mirrors: String,
+    /// The page of the window that is open.
+    tab: FileInfoTab,
+}
+
+/// The pages of the "Download file info" window.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum FileInfoTab {
+    #[default]
+    File,
+    Options,
+}
+
+impl Default for FileInfoForm {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            url: String::new(),
+            path: String::new(),
+            filename: String::new(),
+            folder: String::new(),
+            note: String::new(),
+            category: Category::Other,
+            category_label: Category::Other.label().to_string(),
+            custom_category: None,
+            remember_path: false,
+            size: 0,
+            priority: Priority::Normal,
+            queue: String::new(),
+            speed_limit_kbps: 0,
+            stop_at_bytes: None,
+            scheduled_at: None,
+            cookies: String::new(),
+            name_template: String::new(),
+            mirrors: String::new(),
+            tab: FileInfoTab::File,
+        }
+    }
+}
+
+impl FileInfoForm {
+    fn from_download(d: &Download, remember: bool, size: u64) -> Self {
+        let category_label = d
+            .custom_category
+            .clone()
+            .unwrap_or_else(|| d.category.label().to_string());
+        let path = Path::new(&d.folder)
+            .join(&d.filename)
+            .to_string_lossy()
+            .to_string();
+        // The address of the page the file came from is kept in the
+        // description. The box of the note stays empty in that case, the way
+        // FlowGet leaves it.
+        let note = if d.description.trim().starts_with("http") {
+            String::new()
+        } else {
+            d.description.clone()
+        };
+        Self {
+            id: d.id,
+            url: d.url.clone(),
+            path,
+            filename: d.filename.clone(),
+            folder: d.folder.clone(),
+            note,
+            category: d.category,
+            category_label,
+            custom_category: d.custom_category.clone(),
+            remember_path: remember,
+            size,
+            priority: d.priority,
+            queue: d.queue.clone(),
+            speed_limit_kbps: d.speed_limit_kbps,
+            stop_at_bytes: d.stop_at_bytes,
+            scheduled_at: d.scheduled_at,
+            cookies: d.cookies.clone(),
+            name_template: d.name_template.clone(),
+            mirrors: d.mirrors.join("\n"),
+            tab: FileInfoTab::File,
+        }
+    }
+
+    /// The mirrors as a list, one address per line.
+    fn mirror_list(&self) -> Vec<String> {
+        self.mirrors
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
+
+    /// Takes the path of the "Save As" box apart: the folder and the name of
+    /// the file. The box of FlowGet holds both.
+    fn sync_from_path(&mut self) {
+        let text = self.path.trim();
+        if text.is_empty() {
+            return;
+        }
+        if let Some(index) = text.rfind(['\\', '/']) {
+            let (dir, file) = text.split_at(index);
+            let file = &file[1..];
+            if !file.is_empty() {
+                self.filename = file.to_string();
+            }
+            if !dir.is_empty() {
+                self.folder = dir.to_string();
+            }
+        } else {
+            // Only a name: the folder stays the way it was.
+            self.filename = text.to_string();
+        }
+    }
+}
+
+struct Row {
+    d: Download,
+    rt: Option<Arc<TaskRuntime>>,
+    handle: Option<JoinHandle<()>>,
+    /// The pieces of the file and how much of them is there. It is the map
+    /// that is drawn under the progress bar.
+    segments: Vec<engine::SegmentState>,
+}
+
+#[derive(Default, Clone)]
+struct AddForm {
+    url: String,
+    filename: String,
+    folder: String,
+    description: String,
+    category: Category,
+    start_now: bool,
+    filename_touched: bool,
+    error: Option<String>,
+    batch: bool,
+    batch_text: String,
+}
+
+#[derive(Default)]
+struct ProbeState {
+    running: bool,
+    rx: Option<Receiver<Result<engine::Probe, String>>>,
+    message: Option<String>,
+    good: bool,
+}
+
+#[derive(Clone, Copy)]
+enum AddIntent {
+    Single(bool),
+    Batch,
+}
+
+#[derive(Default)]
+struct GrabberState {
+    url: String,
+    filter: Option<GrabFilter>,
+    items: Vec<GrabLink>,
+    error: Option<String>,
+    scanning: bool,
+    rx: Option<Receiver<Result<Vec<GrabLink>, String>>>,
+}
+
+impl GrabberState {
+    fn filter(&self) -> GrabFilter {
+        self.filter.clone().unwrap_or(GrabFilter::All)
+    }
+}
+
+#[derive(Default)]
+struct MediaSnifferState {
+    url: String,
+    streams: Vec<engine::MediaStream>,
+    error: Option<String>,
+    scanning: bool,
+    rx: Option<Receiver<Result<Vec<engine::MediaStream>, String>>>,
+}
+
+/// A media stream that the browser found in a page.
+///
+/// The extension watches the answers of the browser and the media elements of
+/// the page (the method of the browser integration module). Everything it finds is
+/// offered here, so the user can add it with one click.
+#[derive(Clone)]
+struct FoundStream {
+    url: String,
+    kind: String,
+    /// Where the stream was seen (the page of the browser).
+    referrer: String,
+}
+
+impl FoundStream {
+    /// The name that is shown in the list.
+    fn title(&self) -> String {
+        let path = self
+            .url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(&self.url)
+            .rsplit('/')
+            .next()
+            .unwrap_or("");
+        if path.is_empty() {
+            "Media stream".to_string()
+        } else {
+            path.to_string()
+        }
+    }
+
+    /// The kind of the stream (HLS, MP4, ...).
+    fn stream_type(&self) -> engine::MediaStreamType {
+        engine::direct_media_type(&self.url).unwrap_or(engine::MediaStreamType::Other)
+    }
+}
+
+struct Screenshot {
+    path: PathBuf,
+    frames: u32,
+    requested: bool,
+}
+
+/// A link that was copied to the clipboard.
+#[derive(Clone)]
+struct LinkPrompt {
+    url: String,
+    at: Instant,
+}
+
+pub struct FlowGetApp {
+    rows: Vec<Row>,
+    prefs: Prefs,
+    selected: Option<u64>,
+    filter: Filter,
+    /// The list (queue) that is open. Empty means every download.
+    active_queue: String,
+    search: String,
+    /// The search box takes the focus (Ctrl+F).
+    focus_search: bool,
+    sort: SortKey,
+    sort_asc: bool,
+    next_id: u64,
+    show_add: bool,
+    add: AddForm,
+    probe: ProbeState,
+    show_options: bool,
+    /// The page of the preferences window that is open.
+    pref_tab: PrefTab,
+    show_browser: bool,
+    show_scheduler: bool,
+    show_grabber: bool,
+    show_media_sniffer: bool,
+    show_about: bool,
+    confirm_remove: Option<u64>,
+    /// The window that asks what to do with a file that is already in the
+    /// folder.
+    duplicate_dialog: Option<u64>,
+    /// The window with the numbers of the downloads.
+    show_stats: bool,
+    complete_dialog: Option<u64>,
+    /// The file info window that shows the details of a file before it is
+    /// fetched. It holds the id of the download it belongs to.
+    file_info: Option<u64>,
+    /// The state of that window. It is kept while the window is open, so the
+    /// text the user types is not lost between two frames.
+    file_info_form: Option<FileInfoForm>,
+    /// The file name the user is typing in the "new category" box.
+    new_category_name: String,
+    /// The box of Windows that asks for a folder. It is shown in a thread of
+    /// its own, so the window of the app keeps answering the browser.
+    folder_pick: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    /// The size of the file of the "Download file info" window. The server
+    /// is asked for it in the background, the way FlowGet does, so the size shows
+    /// up in the window before the file is fetched.
+    file_info_probe: Option<(u64, std::sync::mpsc::Receiver<Result<u64, String>>)>,
+    /// Bring the window to the front on the next frame (the browser asked for
+    /// the "Download file info" window, and it must be seen).
+    bring_front: bool,
+    /// The last time the watched folders were looked at.
+    last_watch: Instant,
+    /// How many downloads were finished since the app was opened (the number
+    /// next to the icon of the tray).
+    finished_count: u32,
+    /// The window is already on top of the others (the state of the window).
+    always_on_top_applied: bool,
+    grabber: GrabberState,
+    sniffer: MediaSnifferState,
+    /// The media streams the browser found in the pages (the extension
+    /// watches the answers and the media elements of the page).
+    found_streams: Vec<FoundStream>,
+    status_note: String,
+    /// The paths of the "join DASH video + audio" tool in Preferences.
+    merge_video: String,
+    merge_audio: String,
+    merge_status: String,
+    /// The result of the update check, received from the background thread.
+    update_rx: Option<std::sync::mpsc::Receiver<Result<crate::update::Release, String>>>,
+    update_note: String,
+    update_url: String,
+    note_until: Option<Instant>,
+    dirty: bool,
+    last_save: Instant,
+    last_inbox_check: Instant,
+    last_cleanup: Instant,
+    speed_history: VecDeque<f32>,
+    last_sample: Instant,
+    demo: bool,
+    screenshot: Option<Screenshot>,
+    clipboard: ClipboardMonitor,
+    clipboard_url: Option<String>,
+    /// A link that was copied and waits for a decision.
+    link_prompt: Option<LinkPrompt>,
+    /// When the browser talked to the app the last time.
+    last_browser_contact: Option<Instant>,
+    tray_icon: Option<TrayIcon>,
+    _minimized_to_tray: bool,
+    _close_to_tray: bool,
+    /// Commands coming from the browser extension over the local IPC
+    /// channel.
+    ipc_rx: Receiver<crate::ipc::IpcRequest>,
+    /// The requests of the local API (the command line and the scripts).
+    api_rx: Receiver<crate::api::ApiRequest>,
+    /// The WebSocket connections of the extension (the way the browser integration
+    /// module talks to its app).
+    ws_hub: Option<crate::ws::Hub>,
+    /// When the status was pushed to the extension the last time.
+    last_status_push: Instant,
+    /// The downloads that were already announced to the extension.
+    announced: std::collections::HashSet<String>,
+    /// The mark of the app, drawn once and used in the window.
+    logo: egui::TextureHandle,
+    /// The small pictures of the image files.
+    thumbs: crate::thumbs::Thumbnails,
+    /// The jobs that run in the background and give their result back to the
+    /// window (the fingerprint of a file, the opening of an archive).
+    jobs_tx: std::sync::mpsc::Sender<Job>,
+    jobs_rx: Receiver<Job>,
+    /// When the map of the pieces of the files was read the last time.
+    last_segments: Instant,
+    /// When the text of the icon of the tray was written the last time.
+    last_tray: Instant,
+    /// The state of the window that imports and exports the list.
+    transfer: TransferState,
+}
+
+/// The state of the window that imports and exports the list.
+#[derive(Default)]
+struct TransferState {
+    /// The window is open.
+    open: bool,
+    /// The file that is read or written.
+    path: String,
+    /// The last message for the user.
+    note: String,
+    /// The downloads the browser gave, waiting for the user to keep them.
+    browser_entries: Vec<crate::transfer::BrowserEntry>,
+    /// The entries the user checked.
+    chosen: Vec<bool>,
+}
+
+/// A job that runs in the background.
+///
+/// The heavy work (the fingerprint of a big file, the opening of an
+/// archive) is done in a thread of its own, so the window keeps answering
+/// the browser.
+enum Job {
+    /// The fingerprint of a finished file.
+    Checksum { id: u64, hash: String },
+    /// The archive was opened in this folder.
+    Extracted { id: u64, folder: String },
+    /// The archive could not be opened.
+    ExtractFailed { message: String },
+}
+
+/// A download that is about to be added to the list.
+struct NewDownload {
+    url: String,
+    folder: String,
+    filename: String,
+    description: String,
+    category: Category,
+    start_now: bool,
+    /// A download that arrives from the browser must not move the view of the
+    /// user.
+    quiet: bool,
+}
+
+impl FlowGetApp {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        screenshot_path: Option<PathBuf>,
+        demo: bool,
+        // The window that is opened right away (used to take the pictures of
+        // the windows): "file-info", "preferences", "browser", ...
+        dialog: Option<String>,
+        sniff_media_url: Option<String>,
+        ipc_rx: Receiver<crate::ipc::IpcRequest>,
+        api_rx: Receiver<crate::api::ApiRequest>,
+        ws_hub: Option<crate::ws::Hub>,
+    ) -> Self {
+        let (rows, prefs, next_id) = if demo {
+            (demo_rows(), Prefs::default(), 20)
+        } else {
+            let state = load_state();
+            (
+                state
+                    .downloads
+                    .into_iter()
+                    .map(|d| Row {
+                        d,
+                        rt: None,
+                        handle: None,
+                        segments: Vec::new(),
+                    })
+                    .collect(),
+                state.prefs,
+                state.next_id,
+            )
+        };
+        let clipboard_monitor = prefs.clipboard_monitor;
+        let close_to_tray = prefs.close_to_tray;
+        let theme = prefs.theme;
+        // The native messaging host reads the settings of the browser from
+        // beside the program.
+        save_browser_settings(&prefs.browser);
+        apply_style(&cc.egui_ctx, theme);
+        let selected = rows.first().map(|r| r.d.id);
+        let mut speed_history = VecDeque::new();
+        if demo {
+            for i in 0..52 {
+                let t = i as f32;
+                let wave = 3.4 + (t * 0.42).sin() * 1.7 + (t * 0.13).cos() * 0.7;
+                speed_history.push_back(wave.max(0.35) * 1_000_000.0);
+            }
+        }
+        let mut sniffer = MediaSnifferState::default();
+        let show_media_sniffer = if let Some(url) = sniff_media_url {
+            let url = url.trim().to_string();
+            if !url.is_empty() {
+                sniffer.url = url;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        // The file info window can be opened right away, so a picture of it can
+        // be taken.
+        let wanted = dialog.as_deref().unwrap_or("");
+        let file_info = if wanted == "file-info" {
+            rows.first().map(|r| r.d.id)
+        } else {
+            None
+        };
+        let show_options = wanted == "preferences";
+        let show_browser = wanted == "browser";
+        // The jobs of the background (the fingerprint, the archives) give
+        // their result back through this channel.
+        let (jobs_tx, jobs_rx) = std::sync::mpsc::channel::<Job>();
+        let mut app = Self {
+            rows,
+            prefs,
+            selected,
+            transfer: TransferState::default(),
+            filter: Filter::All,
+            active_queue: String::new(),
+            search: String::new(),
+            focus_search: false,
+            sort: SortKey::Manual,
+            sort_asc: true,
+            next_id,
+            show_add: false,
+            add: AddForm {
+                start_now: true,
+                ..Default::default()
+            },
+            probe: ProbeState::default(),
+            show_options,
+            pref_tab: PrefTab::General,
+            show_browser,
+            show_scheduler: false,
+            show_grabber: false,
+            show_media_sniffer,
+            show_about: false,
+            confirm_remove: None,
+            duplicate_dialog: None,
+            show_stats: false,
+            complete_dialog: None,
+            file_info,
+            file_info_form: None,
+            new_category_name: String::new(),
+            folder_pick: None,
+            file_info_probe: None,
+            bring_front: false,
+            last_watch: Instant::now() - Duration::from_secs(10),
+            finished_count: 0,
+            always_on_top_applied: false,
+            grabber: GrabberState::default(),
+            sniffer,
+            found_streams: Vec::new(),
+            status_note: String::new(),
+            merge_video: String::new(),
+            merge_audio: String::new(),
+            merge_status: String::new(),
+            update_rx: None,
+            update_note: String::new(),
+            update_url: String::new(),
+            note_until: None,
+            dirty: false,
+            last_save: Instant::now(),
+            last_inbox_check: Instant::now(),
+            last_cleanup: Instant::now(),
+            speed_history,
+            last_sample: Instant::now(),
+            demo,
+            screenshot: screenshot_path.map(|path| Screenshot {
+                path,
+                frames: 0,
+                requested: false,
+            }),
+            clipboard: ClipboardMonitor::new(clipboard_monitor),
+            clipboard_url: None,
+            link_prompt: None,
+            last_browser_contact: None,
+            tray_icon: None,
+            _minimized_to_tray: false,
+            _close_to_tray: close_to_tray,
+            ipc_rx,
+            api_rx,
+            ws_hub,
+            last_status_push: Instant::now() - Duration::from_secs(2),
+            announced: std::collections::HashSet::new(),
+            logo: cc.egui_ctx.load_texture(
+                "flowget-logo",
+                crate::logo::logo_color_image(64),
+                egui::TextureOptions::LINEAR,
+            ),
+            thumbs: crate::thumbs::Thumbnails::new(cc.egui_ctx.clone()),
+            jobs_tx,
+            jobs_rx,
+            last_segments: Instant::now() - Duration::from_secs(1),
+            last_tray: Instant::now() - Duration::from_secs(3),
+        };
+        // Check for a new version when the window opens. A screenshot / demo
+        // run must not touch the network.
+        if !demo && app.prefs.updates.check_on_start {
+            app.start_update_check();
+        }
+        app
+    }
+
+    /// Starts the update check in a background thread (it must never block
+    /// the window while the network answers).
+    fn start_update_check(&mut self) {
+        let url = self.prefs.updates.check_url.clone();
+        let token = self.prefs.updates.token.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.update_rx = Some(rx);
+        std::thread::Builder::new()
+            .name("flowget-update".to_string())
+            .spawn(move || {
+                let result = crate::update::check(&url, &token);
+                let _ = tx.send(result);
+            })
+            .ok();
+    }
+
+    fn init_tray(&mut self) {
+        if self.tray_icon.is_some() {
+            return;
+        }
+
+        let icon = self.create_tray_icon();
+        let menu = Menu::new();
+        let show_item = MenuItem::new("Show FlowGet", true, None);
+        let quit_item = MenuItem::new("Quit", true, None);
+        menu.append(&show_item).ok();
+        menu.append(&PredefinedMenuItem::separator()).ok();
+        menu.append(&quit_item).ok();
+
+        if let Ok(tray) = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_tooltip("FlowGet Download Manager")
+            .with_icon(icon)
+            .build()
+        {
+            self.tray_icon = Some(tray);
+        }
+    }
+
+    fn create_tray_icon(&self) -> Icon {
+        // The mark of the app, the same one the extension uses.
+        let rgba = crate::logo::logo_rgba(32);
+        Icon::from_rgba(rgba, 32, 32).unwrap()
+    }
+
+    fn handle_tray_events(&mut self) {
+        // Handle tray icon menu events
+        if let Some(tray) = &self.tray_icon {
+            // Tray icon handles its own events; we just need to keep it alive
+            let _ = tray;
+        }
+    }
+
+    fn set_note(&mut self, text: impl Into<String>) {
+        self.status_note = text.into();
+        self.note_until = Some(Instant::now() + Duration::from_secs(7));
+    }
+
+    fn visible_indices(&self) -> Vec<usize> {
+        let query = self.search.trim().to_ascii_lowercase();
+        let mut indices: Vec<usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                if !self.filter.matches(&row.d) {
+                    return false;
+                }
+                // The list that is open shows only its own downloads.
+                if !self.active_queue.trim().is_empty()
+                    && row.d.queue != self.active_queue
+                {
+                    return false;
+                }
+                if query.is_empty() {
+                    return true;
+                }
+                row.d.filename.to_ascii_lowercase().contains(&query)
+                    || row.d.url.to_ascii_lowercase().contains(&query)
+                    || row.d.description.to_ascii_lowercase().contains(&query)
+            })
+            .map(|(i, _)| i)
+            .collect();
+
+        let sort = self.sort;
+        let ascending = self.sort_asc;
+        indices.sort_by(|&a, &b| {
+            let left = &self.rows[a].d;
+            let right = &self.rows[b].d;
+            let order = match sort {
+                SortKey::Manual => std::cmp::Ordering::Equal,
+                SortKey::Name => left
+                    .filename
+                    .to_ascii_lowercase()
+                    .cmp(&right.filename.to_ascii_lowercase()),
+                SortKey::Status => left.status.rank().cmp(&right.status.rank()),
+                SortKey::Size => left.total_bytes.cmp(&right.total_bytes),
+                SortKey::Progress => left
+                    .fraction()
+                    .partial_cmp(&right.fraction())
+                    .unwrap_or(std::cmp::Ordering::Equal),
+                SortKey::Speed => left
+                    .speed
+                    .partial_cmp(&right.speed)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+                SortKey::Eta => {
+                    let l = left.eta_seconds().unwrap_or(u64::MAX);
+                    let r = right.eta_seconds().unwrap_or(u64::MAX);
+                    l.cmp(&r)
+                }
+                SortKey::Priority => left.priority.rank().cmp(&right.priority.rank()),
+            };
+            let order = if ascending { order } else { order.reverse() };
+            order.then_with(|| a.cmp(&b))
+        });
+        indices
+    }
+
+    fn sample_speed(&mut self) {
+        if self.last_sample.elapsed() < Duration::from_millis(250) {
+            return;
+        }
+        self.last_sample = Instant::now();
+        let sample = if self.demo {
+            let t = self.speed_history.len() as f32;
+            let wave = 4.2 + (t * 0.5).sin() * 1.6 + (t * 0.17).cos() * 0.6;
+            (wave.max(0.4) * 1_000_000.0) as f32
+        } else {
+            self.total_speed() as f32
+        };
+        self.speed_history.push_back(sample);
+        while self.speed_history.len() > 90 {
+            self.speed_history.pop_front();
+        }
+        self.update_tray_tooltip();
+    }
+
+    /// The text that is written on the icon of the tray.
+    ///
+    /// It shows the speed of the moment and the number of the files that are
+    /// downloading, the way FlowGet does it.
+    fn update_tray_tooltip(&mut self) {
+        if self.last_tray.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.last_tray = Instant::now();
+        let Some(tray) = &self.tray_icon else {
+            return;
+        };
+        let active = self.active_count();
+        let text = if active > 0 {
+            format!(
+                "FlowGet - {} - {} downloading",
+                format_speed(self.total_speed()),
+                active
+            )
+        } else if self.finished_count > 0 {
+            format!("FlowGet - {} finished", self.finished_count)
+        } else {
+            "FlowGet Download Manager".to_string()
+        };
+        let _ = tray.set_tooltip(Some(text));
+    }
+
+    fn total_speed(&self) -> f64 {
+        self.rows.iter().map(|r| r.d.speed).sum()
+    }
+
+    fn total_saved(&self) -> u64 {
+        self.rows
+            .iter()
+            .map(|r| r.d.downloaded_bytes)
+            .sum::<u64>()
+    }
+
+    fn count_for(&self, filter: Filter) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| filter.matches(&r.d))
+            .count()
+    }
+
+    fn active_count(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| r.d.status == Status::Downloading)
+            .count()
+    }
+
+    fn selected_download(&self) -> Option<Download> {
+        let id = self.selected?;
+        self.rows.iter().find(|r| r.d.id == id).map(|r| r.d.clone())
+    }
+
+    fn index_of(&self, id: u64) -> Option<usize> {
+        self.rows.iter().position(|r| r.d.id == id)
+    }
+
+    fn launch_row(&mut self, index: usize) {
+        let Some(task) = self.rows.get(index).map(|r| r.d.clone()) else {
+            return;
+        };
+        // The limit of the file alone has the priority over the limit of the
+        // whole app.
+        let limit = if task.speed_limit_kbps > 0 {
+            task.speed_limit_kbps
+        } else {
+            self.prefs.speed_limit_kbps
+        };
+        let options = engine::EngineOptions {
+            connections: self.prefs.connections.clamp(1, engine::MAX_CONNECTIONS),
+            speed_limit_kbps: limit,
+            profile: engine::RequestProfile {
+                user_agent: self.prefs.user_agent.clone(),
+                cookies: task.cookies.clone(),
+                proxy: self.prefs.proxy.clone(),
+            },
+            stop_at_bytes: task.stop_at_bytes,
+        };
+        let Some(row) = self.rows.get_mut(index) else {
+            return;
+        };
+        if row.d.status == Status::Downloading {
+            return;
+        }
+        row.rt = None;
+        if let Some(handle) = row.handle.take() {
+            let _ = handle.join();
+        }
+        let task = row.d.clone();
+        let (rt, handle) = engine::spawn(task, options);
+        row.rt = Some(rt);
+        row.handle = Some(handle);
+        row.d.status = Status::Downloading;
+        row.d.speed = 0.0;
+        row.d.error = None;
+        self.dirty = true;
+    }
+
+    fn pump(&mut self) {
+        if !self.prefs.auto_start {
+            return;
+        }
+        let now = chrono::Local::now();
+        let minutes = now.hour() * 60 + now.minute();
+        if !self.prefs.scheduler.allows_now(minutes) {
+            return;
+        }
+        let max = self.prefs.max_concurrent.max(1);
+        loop {
+            if self.active_count() >= max {
+                break;
+            }
+            // The downloads that wait for their time go first, then the
+            // others: the important ones are before the ones that can wait.
+            let next = self
+                .rows
+                .iter()
+                .position(|r| r.d.status == Status::Queued)
+                .or_else(|| {
+                    self.rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, r)| r.d.status == Status::Queued)
+                        .min_by_key(|(_, r)| r.d.priority.rank())
+                        .map(|(i, _)| i)
+                });
+            match next {
+                Some(index) => self.launch_row(index),
+                None => break,
+            }
+        }
+    }
+
+    /// Starts the downloads whose time has come and tries again the ones that
+    /// failed.
+    fn check_schedule(&mut self) {
+        let now = now_seconds();
+        let mut start: Vec<u64> = Vec::new();
+        let mut retry: Vec<u64> = Vec::new();
+        for row in &self.rows {
+            if row.d.status == Status::Paused {
+                if let Some(at) = row.d.scheduled_at {
+                    if at <= now {
+                        start.push(row.d.id);
+                    }
+                }
+            }
+            if row.d.status == Status::Error
+                && self.prefs.auto_retry
+                && row.d.retries < self.prefs.auto_retry_times
+            {
+                if let Some(at) = row.d.retry_at {
+                    if at <= now {
+                        retry.push(row.d.id);
+                    }
+                }
+            }
+        }
+        for id in start.iter().copied() {
+            if let Some(index) = self.index_of(id) {
+                self.rows[index].d.scheduled_at = None;
+                self.rows[index].d.status = Status::Queued;
+            }
+        }
+        for id in retry.iter().copied() {
+            if let Some(index) = self.index_of(id) {
+                self.rows[index].d.retry_at = None;
+                self.rows[index].d.error = None;
+                self.rows[index].d.status = Status::Queued;
+            }
+        }
+        if !start.is_empty() || !retry.is_empty() {
+            self.dirty = true;
+        }
+    }
+
+    fn start_specific(&mut self, id: u64) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        if self.rows[index].d.status == Status::Downloading {
+            return;
+        }
+        // The file may already be in the folder: the user is asked before
+        // the old one is replaced.
+        match self.duplicate_outcome(id) {
+            DuplicateOutcome::Ask => {
+                self.duplicate_dialog = Some(id);
+                return;
+            }
+            DuplicateOutcome::Rename => {
+                self.rename_duplicate(id);
+            }
+            DuplicateOutcome::Skip => {
+                self.set_note("The file is already there - nothing was downloaded.");
+                return;
+            }
+            DuplicateOutcome::Continue => {}
+        }
+        self.rows[index].d.status = Status::Queued;
+        if self.active_count() < self.prefs.max_concurrent.max(1) {
+            self.launch_row(index);
+        }
+        self.dirty = true;
+    }
+
+    /// What to do with a file that is already in the folder.
+    fn duplicate_outcome(&mut self, id: u64) -> DuplicateOutcome {
+        let Some(index) = self.index_of(id) else {
+            return DuplicateOutcome::Continue;
+        };
+        let d = &self.rows[index].d;
+        if !d.path().exists() {
+            return DuplicateOutcome::Continue;
+        }
+        match self.prefs.duplicate_action {
+            DuplicateAction::Overwrite => DuplicateOutcome::Continue,
+            DuplicateAction::Rename => DuplicateOutcome::Rename,
+            DuplicateAction::Skip => DuplicateOutcome::Skip,
+            DuplicateAction::Ask => DuplicateOutcome::Ask,
+        }
+    }
+
+    /// Gives the file a new name ("movie (2).mp4") so the old one is kept.
+    fn rename_duplicate(&mut self, id: u64) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        let folder = self.rows[index].d.folder.clone();
+        let name = self.rows[index].d.filename.clone();
+        let mut taken: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|r| r.d.folder.eq_ignore_ascii_case(&folder) && r.d.id != id)
+            .map(|r| r.d.filename.clone())
+            .collect();
+        if Path::new(&folder).join(&name).exists() {
+            taken.push(name.clone());
+        }
+        self.rows[index].d.filename = unique_filename(&folder, &name, &taken);
+        self.dirty = true;
+    }
+
+    /// Opens the folder of a download in the file manager.
+    fn open_row_folder(&mut self, id: u64) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        let path = self.rows[index].d.path();
+        engine::open_in_explorer(&path, true);
+    }
+
+    fn pause_specific(&mut self, id: u64) {        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        let row = &mut self.rows[index];
+        match row.d.status {
+            Status::Downloading => {
+                if let Some(rt) = &row.rt {
+                    rt.request_pause();
+                }
+                row.d.speed = 0.0;
+            }
+            Status::Queued => {
+                row.d.status = Status::Paused;
+                row.d.speed = 0.0;
+            }
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    fn toggle_row(&mut self, id: u64) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        match self.rows[index].d.status {
+            Status::Downloading => self.pause_specific(id),
+            Status::Complete => {
+                let path = self.rows[index].d.path();
+                if let Err(message) = engine::open_file(&path) {
+                    self.set_note(message);
+                }
+            }
+            _ => self.start_specific(id),
+        }
+    }
+
+    /// Opens the "Download file info" window for a download.
+    fn open_file_info(&mut self, id: u64) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        self.file_info = Some(id);
+        self.file_info_form = None;
+
+        // The size of the file is asked for in the background, the way FlowGet
+        // does: it shows up in the window before the file is fetched.
+        let d = self.rows[index].d.clone();
+        if d.total_bytes == 0 && !d.url.trim().is_empty() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.file_info_probe = Some((id, rx));
+            let profile = self.request_profile(&d);
+            std::thread::spawn(move || {
+                let answer = match engine::probe(&d.url, &d.description, &profile) {
+                    Ok(probe) => Ok(probe.total),
+                    Err(message) => Err(message),
+                };
+                let _ = tx.send(answer);
+            });
+        } else {
+            self.file_info_probe = None;
+        }
+    }
+
+    /// What the requests of a download carry: the browser, the cookies and
+    /// the proxy.
+    fn request_profile(&self, d: &Download) -> engine::RequestProfile {
+        engine::RequestProfile {
+            user_agent: self.prefs.user_agent.clone(),
+            cookies: d.cookies.clone(),
+            proxy: self.prefs.proxy.clone(),
+        }
+    }
+
+    fn remove_row(&mut self, id: u64) {
+        if let Some(index) = self.index_of(id) {
+            let row = self.rows.remove(index);
+            if let Some(rt) = &row.rt {
+                rt.request_cancel();
+            }
+            if let Some(handle) = row.handle {
+                drop(handle);
+            }
+            if self.selected == Some(id) {
+                self.selected = self
+                    .rows
+                    .get(index)
+                    .or_else(|| self.rows.last())
+                    .map(|r| r.d.id);
+            }
+            self.dirty = true;
+            self.set_note("Removed from the list. The file on disk was left alone.");
+        }
+    }
+
+    fn move_row(&mut self, id: u64, delta: isize) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        let target = (index as isize + delta).clamp(0, self.rows.len() as isize - 1) as usize;
+        if target != index {
+            let row = self.rows.remove(index);
+            self.rows.insert(target, row);
+            self.dirty = true;
+        }
+    }
+
+    fn move_to_top(&mut self, id: u64) {
+        if let Some(index) = self.index_of(id) {
+            if index > 0 {
+                let row = self.rows.remove(index);
+                self.rows.insert(0, row);
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn poll_probe(&mut self) {
+        let outcome = match &self.probe.rx {
+            Some(rx) => rx.try_recv(),
+            None => return,
+        };
+        match outcome {
+            Ok(Ok(probe)) => {
+                self.probe.running = false;
+                self.probe.rx = None;
+                if !self.add.filename_touched {
+                    if let Some(name) = probe.filename {
+                        self.add.category = Category::from_filename(&name);
+                        self.add.filename = name;
+                    }
+                }
+                let size = if probe.total > 0 {
+                    format!("Server reports {} · ", format_bytes(probe.total))
+                } else {
+                    "The server is reachable · ".to_string()
+                };
+                let resumable = if probe.resumable {
+                    "resume and parallel pieces work."
+                } else {
+                    "resume is not offered."
+                };
+                self.probe.message = Some(format!("{size}{resumable}"));
+                self.probe.good = true;
+            }
+            Ok(Err(message)) => {
+                self.probe.running = false;
+                self.probe.rx = None;
+                self.probe.message = Some(message);
+                self.probe.good = false;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.probe.running = false;
+                self.probe.rx = None;
+                self.probe.message = Some("The link check stopped unexpectedly.".to_string());
+                self.probe.good = false;
+            }
+        }
+    }
+
+    fn start_all(&mut self) {
+        for row in &mut self.rows {
+            if matches!(row.d.status, Status::Paused | Status::Queued | Status::Error) {
+                row.d.status = Status::Queued;
+            }
+        }
+        self.pump();
+        self.dirty = true;
+        self.set_note("Queued every unfinished download.");
+    }
+
+    fn pause_all(&mut self) {
+        for row in &mut self.rows {
+            match row.d.status {
+                Status::Downloading => {
+                    if let Some(rt) = &row.rt {
+                        rt.request_pause();
+                    }
+                }
+                Status::Queued => {
+                    row.d.status = Status::Paused;
+                    row.d.speed = 0.0;
+                }
+                _ => {}
+            }
+        }
+        self.dirty = true;
+        self.set_note("Paused all active and queued downloads.");
+    }
+
+    fn remove_finished(&mut self) {
+        let before = self.rows.len();
+        self.rows.retain(|r| r.d.status != Status::Complete);
+        if self.selected.map(|id| self.index_of(id).is_none()).unwrap_or(false) {
+            self.selected = self.rows.first().map(|r| r.d.id);
+        }
+        self.dirty = true;
+        self.set_note(format!("Removed {} finished items from the list.", before - self.rows.len()));
+    }
+
+    fn insert_download(&mut self, request: NewDownload) -> Result<u64, String> {
+        let NewDownload {
+            url,
+            folder,
+            filename,
+            description,
+            category,
+            start_now,
+            quiet,
+        } = request;
+        let url = url.trim().to_string();
+        if !is_web_url(&url) {
+            return Err("Enter a full web address starting with http:// or https://".to_string());
+        }
+        let folder = if folder.trim().is_empty() {
+            default_download_folder()
+        } else {
+            folder.trim().to_string()
+        };
+        // The name can come from the browser, so it must never carry a path.
+        let mut name = sanitize_filename(filename.trim());
+        if name.is_empty() {
+            name = filename_from_url(&url);
+        }
+        // A user category is checked first: it is more specific than the
+        // built-in groups (and FlowGet does the same with its own category list).
+        let custom = self
+            .prefs
+            .custom_categories
+            .iter()
+            .find(|c| c.is_usable() && c.matches(&name))
+            .cloned();
+        let folder = if self.prefs.auto_organize {
+            let own_folder = custom.as_ref().map(|c| {
+                let own = c.folder.trim();
+                if own.is_empty() {
+                    c.name.trim().to_string()
+                } else {
+                    own.to_string()
+                }
+            });
+            match own_folder {
+                Some(own) => {
+                    let own_path = Path::new(&own);
+                    if own_path.is_absolute() {
+                        own_path.to_string_lossy().to_string()
+                    } else {
+                        Path::new(&folder)
+                            .join(own_path)
+                            .to_string_lossy()
+                            .to_string()
+                    }
+                }
+                None => Path::new(&folder)
+                    .join(category.folder_name())
+                    .to_string_lossy()
+                    .to_string(),
+            }
+        } else {
+            folder
+        };
+        if !Path::new(&folder).is_dir() {
+            std::fs::create_dir_all(&folder)
+                .map_err(|e| format!("The save folder could not be created: {e}"))?;
+        }
+        let taken: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|r| r.d.folder.eq_ignore_ascii_case(&folder))
+            .map(|r| r.d.filename.clone())
+            .collect();
+        let name = unique_filename(&folder, &name, &taken);
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        let download = Download {
+            id,
+            url,
+            filename: name,
+            folder,
+            description,
+            category,
+            status: if start_now { Status::Queued } else { Status::Paused },
+            total_bytes: 0,
+            downloaded_bytes: 0,
+            speed: 0.0,
+            error: None,
+            source_id: None,
+            custom_category: custom.as_ref().map(|c| c.name.trim().to_string()),
+            added_at: now_seconds(),
+            queue: self.prefs.queues.first().map(|q| q.name.clone()).unwrap_or_default(),
+            ..Default::default()
+        };
+        self.rows.insert(
+            0,
+            Row {
+                d: download,
+                rt: None,
+                handle: None,
+                segments: Vec::new(),
+            },
+        );
+        if !quiet {
+            // A download that arrives from the browser must not move the
+            // view of the user.
+            self.selected = Some(id);
+            self.filter = Filter::All;
+            self.search.clear();
+        }
+        self.dirty = true;
+        if start_now {
+            self.start_specific(id);
+        }
+        Ok(id)
+    }
+
+    /// The limit of the app is given to the engine: every download shares
+    /// it.
+    fn apply_speed_limits(&mut self) {
+        engine::set_global_limit(self.prefs.speed_limit_total_kbps);
+        // The limit of the app can follow the clock: slow in the day, fast
+        // at night (the way FlowGet does it).
+        let schedule_limit = self.schedule_limit_kbps();
+        // The limit of every download is changed while they run: the speed
+        // follows at once.
+        for row in &self.rows {
+            let limit = if row.d.speed_limit_kbps > 0 {
+                row.d.speed_limit_kbps
+            } else {
+                schedule_limit
+            };
+            if let Some(rt) = &row.rt {
+                rt.set_limit_kbps(limit);
+            }
+        }
+    }
+
+    /// The limit of the app at this moment, in KB/s.
+    ///
+    /// When the schedule is on, it is the schedule that gives the limit; when
+    /// it is off, it is the limit of the settings.
+    fn schedule_limit_kbps(&self) -> u32 {
+        if !self.prefs.speed_schedule.enabled {
+            return self.prefs.speed_limit_kbps;
+        }
+        let now = chrono::Local::now();
+        let minutes = now.hour() * 60 + now.minute();
+        self.prefs.speed_schedule.limit_at(minutes)
+    }
+
+    /// True when the schedule of the speed is on and the clock is inside its
+    /// window.
+    fn schedule_is_busy(&self) -> bool {
+        if !self.prefs.speed_schedule.enabled {
+            return false;
+        }
+        let now = chrono::Local::now();
+        let minutes = now.hour() * 60 + now.minute();
+        self.prefs.speed_schedule.is_busy_at(minutes)
+    }
+
+    fn poll_tasks(&mut self) {
+        let mut terminal = Vec::new();
+        let mut finished: Option<String> = None;
+        // The map of the pieces is read every now and then (reading the
+        // size of the files is quick, but it is not free).
+        let read_segments = self.last_segments.elapsed() >= Duration::from_millis(200);
+        let mut just_finished: Vec<u64> = Vec::new();
+        for (index, row) in self.rows.iter_mut().enumerate() {
+            let Some(rt) = row.rt.clone() else {
+                continue;
+            };
+            let live = rt.snapshot();
+            let was_complete = row.d.status == Status::Complete;
+            if read_segments {
+                row.segments = rt.segment_states();
+            }
+            if live.downloaded > 0 {
+                row.d.downloaded_bytes = live.downloaded;
+            }
+            if live.total > 0 {
+                row.d.total_bytes = live.total;
+            }
+            row.d.speed = live.speed;
+            match live.status {
+                LiveStatus::Running => {
+                    row.d.status = Status::Downloading;
+                }
+                LiveStatus::Paused => {
+                    row.d.status = Status::Paused;
+                    row.d.speed = 0.0;
+                    terminal.push(index);
+                }
+                LiveStatus::Complete => {
+                    row.d.status = Status::Complete;
+                    row.d.speed = 0.0;
+                    row.d.error = None;
+                    if row.d.total_bytes > 0 {
+                        row.d.downloaded_bytes = row.d.total_bytes;
+                    } else {
+                        row.d.total_bytes = row.d.downloaded_bytes;
+                    }
+                    // The file is new: the fingerprint and the opening of the
+                    // archive start now.
+                    if !was_complete {
+                        just_finished.push(row.d.id);
+                    }
+                    if !self.prefs.dont_show_complete {
+                        self.complete_dialog = Some(row.d.id);
+                    }
+                    // The sound and the note of the tray: the user knows the
+                    // file is there, even when the window is closed.
+                    if self.prefs.sound_on_complete {
+                        beep_done();
+                    }
+                    if self.prefs.notify_on_complete {
+                        finished = Some(row.d.filename.clone());
+                    }
+                    // The toast of Windows: the user sees the name of the
+                    // file even when the window is hidden.
+                    if self.prefs.windows_toast && !was_complete {
+                        let path = row.d.path();
+                        let name = row.d.filename.clone();
+                        crate::toast::show(
+                            crate::toast::APP_TITLE,
+                            &format!("Downloaded: {name}"),
+                            Some(&path),
+                        );
+                    }
+                    terminal.push(index);
+                }
+                LiveStatus::Error => {
+                    row.d.status = Status::Error;
+                    row.d.speed = 0.0;
+                    row.d.error = live.error.clone();
+                    // The download is tried again a little later, when the
+                    // user asked for it.
+                    if self.prefs.auto_retry && row.d.retries < self.prefs.auto_retry_times {
+                        row.d.retries += 1;
+                        let wait = 30u64 * 2u64.pow(row.d.retries.min(5) - 1);
+                        row.d.retry_at = Some(now_seconds() + wait as i64);
+                    }
+                    terminal.push(index);
+                }
+                LiveStatus::Cancelled => {
+                    row.d.status = Status::Paused;
+                    row.d.speed = 0.0;
+                    terminal.push(index);
+                }
+            }
+        }
+        for index in terminal {
+            if let Some(row) = self.rows.get_mut(index) {
+                row.rt = None;
+                if let Some(handle) = row.handle.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+        if read_segments {
+            self.last_segments = Instant::now();
+        }
+        // The jobs of the background (the fingerprint, the archive) start
+        // when a file is finished.
+        for id in just_finished {
+            self.start_post_jobs(id);
+        }
+        // The note of the tray is written when the loop of the downloads is
+        // finished, so the list is not borrowed twice.
+        if let Some(name) = finished {
+            self.set_note(format!("{name} is finished."));
+            self.finished_count += 1;
+            if let Some(tray) = &self.tray_icon {
+                let _ = tray.set_title(Some(self.finished_count.to_string()));
+                let _ = tray.set_tooltip(Some(format!(
+                    "FlowGet - {} finished",
+                    self.finished_count
+                )));
+            }
+        }
+    }
+
+    /// The work that is done when a file is finished: the fingerprint
+    /// (SHA-256) and the opening of the archive.
+    ///
+    /// The work runs in a thread of its own, so the window keeps answering
+    /// the browser while a big file is read.
+    fn start_post_jobs(&mut self, id: u64) {
+        let Some(row) = self.rows.iter().find(|r| r.d.id == id) else {
+            return;
+        };
+        let path = row.d.path();
+        if !path.is_file() {
+            return;
+        }
+        let want_checksum = self.prefs.verify_checksum;
+        let want_extract = self.prefs.auto_extract && is_archive(&path);
+        let delete_archive = self.prefs.delete_archive_after_extract;
+
+        if want_checksum {
+            let job_path = path.clone();
+            let tx = self.jobs_tx.clone();
+            std::thread::spawn(move || {
+                if let Some(hash) = engine::sha256_file(&job_path) {
+                    let _ = tx.send(Job::Checksum { id, hash });
+                }
+            });
+        }
+        if want_extract {
+            // The archive is opened in a folder of its own, next to it.
+            let folder = extract_folder(&path);
+            let job_path = path.clone();
+            let tx = self.jobs_tx.clone();
+            std::thread::spawn(move || {
+                match engine::extract_archive(&job_path, &folder) {
+                    Ok(()) => {
+                        let _ = tx.send(Job::Extracted {
+                            id,
+                            folder: folder.to_string_lossy().to_string(),
+                        });
+                        if delete_archive {
+                            let _ = std::fs::remove_file(&job_path);
+                        }
+                    }
+                    Err(message) => {
+                        let _ = tx.send(Job::ExtractFailed { message });
+                    }
+                }
+            });
+        }
+    }
+
+    /// The results of the background jobs (the fingerprint, the archives).
+    fn poll_jobs(&mut self) {
+        let mut note: Option<String> = None;
+        while let Ok(job) = self.jobs_rx.try_recv() {
+            match job {
+                Job::Checksum { id, hash } => {
+                    if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
+                        row.d.checksum = Some(hash);
+                        self.dirty = true;
+                    }
+                }
+                Job::Extracted { id, folder } => {
+                    if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
+                        row.d.extracted_to = Some(folder.clone());
+                        self.dirty = true;
+                    }
+                    note = Some(format!("The archive is open in {folder}."));
+                }
+                Job::ExtractFailed { message, .. } => {
+                    note = Some(message);
+                }
+            }
+        }
+        if let Some(text) = note {
+            self.set_note(text);
+        }
+    }
+
+    /// The keys of the window. They are the same as the ones of FlowGet.
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if !self.prefs.shortcuts {
+            return;
+        }
+        // A window that is open takes the keys for itself.
+        if self.show_add
+            || self.show_options
+            || self.show_browser
+            || self.show_scheduler
+            || self.show_grabber
+            || self.show_media_sniffer
+            || self.show_about
+            || self.file_info.is_some()
+            || self.duplicate_dialog.is_some()
+            || self.confirm_remove.is_some()
+        {
+            return;
+        }
+        let mut action: Option<Action> = None;
+        ctx.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::CTRL, egui::Key::N) {
+                action = Some(Action::AddUrl);
+            } else if input.consume_key(egui::Modifiers::CTRL, egui::Key::F) {
+                self.focus_search = true;
+            } else if input.consume_key(egui::Modifiers::CTRL, egui::Key::T) {
+                action = Some(Action::StartAll);
+            } else if input.consume_key(egui::Modifiers::CTRL, egui::Key::P) {
+                action = Some(Action::PauseAll);
+            } else if input.consume_key(egui::Modifiers::CTRL, egui::Key::D) {
+                self.duplicate_selected();
+            } else if input.consume_key(egui::Modifiers::CTRL, egui::Key::O) {
+                action = Some(Action::Options);
+            } else if input.consume_key(egui::Modifiers::CTRL, egui::Key::B) {
+                action = Some(Action::Browser);
+            } else if input.key_pressed(egui::Key::Space) {
+                if let Some(d) = self.selected_download() {
+                    self.toggle_row(d.id);
+                }
+            } else if input.key_pressed(egui::Key::Delete) {
+                action = Some(Action::RemoveSelected);
+            }
+        });
+        if let Some(action) = action {
+            self.apply_action(ctx, action);
+        }
+    }
+
+    /// Makes a copy of the selected download, so it is fetched again.
+    fn duplicate_selected(&mut self) {
+        let Some(d) = self.selected_download() else {
+            return;
+        };
+        let mut copy = d.clone();
+        copy.id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        copy.status = Status::Paused;
+        copy.downloaded_bytes = 0;
+        copy.speed = 0.0;
+        copy.error = None;
+        copy.source_id = None;
+        copy.retries = 0;
+        copy.retry_at = None;
+        copy.scheduled_at = None;
+        copy.added_at = now_seconds();
+        self.rows.insert(
+            0,
+            Row {
+                d: copy,
+                rt: None,
+                handle: None,
+                segments: Vec::new(),
+            },
+        );
+        self.dirty = true;
+        self.set_note("The download was copied.");
+    }
+
+    fn poll_grabber(&mut self) {
+        let Some(rx) = &self.grabber.rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.grabber.scanning = false;
+                self.grabber.rx = None;
+                match result {
+                    Ok(links) => {
+                        if links.is_empty() {
+                            self.grabber.error =
+                                Some("No downloadable files were found on that page.".to_string());
+                        } else {
+                            self.grabber.error = None;
+                            self.grabber.items = links;
+                        }
+                    }
+                    Err(message) => self.grabber.error = Some(message),
+                }
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.grabber.scanning = false;
+                self.grabber.rx = None;
+                self.grabber.error = Some("The page scan stopped unexpectedly.".to_string());
+            }
+        }
+    }
+
+    fn poll_sniffer(&mut self) {
+        let Some(rx) = &self.sniffer.rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.sniffer.scanning = false;
+                self.sniffer.rx = None;
+                match result {
+                    Ok(streams) => {
+                        if streams.is_empty() {
+                            self.sniffer.error =
+                                Some("No media streams were found on that page.".to_string());
+                        } else {
+                            self.sniffer.error = None;
+                            self.sniffer.streams = streams;
+                        }
+                    }
+                    Err(message) => self.sniffer.error = Some(message),
+                }
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.sniffer.scanning = false;
+                self.sniffer.rx = None;
+                self.sniffer.error = Some("The media scan stopped unexpectedly.".to_string());
+            }
+        }
+    }
+
+    /// Reads the answer of the update thread and tells the user.
+    fn poll_update(&mut self) {
+        let Some(rx) = &self.update_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.update_rx = None;
+                match result {
+                    Ok(release) => {
+                        let current = env!("CARGO_PKG_VERSION");
+                        if crate::update::is_newer(current, &release.version) {
+                            self.update_note = format!("A new version is available: {}", release.version);
+                            self.update_url = release.url.clone();
+                            self.prefs.updates.found_version = release.version.clone();
+                            self.prefs.updates.found_url = release.url;
+                            self.set_note(format!("FlowGet {} is available to download.", release.version));
+                            self.dirty = true;
+                        } else {
+                            self.prefs.updates.note = "FlowGet is up to date.".to_string();
+                        }
+                    }
+                    Err(message) => {
+                        self.prefs.updates.note = format!("Update check: {message}");
+                    }
+                }
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.update_rx = None;
+            }
+        }
+    }
+
+    fn autosave(&mut self) {
+        if self.demo {
+            return;
+        }
+        // Downloads the browser left behind while the app was closed.
+        if self.last_inbox_check.elapsed() >= Duration::from_millis(500) {
+            self.last_inbox_check = Instant::now();
+            self.drain_inbox();
+        }
+        // The leftovers of a host that died are cleaned up now and then.
+        if self.last_cleanup.elapsed() >= Duration::from_secs(600) {
+            self.last_cleanup = Instant::now();
+            crate::inbox::clean_stale(Duration::from_secs(7 * 24 * 3600));
+            // The small pictures of the files that are gone are let go too.
+            self.thumbs.forget_missing();
+        }
+        if self.last_save.elapsed() >= Duration::from_secs(2) {
+            self.persist();
+            self.last_save = Instant::now();
+        }
+    }
+
+    fn persist(&mut self) {
+        if self.demo {
+            return;
+        }
+        let state = PersistedState {
+            downloads: self.rows.iter().map(|r| r.d.clone()).collect(),
+            prefs: self.prefs.clone(),
+            next_id: self.next_id,
+        };
+        save_state(&state);
+        self.dirty = false;
+    }
+
+    /// Takes over the downloads that the browser left in the inbox (the app
+    /// was closed when the link was captured).
+    fn drain_inbox(&mut self) {
+        let entries = crate::inbox::pending_entries();
+        if entries.is_empty() {
+            return;
+        }
+        let mut added = 0usize;
+        let mut handled: Vec<String> = Vec::new();
+        for (id, value) in entries {
+            let url = value
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if url.is_empty() {
+                crate::inbox::remove_entry(&id);
+                continue;
+            }
+            // Already added (the app was closed right after adding it).
+            if self
+                .rows
+                .iter()
+                .any(|r| r.d.source_id.as_deref() == Some(id.as_str()))
+            {
+                crate::inbox::remove_entry(&id);
+                continue;
+            }
+            let filename = value
+                .get("filename")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let referrer = value
+                .get("referrer")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let category = Category::from_filename(&filename);
+            let folder = self.prefs.default_folder.clone();
+            let start_now = self.prefs.auto_start;
+            match self.insert_download(NewDownload {
+                url,
+                folder,
+                filename,
+                description: referrer,
+                category,
+                start_now,
+                quiet: true,
+            }) {
+                Ok(download_id) => {
+                    if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == download_id) {
+                        row.d.source_id = Some(id.clone());
+                    }
+                    added += 1;
+                    handled.push(id);
+                }
+                Err(message) => {
+                    // The entry stays in the inbox: a download that could not
+                    // be added must not be lost.
+                    self.set_note(message);
+                }
+            }
+        }
+        if added > 0 {
+            // The new rows are written to the state file before the inbox
+            // entries are removed, so a crash cannot lose a capture.
+            self.persist();
+            for id in handled {
+                crate::inbox::remove_entry(&id);
+            }
+            self.set_note(format!("Received {added} download(s) from the browser."));
+        }
+    }
+
+    /// Handles the commands the browser extension sends over the local IPC
+    /// channel, and answers them so the extension gets a real reply.
+    fn handle_ipc(&mut self, ctx: &egui::Context) {
+        loop {
+            let request = match self.ipc_rx.try_recv() {
+                Ok(request) => request,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => break,
+            };
+            // The browser is talking to the app.
+            self.last_browser_contact = Some(Instant::now());
+            let action = request.action().to_string();
+            let response = self.handle_command(&action, &request, ctx);
+            let _ = request.reply.send(response);
+        }
+    }
+
+    /// The requests of the local API.
+    ///
+    /// The API is a door to the same commands as the browser: a script that
+    /// adds a download and the extension end up in the same list.
+    fn handle_api(&mut self, ctx: &egui::Context) {
+        loop {
+            let request = match self.api_rx.try_recv() {
+                Ok(request) => request,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => break,
+            };
+            let path = request.path.trim().to_string();
+            let method = request.method.to_uppercase();
+            // The path may carry the name of the command ("/add") or the name
+            // of the command in a field ("action=add").
+            let action = path
+                .trim_start_matches('/')
+                .split(['?', '/'])
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let action = if action.is_empty() {
+                request
+                    .field("action")
+                    .unwrap_or_else(|| String::new())
+                    .trim()
+                    .to_string()
+            } else {
+                action
+            };
+            // The commands that change something need a POST.
+            let changes = matches!(action.as_str(), "add" | "download" | "pause" | "resume" | "remove" | "open");
+            if changes && method != "POST" && method != "PUT" {
+                let _ = request.reply.send(serde_json::json!({
+                    "ok": false,
+                    "error": "this command needs a POST"
+                }));
+                continue;
+            }
+
+            let answer = match action.as_str() {
+                "" | "help" | "api" => crate::api::help(),
+                "status" => {
+                    let active = self
+                        .rows
+                        .iter()
+                        .filter(|r| r.d.status == Status::Downloading)
+                        .count();
+                    let queued = self
+                        .rows
+                        .iter()
+                        .filter(|r| r.d.status == Status::Queued)
+                        .count();
+                    serde_json::json!({
+                        "ok": true,
+                        "action": "status",
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "downloads_total": self.rows.len(),
+                        "downloads_active": active,
+                        "downloads_queued": queued,
+                        "speed": self.total_speed(),
+                    })
+                }
+                "list" => {
+                    let downloads: Vec<serde_json::Value> = self
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            serde_json::json!({
+                                "id": row.d.id,
+                                "filename": row.d.filename,
+                                "folder": row.d.folder,
+                                "url": row.d.url,
+                                "status": row.d.status.label(),
+                                "size": row.d.total_bytes,
+                                "downloaded": row.d.downloaded_bytes,
+                                "speed": row.d.speed,
+                                "category": row.d.category.label(),
+                                "mirrors": row.d.mirrors,
+                                "error": row.d.error,
+                            })
+                        })
+                        .collect();
+                    serde_json::json!({
+                        "ok": true,
+                        "action": "list",
+                        "downloads": downloads,
+                    })
+                }
+                "add" | "download" => {
+                    let url = request.field("url").unwrap_or_default();
+                    let filename = request.field("name").unwrap_or_default();
+                    let folder = request.field("folder").unwrap_or_default();
+                    let mirrors = request
+                        .body_field("mirrors")
+                        .and_then(|v| v.as_array().cloned())
+                        .unwrap_or_default();
+                    let mut payload = serde_json::json!({
+                        "action": "download",
+                        "url": url,
+                        "filename": filename,
+                        "folder": folder,
+                        "mirrors": mirrors,
+                        // The API is a script: the file starts right away.
+                        "ask": false,
+                    });
+                    if payload["url"].as_str().unwrap_or("").trim().is_empty() {
+                        serde_json::json!({ "ok": false, "error": "the url is missing" })
+                    } else {
+                        // The command line asks for the file info window; the
+                        // API does not.
+                        if let Some(ask) = request.body_field("ask").and_then(|v| v.as_bool()) {
+                            payload["ask"] = serde_json::Value::Bool(ask);
+                        }
+                        let (reply_tx, _reply_rx) = std::sync::mpsc::channel();
+                        let ipc_request = crate::ipc::IpcRequest {
+                            payload,
+                            reply: reply_tx,
+                        };
+                        let answer = self.ipc_download(&ipc_request);
+                        if answer.get("status").and_then(|v| v.as_str()) == Some("ok") {
+                            serde_json::json!({ "ok": true, "action": "add", "id": answer.get("id"), "filename": answer.get("filename") })
+                        } else {
+                            serde_json::json!({ "ok": false, "error": answer.get("message").and_then(|v| v.as_str()).unwrap_or("the download was not added") })
+                        }
+                    }
+                }
+                "pause" | "resume" | "remove" | "open" => {
+                    let id = request
+                        .body_field("id")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let mut payload = serde_json::json!({ "action": action, "id": id });
+                    if action == "open" {
+                        payload["action"] = serde_json::Value::String("open".to_string());
+                    }
+                    let (reply_tx, _reply_rx) = std::sync::mpsc::channel();
+                    let ipc_request = crate::ipc::IpcRequest {
+                        payload,
+                        reply: reply_tx,
+                    };
+                    let answer = self.handle_command(&action, &ipc_request, ctx);
+                    if answer.get("status").and_then(|v| v.as_str()) == Some("ok") {
+                        serde_json::json!({ "ok": true, "action": action, "id": id })
+                    } else {
+                        serde_json::json!({
+                            "ok": false,
+                            "error": answer.get("message").and_then(|v| v.as_str()).unwrap_or("the command did not work")
+                        })
+                    }
+                }
+                _ => serde_json::json!({
+                    "ok": false,
+                    "error": format!("unknown command: {action}"),
+                }),
+            };
+            let _ = request.reply.send(answer);
+        }
+    }
+
+    /// The commands of the browser, of the command line and of the API.
+    ///
+    /// They all come through the same door, so a download that is added by
+    /// the extension and one that is added by `flowget add` end up in the
+    /// same list, with the same rules.
+    fn handle_command(        &mut self,
+        action: &str,
+        request: &crate::ipc::IpcRequest,
+        ctx: &egui::Context,
+    ) -> serde_json::Value {
+        {
+            match action {
+                "download" => self.ipc_download(&request),
+                "show" => {
+                    self.bring_to_front(ctx);
+                    serde_json::json!({ "status": "ok", "action": "show", "running": true })
+                }
+                "sniff_media" => {
+                    let url = request.str_field("url").unwrap_or("").trim().to_string();
+                    if url.is_empty() {
+                        serde_json::json!({ "status": "error", "message": "missing url" })
+                    } else {
+                        self.sniffer.url = url;
+                        self.sniffer.error = None;
+                        self.show_media_sniffer = true;
+                        self.bring_to_front(ctx);
+                        serde_json::json!({ "status": "ok", "action": "sniff_media", "running": true })
+                    }
+                }
+                "media_found" => {
+                    // The browser found a media stream in a page (the answers
+                    // of the browser and the media elements of the page).
+                    let url = request.str_field("url").unwrap_or("").trim().to_string();
+                    if url.is_empty() {
+                        serde_json::json!({ "status": "error", "message": "missing url" })
+                    } else {
+                        let kind = request
+                            .str_field("kind")
+                            .or_else(|| request.str_field("content_type"))
+                            .unwrap_or("")
+                            .to_string();
+                        let referrer = request.str_field("referrer").unwrap_or("").to_string();
+                        let known = self
+                            .found_streams
+                            .iter()
+                            .any(|stream| stream.url == url);
+                        if !known {
+                            self.found_streams.push(FoundStream {
+                                url: url.clone(),
+                                kind: kind.clone(),
+                                referrer: referrer.clone(),
+                            });
+                            // Only the last ones are kept: the list must not
+                            // grow without end.
+                            let overflow = self.found_streams.len().saturating_sub(200);
+                            if overflow > 0 {
+                                self.found_streams.drain(0..overflow);
+                            }
+                        }
+                        serde_json::json!({
+                            "status": "ok",
+                            "action": "media_found",
+                            "running": true,
+                            "found": self.found_streams.len()
+                        })
+                    }
+                }
+                "ping" => serde_json::json!({
+                    "status": "ok",
+                    "action": "pong",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "running": true
+                }),
+                "get_settings" => serde_json::json!({
+                    "status": "ok",
+                    "action": "get_settings",
+                    "settings": self.prefs.browser,
+                    "host_name": crate::native_host::HOST_NAME,
+                    "running": true
+                }),
+                "set_settings" => {
+                    // The extension sends the settings the user changed.
+                    let mut settings = self.prefs.browser.clone();
+                    if let Some(value) = request.payload.get("settings").and_then(|v| v.as_object()) {
+                        if let Some(v) = value.get("autoCapture").and_then(|v| v.as_bool()) {
+                            settings.auto_capture = v;
+                        }
+                        if let Some(v) = value.get("notifications").and_then(|v| v.as_bool()) {
+                            settings.notifications = v;
+                        }
+                        if let Some(v) = value.get("media").and_then(|v| v.as_bool()) {
+                            settings.media = v;
+                        }
+                        if let Some(v) = value.get("fileTypes").and_then(|v| v.as_str()) {
+                            settings.file_types = v.to_string();
+                        }
+                        if let Some(v) = value.get("excludedSites").and_then(|v| v.as_str()) {
+                            settings.excluded_sites = v.to_string();
+                        }
+                        if let Some(v) = value.get("menuDownload").and_then(|v| v.as_bool()) {
+                            settings.menu_download = v;
+                        }
+                        if let Some(v) = value.get("menuSniff").and_then(|v| v.as_bool()) {
+                            settings.menu_sniff = v;
+                        }
+                        if let Some(v) = value.get("menuOpen").and_then(|v| v.as_bool()) {
+                            settings.menu_open = v;
+                        }
+                        if let Some(v) = value.get("videoButton").and_then(|v| v.as_bool()) {
+                            settings.video_button = v;
+                        }
+                        if let Some(v) = value.get("askBeforeDownload").and_then(|v| v.as_bool()) {
+                            settings.ask_before_download = v;
+                        }
+                        if let Some(v) = value.get("altClick").and_then(|v| v.as_bool()) {
+                            settings.alt_click = v;
+                        }
+                        if let Some(v) = value.get("panel").and_then(|v| v.as_bool()) {
+                            settings.panel = v;
+                        }
+                        if let Some(v) = value.get("notifyComplete").and_then(|v| v.as_bool()) {
+                            settings.notify_complete = v;
+                        }
+                        if let Some(v) = value.get("panelMaxLinks").and_then(|v| v.as_u64()) {
+                            settings.panel_max_links = v.min(u32::MAX as u64) as u32;
+                        }
+                        if let Some(v) = value.get("minImageKb").and_then(|v| v.as_u64()) {
+                            settings.min_image_kb = v.min(u32::MAX as u64) as u32;
+                        }
+                        if let Some(v) = value.get("imageExts").and_then(|v| v.as_str()) {
+                            settings.image_exts = v.to_string();
+                        }
+                        if let Some(v) = value.get("preferWebsocket").and_then(|v| v.as_bool()) {
+                            settings.prefer_websocket = v;
+                        }
+                        if let Some(v) = value.get("captureDelayMs").and_then(|v| v.as_u64()) {
+                            settings.capture_delay_ms = v.min(u32::MAX as u64) as u32;
+                        }
+                        if let Some(v) = value.get("sendReferrer").and_then(|v| v.as_bool()) {
+                            settings.send_referrer = v;
+                        }
+                        if let Some(v) = value.get("captureLocal").and_then(|v| v.as_bool()) {
+                            settings.capture_local = v;
+                        }
+                    }
+                    self.prefs.browser = settings;
+                    self.dirty = true;
+                    self.persist();
+                    serde_json::json!({
+                        "status": "ok",
+                        "action": "set_settings",
+                        "settings": self.prefs.browser,
+                        "running": true
+                    })
+                }
+                "status" => {
+                    let active = self
+                        .rows
+                        .iter()
+                        .filter(|r| r.d.status == Status::Downloading)
+                        .count();
+                    let queued = self
+                        .rows
+                        .iter()
+                        .filter(|r| r.d.status == Status::Queued)
+                        .count();
+                    serde_json::json!({
+                        "status": "ok",
+                        "action": "status",
+                        "downloads_total": self.rows.len(),
+                        "downloads_active": active,
+                        "downloads_queued": queued,
+                        "running": true
+                    })
+                }
+                "list" => {
+                    // The list of the downloads, for the command line and the
+                    // API.
+                    let downloads: Vec<serde_json::Value> = self
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            serde_json::json!({
+                                "id": row.d.id,
+                                "filename": row.d.filename,
+                                "folder": row.d.folder,
+                                "url": row.d.url,
+                                "status": row.d.status.label(),
+                                "size": row.d.total_bytes,
+                                "downloaded": row.d.downloaded_bytes,
+                                "speed": row.d.speed,
+                                "category": row.d.category.label(),
+                                "mirrors": row.d.mirrors,
+                                "error": row.d.error,
+                            })
+                        })
+                        .collect();
+                    serde_json::json!({
+                        "status": "ok",
+                        "action": "list",
+                        "downloads": downloads,
+                        "running": true
+                    })
+                }
+                "pause" | "resume" | "remove" | "open" => {
+                    // The commands of the command line and of the API.
+                    let id = request
+                        .payload
+                        .get("id")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    if self.index_of(id).is_none() {
+                        return serde_json::json!({
+                            "status": "error",
+                            "message": format!("there is no download with the number {id}"),
+                            "running": true
+                        });
+                    }
+                    match action {
+                        "pause" => {
+                            self.pause_specific(id);
+                            serde_json::json!({ "status": "ok", "action": "pause", "id": id, "running": true })
+                        }
+                        "resume" => {
+                            self.start_specific(id);
+                            serde_json::json!({ "status": "ok", "action": "resume", "id": id, "running": true })
+                        }
+                        "remove" => {
+                            self.remove_row(id);
+                            serde_json::json!({ "status": "ok", "action": "remove", "id": id, "running": true })
+                        }
+                        _ => {
+                            self.open_row_folder(id);
+                            serde_json::json!({ "status": "ok", "action": "open", "id": id, "running": true })
+                        }
+                    }
+                }
+                "browser_history" => {
+                    // The browser gives the files it downloaded before.
+                    let entries: Vec<crate::transfer::BrowserEntry> = request
+                        .payload
+                        .get("entries")
+                        .and_then(|v| v.as_array())
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| {
+                                    serde_json::from_value::<crate::transfer::BrowserEntry>(
+                                        item.clone(),
+                                    )
+                                    .ok()
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    self.transfer.browser_entries = entries.clone();
+                    self.transfer.chosen = vec![true; entries.len()];
+                    self.transfer.open = true;
+                    self.bring_to_front(ctx);
+                    serde_json::json!({
+                        "status": "ok",
+                        "action": "browser_history",
+                        "entries": entries.len(),
+                        "running": true
+                    })
+                }
+                _ => serde_json::json!({ "status": "error", "message": "unknown action" }),
+            }
+        }
+    }
+
+    /// Adds a download that came from the browser extension.
+    fn ipc_download(&mut self, request: &crate::ipc::IpcRequest) -> serde_json::Value {
+        let url = request.str_field("url").unwrap_or("").trim().to_string();
+        // Torrent links cannot be fetched by the HTTP engine. Hand them to a
+        // real torrent client instead of failing in the middle of the list.
+        if let Some(kind) = torrent::recognise(&url) {
+            self.set_note(torrent::message(kind).to_string());
+            if let Err(err) = torrent::open_externally(&url, &self.prefs.torrent_handler) {
+                self.set_note(format!("{} ({err})", torrent::message(kind)));
+            }
+            return serde_json::json!({
+                "status": "ok",
+                "action": "download",
+                "torrent": true,
+                "message": torrent::message(kind)
+            });
+        }
+        let filename = request.str_field("filename").unwrap_or("").trim().to_string();
+        let referrer = request.str_field("referrer").unwrap_or("").to_string();
+        let capture_id = request
+            .str_field("capture_id")
+            .map(|s| s.to_string())
+            .unwrap_or_else(crate::inbox::new_capture_id);
+        // The browser can report the same link twice (once as a request and
+        // once as a download): such a capture is only added once.
+        if let Some(existing) = self
+            .rows
+            .iter()
+            .find(|r| r.d.source_id.as_deref() == Some(capture_id.as_str()))
+        {
+            return serde_json::json!({
+                "status": "ok",
+                "action": "download",
+                "id": existing.d.id,
+                "filename": existing.d.filename,
+                "capture_id": capture_id,
+                "duplicate": true,
+                "running": true
+            });
+        }
+        // The same link that is already downloading is not added twice: the
+        // download that is running is shown instead.
+        let already_there = self
+            .rows
+            .iter()
+            .find(|r| {
+                r.d.url == url
+                    && !r.d.archived
+                    && matches!(
+                        r.d.status,
+                        Status::Downloading | Status::Queued | Status::Paused
+                    )
+            })
+            .map(|r| (r.d.id, r.d.filename.clone()));
+        if let Some((id, filename)) = already_there {
+            self.selected = Some(id);
+            self.set_note(format!("{filename} is already in the list."));
+            return serde_json::json!({
+                "status": "ok",
+                "action": "download",
+                "id": id,
+                "filename": filename,
+                "capture_id": capture_id,
+                "duplicate": true,
+                "running": true
+            });
+        }
+        // The user can ask for the "Download file info" window: the name and
+        // the folder are chosen before the file is fetched.
+        let ask = request.bool_field("ask").unwrap_or(false)
+            || self.prefs.browser.ask_before_download;
+        // The other addresses of the same file (the mirrors).
+        let mirrors: Vec<String> = request
+            .payload
+            .get("mirrors")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty() && v != &url)
+                    .collect()
+            })
+            .unwrap_or_default();
+        match self.add_link(&url, &filename, &referrer, &capture_id, ask) {
+            Ok(id) => {
+                if !mirrors.is_empty() {
+                    if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
+                        row.d.mirrors = mirrors;
+                    }
+                }
+                // The folder the user asked for (the command line).
+                if let Some(folder) = request.str_field("folder") {
+                    let folder = folder.trim();
+                    if !folder.is_empty() {
+                        if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
+                            row.d.folder = folder.to_string();
+                        }
+                    }
+                }
+                let name = self
+                    .rows
+                    .iter()
+                    .find(|r| r.d.id == id)
+                    .map(|r| r.d.filename.clone())
+                    .unwrap_or_default();
+                serde_json::json!({
+                    "status": "ok",
+                    "action": "download",
+                    "id": id,
+                    "filename": name,
+                    "capture_id": capture_id,
+                    "running": true
+                })
+            }
+            Err(message) => serde_json::json!({
+                "status": "error",
+                "message": message,
+                "running": true
+            }),
+        }
+    }
+
+    /// Adds a download that came from a link (the browser, a watched folder).
+    ///
+    /// It returns the id of the download, or the message of the error.
+    fn add_link(
+        &mut self,
+        url: &str,
+        filename: &str,
+        referrer: &str,
+        capture_id: &str,
+        ask: bool,
+    ) -> Result<u64, String> {
+        let url = url.trim().to_string();
+        let filename = filename.trim().to_string();
+        let category = Category::from_filename(&filename);
+        let mut folder = self.prefs.default_folder.clone();
+        if ask {
+            // The folder that was remembered for this kind of file is used.
+            if let Some(remembered) = self.prefs.category_folders.get(category.label()) {
+                folder = remembered.clone();
+            }
+        }
+        let id = self.insert_download(NewDownload {
+            url,
+            folder,
+            filename,
+            description: referrer.to_string(),
+            category,
+            start_now: self.prefs.auto_start && !ask,
+            quiet: true,
+        })?;
+        // The id of the capture is kept, so a capture that arrives twice is
+        // only added once.
+        if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
+            row.d.source_id = Some(capture_id.to_string());
+        }
+        if ask {
+            // The file info window opens on the file the browser sent.
+            self.open_file_info(id);
+            self.bring_front = true;
+        }
+        Ok(id)
+    }
+
+    /// Looks at the folders that are watched: every new link file in them
+    /// starts a download.
+    fn check_watch_folders(&mut self) {
+        if self.prefs.watch_folders.is_empty() {
+            return;
+        }
+        if self.last_watch.elapsed() < Duration::from_secs(5) {
+            return;
+        }
+        self.last_watch = Instant::now();
+        for folder in self.prefs.watch_folders.clone() {
+            let Ok(entries) = std::fs::read_dir(&folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let extension = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if !matches!(extension.as_str(), "url" | "magnet" | "txt") {
+                    continue;
+                }
+                // A file that was already taken carries the mark of the app.
+                let taken = path.with_extension(format!("{extension}.flowget"));
+                if taken.exists() {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let mut links: Vec<String> = Vec::new();
+                if extension == "url" {
+                    for line in text.lines() {
+                        if let Some(url) = line.trim().strip_prefix("URL=") {
+                            let url = url.trim();
+                            if !url.is_empty() {
+                                links.push(url.to_string());
+                            }
+                        }
+                    }
+                } else {
+                    for line in text.lines() {
+                        let line = line.trim();
+                        if line.starts_with("http://")
+                            || line.starts_with("https://")
+                            || line.starts_with("magnet:")
+                        {
+                            links.push(line.to_string());
+                        }
+                    }
+                }
+                if links.is_empty() {
+                    continue;
+                }
+                for link in links {
+                    let name = filename_from_url(&link);
+                    let capture_id = crate::inbox::new_capture_id();
+                    if let Err(message) = self.add_link(&link, &name, "", &capture_id, false) {
+                        self.set_note(message);
+                    }
+                }
+                // The file is marked, so it is not taken twice.
+                let _ = std::fs::rename(&path, &taken);
+                self.set_note(format!("A link of {} was found.", folder));
+            }
+        }
+    }
+
+    /// Puts the window back in front of the user.
+    fn bring_to_front(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
+    fn apply_action(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+            Action::AddUrl => self.open_add(),
+            Action::StartSelected => {
+                if let Some(d) = self.selected_download() {
+                    self.start_specific(d.id);
+                } else {
+                    self.set_note("Select a download first.");
+                }
+            }
+            Action::PauseSelected => {
+                if let Some(d) = self.selected_download() {
+                    self.pause_specific(d.id);
+                } else {
+                    self.set_note("Select a download first.");
+                }
+            }
+            Action::RemoveSelected => {
+                if let Some(d) = self.selected_download() {
+                    self.confirm_remove = Some(d.id);
+                } else {
+                    self.set_note("Select a download first.");
+                }
+            }
+            Action::StartAll => self.start_all(),
+            Action::PauseAll => self.pause_all(),
+            Action::RemoveFinished => self.remove_finished(),
+            Action::Options => self.show_options = true,
+            Action::Browser => self.show_browser = true,
+            Action::Scheduler => self.show_scheduler = true,
+            Action::Grabber => self.show_grabber = true,
+            Action::MediaSniffer => self.show_media_sniffer = true,
+            Action::Stats => self.show_stats = true,
+            Action::FileInfo => {
+                let Some(d) = self.selected_download() else {
+                    self.set_note("Select a download first.");
+                    return;
+                };
+                self.open_file_info(d.id);
+            }
+            Action::About => self.show_about = true,
+            Action::Quit => {
+                self.persist();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Action::SetFilter(filter) => {
+                self.filter = filter;
+                if let Some(d) = self.selected_download() {
+                    if !filter.matches(&d) {
+                        self.selected = None;
+                    }
+                }
+            }
+        }
+    }
+
+    fn open_add(&mut self) {
+        self.add = AddForm {
+            folder: self.prefs.default_folder.clone(),
+            start_now: true,
+            category: Category::Other,
+            ..Default::default()
+        };
+        self.probe = ProbeState::default();
+        self.show_add = true;
+    }
+
+    fn handle_paste(&mut self, ctx: &egui::Context) {
+        if self.show_add
+            || self.show_options
+            || self.show_scheduler
+            || self.show_grabber
+            || self.show_about
+            || self.confirm_remove.is_some()
+            || self.complete_dialog.is_some()
+            || self.file_info.is_some()
+        {
+            return;
+        }
+        let pasted = ctx.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            })
+        });
+        let Some(text) = pasted else {
+            return;
+        };
+        let links: Vec<String> = text
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| is_web_url(line))
+            .collect();
+        if links.is_empty() {
+            return;
+        }
+        self.open_add();
+        if links.len() == 1 {
+            self.add.url = links[0].clone();
+            self.add.filename = filename_from_url(&links[0]);
+            self.add.category = Category::from_filename(&self.add.filename);
+        } else {
+            self.add.batch = true;
+            self.add.batch_text = links.join("\n");
+        }
+        self.set_note(if links.len() == 1 {
+            "Address pasted. Review it, then start the download."
+        } else {
+            "Several addresses pasted. Review the batch before adding."
+        });
+    }
+
+    fn draw_menu(&mut self, ctx: &egui::Context) -> Option<Action> {
+        let mut action = None;
+        egui::TopBottomPanel::top("menu_bar")
+            .frame(
+                egui::Frame::NONE
+                    .fill(menu_fill(self.prefs.theme))
+                    .inner_margin(Margin::symmetric(8, 1)),
+            )
+            .show(ctx, |ui| {
+                egui::menu::bar(ui, |ui| {
+                    ui.menu_button("File", |ui| {
+                        if ui.button("Add a download...").clicked() {
+                            action = Some(Action::AddUrl);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Exit").clicked() {
+                            action = Some(Action::Quit);
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button("Downloads", |ui| {
+                        if ui.button("Start / Resume").clicked() {
+                            action = Some(Action::StartSelected);
+                            ui.close_menu();
+                        }
+                        if ui.button("Pause").clicked() {
+                            action = Some(Action::PauseSelected);
+                            ui.close_menu();
+                        }
+                        if ui.button("File info...").clicked() {
+                            action = Some(Action::FileInfo);
+                            ui.close_menu();
+                        }
+                        if ui.button("Remove...").clicked() {
+                            action = Some(Action::RemoveSelected);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Start all").clicked() {
+                            action = Some(Action::StartAll);
+                            ui.close_menu();
+                        }
+                        if ui.button("Pause all").clicked() {
+                            action = Some(Action::PauseAll);
+                            ui.close_menu();
+                        }
+                        if ui.button("Clear finished").clicked() {
+                            action = Some(Action::RemoveFinished);
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button("View", |ui| {
+                        if ui
+                            .selectable_label(self.filter == Filter::All, "All downloads")
+                            .clicked()
+                        {
+                            action = Some(Action::SetFilter(Filter::All));
+                            ui.close_menu();
+                        }
+                        if ui
+                            .selectable_label(self.filter == Filter::Unfinished, "Unfinished")
+                            .clicked()
+                        {
+                            action = Some(Action::SetFilter(Filter::Unfinished));
+                            ui.close_menu();
+                        }
+                        if ui
+                            .selectable_label(self.filter == Filter::Finished, "Finished")
+                            .clicked()
+                        {
+                            action = Some(Action::SetFilter(Filter::Finished));
+                            ui.close_menu();
+                        }
+                        if ui
+                            .selectable_label(self.filter == Filter::Queued, "Queued")
+                            .clicked()
+                        {
+                            action = Some(Action::SetFilter(Filter::Queued));
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        ui.checkbox(&mut self.prefs.show_details, "Show details panel");
+                        ui.checkbox(&mut self.prefs.show_dashboard, "Show the activity dashboard");
+                    });
+                    ui.menu_button("Options", |ui| {
+                        if ui.button("Preferences...").clicked() {
+                            action = Some(Action::Options);
+                            ui.close_menu();
+                        }
+                        if ui.button("Browser integration...").clicked() {
+                            action = Some(Action::Browser);
+                            ui.close_menu();
+                        }
+                        if ui.button("Scheduler...").clicked() {
+                            action = Some(Action::Scheduler);
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button("Tools", |ui| {
+                        if ui.button("Page Grabber...").clicked() {
+                            action = Some(Action::Grabber);
+                            ui.close_menu();
+                        }
+                        if ui.button("Media Sniffer...").clicked() {
+                            action = Some(Action::MediaSniffer);
+                            ui.close_menu();
+                        }
+                        if ui.button("Statistics...").clicked() {
+                            action = Some(Action::Stats);
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button("Help", |ui| {
+                        if ui.button("About FlowGet").clicked() {
+                            action = Some(Action::About);
+                            ui.close_menu();
+                        }
+                    });
+                });
+            });
+        action
+    }
+
+    fn draw_toolbar(&mut self, ctx: &egui::Context) -> Option<Action> {
+        let mut action = None;
+        let selected = self.selected_download();
+        let can_start = selected
+            .as_ref()
+            .map(|d| d.status != Status::Downloading && d.status != Status::Complete)
+            .unwrap_or(false);
+        let can_pause = selected
+            .as_ref()
+            .map(|d| matches!(d.status, Status::Downloading | Status::Queued))
+            .unwrap_or(false);
+        let can_remove = selected.is_some();
+
+        egui::TopBottomPanel::top("toolbar")
+            .exact_height(56.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(toolbar_fill(self.prefs.theme))
+                    .inner_margin(Margin::symmetric(14, 0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    // The mark of the app.
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                    paint_logo(ui.painter(), rect, &self.logo);
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(APP_NAME)
+                                .size(16.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new("Download Manager")
+                                .size(10.0)
+                                .color(muted_color()),
+                        );
+                    });
+                    ui.add_space(12.0);
+                    vertical_separator(ui);
+                    ui.add_space(10.0);
+
+                    let add = egui::Button::new(
+                        RichText::new("＋  Add URL").size(12.5).strong().color(WHITE),
+                    )
+                    .min_size(Vec2::new(112.0, 36.0))
+                    .corner_radius(9.0)
+                    .fill(ACCENT);
+                    if ui.add(add).on_hover_text("Add a web address to download").clicked() {
+                        action = Some(Action::AddUrl);
+                    }
+
+                    ui.add_space(4.0);
+                    if tool_button(ui, "Start", can_start) {
+                        action = Some(Action::StartSelected);
+                    }
+                    if tool_button(ui, "Pause", can_pause) {
+                        action = Some(Action::PauseSelected);
+                    }
+                    if tool_button(ui, "Remove", can_remove) {
+                        action = Some(Action::RemoveSelected);
+                    }
+                    ui.add_space(4.0);
+                    vertical_separator(ui);
+                    ui.add_space(4.0);
+                    if tool_button(ui, "Options", true) {
+                        action = Some(Action::Options);
+                    }
+                    if tool_button(ui, "Browser", true) {
+                        action = Some(Action::Browser);
+                    }
+                    if tool_button(ui, "Scheduler", true) {
+                        action = Some(Action::Scheduler);
+                    }
+                    if tool_button(ui, "Page Grabber", true) {
+                        action = Some(Action::Grabber);
+                    }
+                    if tool_button(ui, "Media Sniffer", true) {
+                        action = Some(Action::MediaSniffer);
+                    }
+
+                    // The limit of the speed, at hand: it changes at once, even
+                    // when the downloads are running.
+                    let schedule_on = self.prefs.speed_schedule.enabled;
+                    let limit_text = if self.prefs.speed_limit_total_kbps > 0 {
+                        format_speed(self.prefs.speed_limit_total_kbps as f64 * 1024.0)
+                    } else {
+                        let per_file = self.schedule_limit_kbps();
+                        if per_file > 0 {
+                            format_speed(per_file as f64 * 1024.0)
+                        } else {
+                            "no limit".to_string()
+                        }
+                    };
+                    let limit_text = if schedule_on {
+                        format!("{limit_text} *")
+                    } else {
+                        limit_text
+                    };
+                    let _speed_button = ui.menu_button(
+                        RichText::new(format!("Speed: {limit_text}")).size(11.5),
+                        |ui| {
+                            ui.label(
+                                RichText::new("Limit every download alone")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(muted_color()),
+                            );
+                            let mut pick = |ui: &mut egui::Ui, kbps: u32| {
+                                self.prefs.speed_limit_kbps = kbps;
+                                self.dirty = true;
+                                ui.close_menu();
+                            };
+                            for (label, kbps) in [
+                                ("No limit", 0u32),
+                                ("64 KB/s", 64),
+                                ("256 KB/s", 256),
+                                ("512 KB/s", 512),
+                                ("1 MB/s", 1024),
+                                ("2 MB/s", 2048),
+                                ("5 MB/s", 5120),
+                                ("10 MB/s", 10240),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    pick(ui, kbps);
+                                }
+                            }
+                            ui.separator();
+                            ui.label(
+                                RichText::new("Limit all the downloads together")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(muted_color()),
+                            );
+                            for (label, kbps) in [
+                                ("No limit", 0u32),
+                                ("256 KB/s", 256),
+                                ("512 KB/s", 512),
+                                ("1 MB/s", 1024),
+                                ("2 MB/s", 2048),
+                                ("5 MB/s", 5120),
+                                ("10 MB/s", 10240),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    self.prefs.speed_limit_total_kbps = kbps;
+                                    self.dirty = true;
+                                    ui.close_menu();
+                                }
+                            }
+                            ui.separator();
+                            // The limit can follow the clock: slow in the
+                            // day, fast at night.
+                            if ui
+                                .selectable_label(
+                                    schedule_on,
+                                    RichText::new("Follow the clock (busy hours)")
+                                        .size(11.0),
+                                )
+                                .clicked()
+                            {
+                                self.prefs.speed_schedule.enabled = !schedule_on;
+                                self.dirty = true;
+                                ui.close_menu();
+                            }
+                            if schedule_on {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}  |  busy: {}  |  free: {}",
+                                        self.prefs.speed_schedule.window_text(),
+                                        format_speed(
+                                            self.prefs.speed_schedule.limit_kbps as f64 * 1024.0
+                                        ),
+                                        format_speed(
+                                            self.prefs.speed_schedule.free_kbps as f64 * 1024.0
+                                        ),
+                                    ))
+                                    .size(10.0)
+                                    .color(muted_color()),
+                                );
+                            }
+                        },
+                    );
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let active = self.active_count();
+                        // The state of the app is a pill.
+                        let (text, color) = if active > 0 {
+                            (format!("{active} downloading"), ACCENT)
+                        } else {
+                            ("Ready".to_string(), GREEN)
+                        };
+                        let pill_width = text.chars().count() as f32 * 6.6 + 26.0;
+                        let (pill, _) =
+                            ui.allocate_exact_size(Vec2::new(pill_width, 26.0), Sense::hover());
+                        ui.painter().rect_filled(pill, 13.0, mix(color, WHITE, 0.88));
+                        ui.painter().circle_filled(
+                            egui::pos2(pill.left() + 12.0, pill.center().y),
+                            3.5,
+                            color,
+                        );
+                        ui.painter().text(
+                            egui::pos2(pill.left() + 21.0, pill.center().y),
+                            Align2::LEFT_CENTER,
+                            text,
+                            FontId::proportional(11.0),
+                            color,
+                        );
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(format!("{}× connections", self.prefs.connections.max(1)))
+                                .size(10.5)
+                                .color(muted_color()),
+                        )
+                        .on_hover_text("Parallel connections used for each download");
+                    });
+                });
+            });
+        action
+    }
+
+    fn draw_insights(&self, ctx: &egui::Context) {
+        if !self.prefs.show_dashboard {
+            return;
+        }
+        egui::TopBottomPanel::top("insights")
+            .exact_height(92.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(panel_fill(self.prefs.theme))
+                    .inner_margin(Margin::symmetric(14, 8)),
+            )
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 74.0),
+                    Sense::hover(),
+                );
+                let painter = ui.painter().with_clip_rect(rect);
+                let gap = 10.0;
+                let card_w = 150.0;
+                let cards_width = card_w * 3.0 + gap * 2.0;
+                let graph_w = (rect.width() - cards_width - gap).max(190.0);
+                let mut x = rect.left();
+                let active = self.active_count();
+                let finished = self.count_for(Filter::Finished);
+                let unfinished = self.count_for(Filter::Unfinished);
+                draw_stat_card(
+                    &painter,
+                    Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(card_w, rect.height())),
+                    "ACTIVE NOW",
+                    &active.to_string(),
+                    &format!("{} unfinished", unfinished),
+                    ACCENT,
+                    self.prefs.theme,
+                );
+                x += card_w + gap;
+                draw_stat_card(
+                    &painter,
+                    Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(card_w, rect.height())),
+                    "FINISHED",
+                    &finished.to_string(),
+                    &format!("{} in the list", self.rows.len()),
+                    GREEN,
+                    self.prefs.theme,
+                );
+                x += card_w + gap;
+                draw_stat_card(
+                    &painter,
+                    Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(card_w, rect.height())),
+                    "DOWNLOADED",
+                    &short_bytes(self.total_saved()),
+                    "across this list",
+                    ACCENT_DARK,
+                    self.prefs.theme,
+                );
+                x += card_w + gap;
+                draw_speed_card(
+                    &painter,
+                    Rect::from_min_size(
+                        egui::pos2(x, rect.top()),
+                        Vec2::new(graph_w, rect.height()),
+                    ),
+                    &self.speed_history,
+                    self.total_speed(),
+                    self.prefs.theme,
+                );
+            });
+    }
+
+    /// A thin banner under the toolbar when a newer version exists.
+    fn draw_update_banner(&mut self, ctx: &egui::Context) {
+        if self.update_note.is_empty() {
+            return;
+        }
+        egui::TopBottomPanel::top("update_banner")
+            .frame(egui::Frame::NONE.fill(ACCENT.gamma_multiply(0.16)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("↻")
+                            .size(14.0)
+                            .strong()
+                            .color(ACCENT),
+                    );
+                    ui.label(
+                        RichText::new(&self.update_note)
+                            .size(11.5)
+                            .color(text_color()),
+                    );
+                    if !self.update_url.is_empty() && ui.button("Download update").clicked() {
+                        let url = self.update_url.clone();
+                        let _ = crate::update::open_url(&url);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("✕").clicked() {
+                            self.update_note.clear();
+                        }
+                    });
+                });
+            });
+    }
+
+    fn draw_status(&self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("status_bar")
+            .exact_height(27.0)
+            .frame(egui::Frame::NONE.fill(status_bar_fill(self.prefs.theme)))
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                let painter = ui.painter();
+                painter.line_segment(
+                    [
+                        egui::pos2(rect.left(), rect.top()),
+                        egui::pos2(rect.right(), rect.top()),
+                    ],
+                    Stroke::new(1.0_f32, card_border(self.prefs.theme)),
+                );
+                let active = self.active_count();
+                let queued = self.count_for(Filter::Queued);
+                let note = if self
+                    .note_until
+                    .map(|until| until > Instant::now())
+                    .unwrap_or(false)
+                    && !self.status_note.is_empty()
+                {
+                    self.status_note.clone()
+                } else if active > 0 {
+                    format!(
+                        "Downloading {} file{}",
+                        active,
+                        if active == 1 { "" } else { "s" }
+                    )
+                } else {
+                    "Ready".to_string()
+                };
+                let speed: f64 = self.rows.iter().map(|r| r.d.speed).sum();
+                let left = format!("{note}    |    {queued} queued");
+                // The limit that is in force now (the schedule of the clock
+                // can be the one that gives it).
+                let per_file = self.schedule_limit_kbps();
+                let limit = match (per_file, self.prefs.speed_limit_total_kbps) {
+                    (0, 0) => "no limit".to_string(),
+                    (per, 0) => format!("{} per file", format_speed(per as f64 * 1024.0)),
+                    (0, total) => format!("{} in total", format_speed(total as f64 * 1024.0)),
+                    (per, total) => format!(
+                        "{} per file / {} in total",
+                        format_speed(per as f64 * 1024.0),
+                        format_speed(total as f64 * 1024.0)
+                    ),
+                };
+                // The schedule of the clock is shown when it is on.
+                let limit = if self.schedule_is_busy() {
+                    format!("{limit} (busy hours)")
+                } else if self.prefs.speed_schedule.enabled {
+                    format!("{limit} (free hours)")
+                } else {
+                    limit
+                };
+                let right = format!(
+                    "{}     |     {} at a time     |     {}",
+                    format_speed(speed),
+                    self.prefs.max_concurrent,
+                    limit
+                );
+                painter.text(
+                    egui::pos2(rect.left() + 14.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    left,
+                    FontId::proportional(11.5),
+                    muted_color(),
+                );
+                painter.text(
+                    egui::pos2(rect.right() - 14.0, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    right,
+                    FontId::proportional(11.5),
+                    muted_color(),
+                );
+            });
+    }
+
+    fn draw_details(&mut self, ctx: &egui::Context) {
+        let selected = self.selected_download();
+        let mut action: Option<(RowAction, u64)> = None;
+        egui::TopBottomPanel::bottom("details_panel")
+            .exact_height(128.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(toolbar_fill(self.prefs.theme))
+                    .inner_margin(Margin::symmetric(18, 10)),
+            )
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(rect.left(), rect.top()),
+                        egui::pos2(rect.right(), rect.top()),
+                    ],
+                    Stroke::new(1.0_f32, card_border(self.prefs.theme)),
+                );
+                let Some(d) = &selected else {
+                    ui.add_space(18.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("Select a download to see its details")
+                                .size(13.0)
+                                .color(muted_color()),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Add a web address, or pick one from the list above.",
+                            )
+                            .size(11.0)
+                            .color(Color32::from_rgb(0x8A, 0x95, 0xA6)),
+                        );
+                    });
+                    return;
+                };
+
+                ui.horizontal(|ui| {
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
+                    paint_file_icon(ui.painter(), icon_rect, d.category, &d.filename, 46.0);
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - 235.0).max(220.0));
+                        ui.add_space(1.0);
+                        ui.label(
+                            RichText::new(&d.filename)
+                                .size(15.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(d.status.label())
+                                    .size(11.5)
+                                    .strong()
+                                    .color(status_color(d.status)),
+                            );
+                            ui.label(RichText::new("•").size(11.0).color(muted_color()));
+                            ui.label(
+                                RichText::new(engine::describe_size(
+                                    d.downloaded_bytes,
+                                    d.total_bytes,
+                                ))
+                                .size(11.5)
+                                .color(muted_color()),
+                            );
+                            if d.speed > 1.0 {
+                                ui.label(RichText::new("•").size(11.0).color(muted_color()));
+                                ui.label(
+                                    RichText::new(format_speed(d.speed))
+                                        .size(11.5)
+                                        .color(ACCENT),
+                                );
+                            }
+                            if d.status == Status::Downloading && self.prefs.connections > 1 {
+                                ui.label(RichText::new("•").size(11.0).color(muted_color()));
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} parallel pieces",
+                                        self.prefs.connections
+                                    ))
+                                    .size(11.0)
+                                    .color(muted_color()),
+                                );
+                            }
+                        });
+                        let url = ellipsize(&d.url, 92);
+                        ui.label(
+                            RichText::new(format!("Address: {url}"))
+                                .size(11.0)
+                                .color(muted_color()),
+                        )
+                        .on_hover_text(&d.url);
+                        let saved = ellipsize(&format!("{}\\{}", d.folder, d.filename), 86);
+                        ui.label(
+                            RichText::new(format!("Saved to: {saved}"))
+                                .size(11.0)
+                                .color(muted_color()),
+                        )
+                        .on_hover_text(d.path().to_string_lossy());
+                        ui.add_space(6.0);
+                        let width = ui.available_width().max(120.0);
+                        let (bar_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(width, 9.0), Sense::hover());
+                        paint_progress(
+                            ui.painter(),
+                            bar_rect,
+                            d.fraction(),
+                            d.status,
+                            9.0,
+                        );
+                        ui.add_space(2.0);
+                        let detail = if d.status == Status::Error {
+                            d.error.clone().unwrap_or_else(|| "The download failed.".to_string())
+                        } else if !d.description.trim().is_empty() {
+                            d.description.clone()
+                        } else {
+                            format!("{}% complete", (d.fraction() * 100.0).round() as u32)
+                        };
+                        ui.label(
+                            RichText::new(ellipsize(&detail, 100))
+                                .size(10.5)
+                                .color(if d.status == Status::Error { RED } else { MUTED }),
+                        );
+                    });
+
+                    ui.with_layout(Layout::top_down(Align::RIGHT), |ui| {
+                        ui.horizontal(|ui| {
+                            if action_button(
+                                ui,
+                                if d.status == Status::Downloading {
+                                    "Pause"
+                                } else if d.status == Status::Complete {
+                                    "Open file"
+                                } else {
+                                    "Resume"
+                                },
+                                true,
+                                88.0,
+                            ) {
+                                action = Some((
+                                    if d.status == Status::Complete {
+                                        RowAction::OpenFile
+                                    } else {
+                                        RowAction::ToggleRun
+                                    },
+                                    d.id,
+                                ));
+                            }
+                            if action_button(ui, "Open folder", true, 92.0) {
+                                action = Some((RowAction::OpenFolder, d.id));
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if action_button(ui, "Copy link", true, 88.0) {
+                                action = Some((RowAction::CopyLink, d.id));
+                            }
+                            if action_button(ui, "Remove", true, 92.0) {
+                                action = Some((RowAction::Remove, d.id));
+                            }
+                        });
+                    });
+                });
+            });
+
+        if let Some((row_action, id)) = action {
+            match row_action {
+                RowAction::OpenFile => {
+                    if let Some(index) = self.index_of(id) {
+                        let path = self.rows[index].d.path();
+                        if let Err(message) = engine::open_file(&path) {
+                            self.set_note(message);
+                        }
+                    }
+                }
+                RowAction::OpenFolder => {
+                    if let Some(index) = self.index_of(id) {
+                        let path = self.rows[index].d.path();
+                        engine::open_in_explorer(&path, true);
+                    }
+                }
+                RowAction::CopyLink => {
+                    if let Some(index) = self.index_of(id) {
+                        ctx.copy_text(self.rows[index].d.url.clone());
+                        self.set_note("Address copied to the clipboard.");
+                    }
+                }
+                RowAction::ToggleRun => self.toggle_row(id),
+                RowAction::Remove => self.confirm_remove = Some(id),
+            }
+        }
+    }
+
+    fn draw_sidebar(&mut self, ctx: &egui::Context) -> Option<Action> {
+        let mut chosen = None;
+        let mut new_queue = false;
+        let mut new_queue_name = String::new();
+        egui::SidePanel::left("categories_panel")
+            .exact_width(212.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::NONE
+                    .fill(sidebar_fill(self.prefs.theme == Theme::Dark))
+                    .inner_margin(Margin::symmetric(10, 10)),
+            )
+            .show(ctx, |ui| {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("CATEGORIES")
+                        .size(9.5)
+                        .strong()
+                        .color(Color32::from_rgb(0x7C, 0x89, 0x9C)),
+                );
+                ui.add_space(6.0);
+                let all = self.count_for(Filter::All);
+                if category_row(
+                    ui,
+                    "All Downloads",
+                    all,
+                    self.filter == Filter::All,
+                    None,
+                    self.prefs.theme,
+                ) {
+                    chosen = Some(Filter::All);
+                }
+                let unfinished = self.count_for(Filter::Unfinished);
+                if category_row(
+                    ui,
+                    "Unfinished",
+                    unfinished,
+                    self.filter == Filter::Unfinished,
+                    Some(ACCENT),
+                    self.prefs.theme,
+                ) {
+                    chosen = Some(Filter::Unfinished);
+                }
+                let finished = self.count_for(Filter::Finished);
+                if category_row(
+                    ui,
+                    "Finished",
+                    finished,
+                    self.filter == Filter::Finished,
+                    Some(GREEN),
+                    self.prefs.theme,
+                ) {
+                    chosen = Some(Filter::Finished);
+                }
+                let queued = self.count_for(Filter::Queued);
+                if category_row(
+                    ui,
+                    "Queued",
+                    queued,
+                    self.filter == Filter::Queued,
+                    Some(AMBER),
+                    self.prefs.theme,
+                ) {
+                    chosen = Some(Filter::Queued);
+                }
+                let failed = self.count_for(Filter::Failed);
+                if category_row(
+                    ui,
+                    "Failed",
+                    failed,
+                    self.filter == Filter::Failed,
+                    Some(RED),
+                    self.prefs.theme,
+                ) {
+                    chosen = Some(Filter::Failed);
+                }
+                let big = self.count_for(Filter::Big);
+                if category_row(
+                    ui,
+                    "Big files",
+                    big,
+                    self.filter == Filter::Big,
+                    Some(ACCENT),
+                    self.prefs.theme,
+                ) {
+                    chosen = Some(Filter::Big);
+                }
+                let today = self.count_for(Filter::Today);
+                if category_row(
+                    ui,
+                    "Today",
+                    today,
+                    self.filter == Filter::Today,
+                    Some(GREEN),
+                    self.prefs.theme,
+                ) {
+                    chosen = Some(Filter::Today);
+                }
+                let important = self.count_for(Filter::Priority(Priority::High));
+                if category_row(
+                    ui,
+                    "Important",
+                    important,
+                    self.filter == Filter::Priority(Priority::High),
+                    Some(RED),
+                    self.prefs.theme,
+                ) {
+                    chosen = Some(Filter::Priority(Priority::High));
+                }
+
+                // --- the lists (the queues) ---------------------------------
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("LISTS")
+                            .size(9.5)
+                            .strong()
+                            .color(Color32::from_rgb(0x7C, 0x89, 0x9C)),
+                    );
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("+").size(11.0).color(ACCENT))
+                                .frame(false),
+                        )
+                        .on_hover_text("Make a new list")
+                        .clicked()
+                    {
+                        new_queue = true;
+                    }
+                });
+                ui.add_space(6.0);
+                if new_queue {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut new_queue_name)
+                                .hint_text("Name of the list")
+                                .desired_width(120.0),
+                        );
+                        if ui.button("Add").clicked() {
+                            new_queue = false;
+                            let name = new_queue_name.trim().to_string();
+                            if !name.is_empty()
+                                && !self.prefs.queues.iter().any(|q| q.name == name)
+                            {
+                                self.prefs.queues.push(Queue::new(&name));
+                                self.dirty = true;
+                            }
+                            new_queue_name.clear();
+                        }
+                    });
+                }
+                for queue in self.prefs.queues.clone() {
+                    let count = self
+                        .rows
+                        .iter()
+                        .filter(|r| r.d.queue == queue.name)
+                        .count();
+                    let selected = self.active_queue == queue.name;
+                    if category_row(
+                        ui,
+                        &queue.name,
+                        count,
+                        selected,
+                        Some(ACCENT),
+                        self.prefs.theme,
+                    ) {
+                        // The same list is closed when it is clicked again.
+                        self.active_queue = if selected {
+                            String::new()
+                        } else {
+                            queue.name.clone()
+                        };
+                        self.filter = Filter::All;
+                    }
+                }
+
+                ui.add_space(14.0);
+                ui.label(
+                    RichText::new("FILE TYPES")
+                        .size(9.5)
+                        .strong()
+                        .color(Color32::from_rgb(0x7C, 0x89, 0x9C)),
+                );
+                ui.add_space(6.0);
+                for category in Category::ALL {
+                    let filter = Filter::Category(category);
+                    let count = self.count_for(filter);
+                    if category_row(
+                        ui,
+                        category.label(),
+                        count,
+                        self.filter == filter,
+                        Some(category.color()),
+                        self.prefs.theme,
+                    ) {
+                        chosen = Some(filter);
+                    }
+                }
+
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    ui.add_space(8.0);
+                    let folder = self.prefs.default_folder.clone();
+                    let name = Path::new(&folder)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| folder.clone());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Saving to").size(10.0).color(muted_color()));
+                        ui.label(RichText::new(name).size(10.0).strong().color(text_color()))
+                            .on_hover_text(folder);
+                    });
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Change folder").size(10.0).color(ACCENT),
+                            )
+                            .frame(false),
+                        )
+                        .clicked()
+                    {
+                        self.show_options = true;
+                    }
+                });
+            });
+        chosen.map(Action::SetFilter)
+    }
+
+    fn draw_main(&mut self, ctx: &egui::Context) {
+        let visible = self.visible_indices();
+        let total = self.rows.len();
+        let mut clicked: Option<u64> = None;
+        let mut double: Option<u64> = None;
+        let mut add_clicked = false;
+        let mut menu_action: Option<(u64, RowMenu)> = None;
+        let mut sort_click: Option<SortKey> = None;
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(toolbar_fill(self.prefs.theme)))
+            .show(ctx, |ui| {
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(18.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(self.filter.title())
+                                .size(19.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        let count_text = if visible.len() == total {
+                            format!("{total} download{}", if total == 1 { "" } else { "s" })
+                        } else {
+                            format!("{} of {} downloads", visible.len(), total)
+                        };
+                        ui.label(RichText::new(count_text).size(11.0).color(muted_color()));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(18.0);
+                        let search = ui.add(
+                            egui::TextEdit::singleline(&mut self.search)
+                                .hint_text("Search downloads")
+                                .desired_width(190.0),
+                        );
+                        if search.changed() {
+                            self.dirty = true;
+                        }
+                        if self.focus_search {
+                            search.request_focus();
+                            self.focus_search = false;
+                        }
+                        if !self.search.is_empty() {
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("x").size(11.0))
+                                        .frame(false),
+                                )
+                                .on_hover_text("Clear search")
+                                .clicked()
+                            {
+                                self.search.clear();
+                            }
+                        }
+                        ui.label(RichText::new("Search").size(11.0).color(muted_color()));
+                    });
+                });
+                ui.add_space(10.0);
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(ui.max_rect().left(), ui.cursor().top()),
+                        egui::pos2(ui.max_rect().right(), ui.cursor().top()),
+                    ],
+                    Stroke::new(1.0_f32, GRID),
+                );
+                ui.add_space(1.0);
+
+                if self.rows.is_empty() {
+                    draw_empty_state(ui, &mut add_clicked, self.prefs.theme);
+                    return;
+                }
+                if visible.is_empty() {
+                    ui.add_space(70.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("No downloads match this view")
+                                .size(14.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Try another category or clear the search.")
+                                .size(11.5)
+                                .color(muted_color()),
+                        );
+                        ui.add_space(10.0);
+                        if ui.button("Show all downloads").clicked() {
+                            self.filter = Filter::All;
+                            self.search.clear();
+                        }
+                    });
+                    return;
+                }
+
+                let (header_rect, header_response) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 29.0),
+                    Sense::click(),
+                );
+                if header_response.clicked() {
+                    if let Some(pos) = header_response.interact_pointer_pos() {
+                        sort_click = columns(
+                            header_rect.shrink2(Vec2::new(12.0, 0.0)),
+                            &self.prefs.columns,
+                        )
+                        .sort_at(pos.x);
+                    }
+                }
+                let sort_hint = format!(
+                    "Sorted by {} ({}). Click a column to change it.",
+                    self.sort.label(),
+                    if self.sort_asc { "ascending" } else { "descending" }
+                );
+                let header_response = header_response.on_hover_text(sort_hint);
+                let _ = header_response;
+                paint_table_header(
+                    ui.painter(),
+                    header_rect,
+                    self.sort,
+                    self.sort_asc,
+                    self.prefs.theme,
+                    &self.prefs.columns,
+                    self.prefs.locale,
+                );
+
+                ui.spacing_mut().item_spacing.y = 0.0;
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        for (position, index) in visible.iter().enumerate() {
+                            let row = &self.rows[*index];
+                            let is_selected = self.selected == Some(row.d.id);
+                            // The small picture of an image file: it is read
+                            // once and kept.
+                            let thumb = if self.prefs.show_thumbnails
+                                && row.d.status == Status::Complete
+                            {
+                                self.thumbs.get(&row.d.path())
+                            } else {
+                                None
+                            };
+                            let hit = draw_download_row(
+                                ui,
+                                row,
+                                is_selected,
+                                position % 2 == 1,
+                                self.prefs.theme,
+                                &self.prefs.columns,
+                                thumb.as_ref(),
+                            );
+                            if hit.clicked {
+                                clicked = Some(row.d.id);
+                            }
+                            if hit.double_clicked {
+                                double = Some(row.d.id);
+                            }
+                            if let Some(menu) = hit.menu {
+                                menu_action = Some((row.d.id, menu));
+                            }
+                        }
+                        ui.add_space(12.0);
+                    });
+            });
+
+        if let Some(key) = sort_click {
+            if self.sort == key {
+                self.sort_asc = !self.sort_asc;
+            } else {
+                self.sort = key;
+                self.sort_asc = true;
+            }
+        }
+        if let Some((id, menu)) = menu_action {
+            match menu {
+                RowMenu::OpenFile => {
+                    if let Some(index) = self.index_of(id) {
+                        let path = self.rows[index].d.path();
+                        if let Err(message) = engine::open_file(&path) {
+                            self.set_note(message);
+                        }
+                    }
+                }
+                RowMenu::OpenFolder => {
+                    if let Some(index) = self.index_of(id) {
+                        let path = self.rows[index].d.path();
+                        engine::open_in_explorer(&path, true);
+                    }
+                }
+                RowMenu::CopyLink => {
+                    if let Some(index) = self.index_of(id) {
+                        let url = self.rows[index].d.url.clone();
+                        ctx.copy_text(url.clone());
+                        // The app copied the link itself: do not offer it.
+                        self.clipboard.ignore(&url);
+                        self.set_note("Address copied to the clipboard.");
+                    }
+                }
+                RowMenu::ToggleRun => self.toggle_row(id),
+                RowMenu::SetPriority(priority) => {
+                    if let Some(index) = self.index_of(id) {
+                        self.rows[index].d.priority = priority;
+                        self.dirty = true;
+                        self.set_note(format!(
+                            "{} is now a {} priority download.",
+                            self.rows[index].d.filename,
+                            priority.label().to_ascii_lowercase()
+                        ));
+                    }
+                }
+                RowMenu::SetLimit(kbps) => {
+                    if let Some(index) = self.index_of(id) {
+                        self.rows[index].d.speed_limit_kbps = kbps;
+                        self.dirty = true;
+                        // The download that is running follows at once.
+                        if let Some(rt) = &self.rows[index].rt {
+                            rt.set_limit_kbps(if kbps > 0 {
+                                kbps
+                            } else {
+                                self.prefs.speed_limit_kbps
+                            });
+                        }
+                        let text = if kbps > 0 {
+                            format!("{} KB/s", kbps)
+                        } else {
+                            "the limit of the app".to_string()
+                        };
+                        self.set_note(format!("The limit of this file is now {text}."));
+                    }
+                }
+                RowMenu::ScheduleLater => {
+                    if let Some(index) = self.index_of(id) {
+                        self.rows[index].d.scheduled_at = Some(now_seconds() + 3600);
+                        self.rows[index].d.status = Status::Paused;
+                        self.dirty = true;
+                        self.set_note("The download starts in one hour.");
+                    }
+                }
+                RowMenu::FileInfo => self.open_file_info(id),
+                RowMenu::MoveUp => self.move_row(id, -1),
+                RowMenu::MoveDown => self.move_row(id, 1),
+                RowMenu::MoveTop => self.move_to_top(id),
+                RowMenu::Remove => self.confirm_remove = Some(id),
+            }
+        }
+        if let Some(id) = clicked {
+            self.selected = Some(id);
+        }
+        if let Some(id) = double {
+            self.selected = Some(id);
+            self.toggle_row(id);
+        }
+        if add_clicked {
+            self.open_add();
+        }
+    }
+
+    fn draw_dialogs(&mut self, ctx: &egui::Context) {
+        self.draw_add_dialog(ctx);
+        self.draw_options_dialog(ctx);
+        self.draw_browser_dialog(ctx);
+        self.draw_scheduler_dialog(ctx);
+        self.draw_grabber_dialog(ctx);
+        self.draw_media_sniffer_dialog(ctx);
+        self.draw_about_dialog(ctx);
+        self.draw_transfer_dialog(ctx);
+        self.draw_complete_dialog(ctx);
+        self.draw_file_info_dialog(ctx);
+        self.draw_stats_dialog(ctx);
+        self.draw_duplicate_dialog(ctx);
+        self.draw_remove_dialog(ctx);
+        self.draw_link_prompt(ctx);
+    }
+
+    /// The FlowGet way of working: a link that was copied shows up in the corner
+    /// of the window with a button to download it.
+    fn draw_link_prompt(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = self.link_prompt.clone() else {
+            return;
+        };
+        if prompt.at.elapsed() > Duration::from_secs(20) {
+            self.link_prompt = None;
+            return;
+        }
+        let mut download = false;
+        let mut dismiss = false;
+        egui::Window::new("A link was copied")
+        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::Vec2::new(-18.0, -18.0))
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .fixed_size([330.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(RichText::new("A link was copied").size(13.0).strong().color(text_color()));
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(ellipsize(&prompt.url, 46))
+                        .size(11.0)
+                        .color(muted_color()),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if action_button(ui, "Download", true, 100.0) {
+                        download = true;
+                    }
+                    if action_button(ui, "Dismiss", false, 90.0) {
+                        dismiss = true;
+                    }
+                });
+            });
+        if download {
+            self.link_prompt = None;
+            let folder = self.prefs.default_folder.clone();
+            let filename = filename_from_url(&prompt.url);
+            let category = Category::from_filename(&filename);
+            match self.insert_download(NewDownload {
+                url: prompt.url.clone(),
+                folder,
+                filename,
+                description: "Copied to the clipboard".to_string(),
+                category,
+                start_now: true,
+                quiet: true,
+            }) {
+                Ok(_) => self.set_note("Download started from the clipboard link."),
+                Err(message) => self.set_note(message),
+            }
+        } else if dismiss {
+            self.link_prompt = None;
+        }
+    }
+
+    /// Tells the extension what the app is doing: how many downloads are
+    /// running and which one has just finished.
+    fn push_status_to_extension(&mut self) {
+        let Some(hub) = self.ws_hub.clone() else {
+            return;
+        };
+        if self.last_status_push.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.last_status_push = Instant::now();
+
+        let active = self
+            .rows
+            .iter()
+            .filter(|r| r.d.status == Status::Downloading)
+            .count();
+        let queued = self
+            .rows
+            .iter()
+            .filter(|r| r.d.status == Status::Queued)
+            .count();
+        // The last download that finished since the last push.
+        let completed = self
+            .rows
+            .iter()
+            .filter(|r| r.d.status == Status::Complete)
+            .max_by_key(|r| r.d.id)
+            .map(|r| r.d.filename.clone())
+            .filter(|name| !self.announced.contains(name));
+
+        let mut message = serde_json::json!({
+            "type": "status",
+            "active": active,
+            "queued": queued,
+            "total": self.rows.len(),
+        });
+        if let Some(name) = completed {
+            message["completed"] = serde_json::json!(name);
+            self.announced.insert(name);
+        }
+        hub.broadcast(&message);
+    }
+
+    /// The browser bridge settings. They live here in the app; the extension
+    /// reads them from the app, so there is only one place to change them.
+    fn draw_browser_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_browser {
+            return;
+        }
+        let mut open = true;
+        let mut close_clicked = false;
+        let mut reset = false;
+        let mut test = false;
+        let mut settings = self.prefs.browser.clone();
+
+        egui::Window::new("Browser integration")
+        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+        .open(&mut open)
+            .resizable(true)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("The extension sends the links you click to this app.")
+                        .size(12.0)
+                        .color(muted_color()),
+                );
+                ui.add_space(8.0);
+
+                egui::Grid::new("browser_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Automatic download capture");
+                        ui.checkbox(&mut settings.auto_capture, "Intercept the downloads of the browser");
+                        ui.end_row();
+
+                        ui.label("Show notifications");
+                        ui.checkbox(&mut settings.notifications, "Tell the browser to show a notification");
+                        ui.end_row();
+
+                        ui.label("Capture media streams");
+                        ui.checkbox(&mut settings.media, "Also take m3u8, mpd and other streams");
+                        ui.end_row();
+
+                        ui.label("Video button");
+                        ui.checkbox(
+                            &mut settings.video_button,
+                            "Show \"Download this video\" over videos (YouTube MP4/MP3)",
+                        );
+                        ui.end_row();
+
+                        ui.label("Ask before downloading");
+                        ui.checkbox(
+                            &mut settings.ask_before_download,
+                            "Open the \"Download file info\" window for every link",
+                        );
+                        ui.end_row();
+                    });
+
+                ui.add_space(8.0);
+                ui.label(RichText::new("File types to auto-capture").size(13.0).strong().color(text_color()));
+                ui.label(
+                    RichText::new("Extensions separated by spaces. Matches the default list.")
+                        .size(11.0)
+                        .color(muted_color()),
+                );
+                egui::ScrollArea::vertical()
+                    .max_height(90.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut settings.file_types)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(3),
+                        );
+                    });
+
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Excluded sites (no auto-capture)")
+                        .size(13.0)
+                        .strong()
+                        .color(text_color()),
+                );
+                ui.label(
+                    RichText::new("One pattern per line. Use * for wildcards.")
+                        .size(11.0)
+                        .color(muted_color()),
+                );
+                egui::ScrollArea::vertical()
+                    .max_height(80.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut settings.excluded_sites)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(3),
+                        );
+                    });
+
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Context menu options").size(13.0).strong().color(text_color()),
+                );
+                ui.checkbox(&mut settings.menu_download, "Download link");
+                ui.checkbox(&mut settings.menu_sniff, "Sniff media on page");
+                ui.checkbox(&mut settings.menu_open, "Open FlowGet manager");
+
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Capture and panel")
+                        .size(13.0)
+                        .strong()
+                        .color(text_color()),
+                );
+                egui::Grid::new("browser_capture")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Alt+click takeover");
+                        ui.checkbox(&mut settings.alt_click, "Take a link with Alt+click when the app is running");
+                        ui.end_row();
+                        ui.label("Page panel");
+                        ui.checkbox(&mut settings.panel, "Show the panel of page links");
+                        ui.end_row();
+                        ui.label("Notify on completion");
+                        ui.checkbox(&mut settings.notify_complete, "Browser notification when a file finishes");
+                        ui.end_row();
+                        ui.label("Panel links");
+                        ui.add(
+                            egui::DragValue::new(&mut settings.panel_max_links)
+                                .range(10..=500)
+                                .speed(10),
+                        );
+                        ui.end_row();
+                        ui.label("Socket wait");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut settings.capture_delay_ms)
+                                    .range(100..=5000)
+                                    .speed(50),
+                            );
+                            ui.label("ms");
+                        });
+                        ui.end_row();
+                        ui.label("Send referrer");
+                        ui.checkbox(&mut settings.send_referrer, "Send the referrer of the page");
+                        ui.end_row();
+                        ui.label("Capture local links");
+                        ui.checkbox(&mut settings.capture_local, "Also take localhost and private addresses");
+                        ui.end_row();
+                        ui.label("Prefer WebSocket");
+                        ui.checkbox(&mut settings.prefer_websocket, "Try the WebSocket before native messaging");
+                        ui.end_row();
+                    });
+
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Download all images")
+                        .size(13.0)
+                        .strong()
+                        .color(text_color()),
+                );
+                ui.horizontal(|ui| {
+                    ui.label("Smallest image (KB)");
+                    ui.add(
+                        egui::DragValue::new(&mut settings.min_image_kb)
+                            .range(0..=100_000)
+                            .speed(10),
+                    );
+                });
+                ui.add(
+                    egui::TextEdit::singleline(&mut settings.image_exts)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("jpg jpeg png gif webp ..."),
+                );
+
+                ui.add_space(8.0);
+                ui.label(RichText::new("Advanced").size(13.0).strong().color(text_color()));
+                egui::Grid::new("browser_advanced")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Native host name");
+                        ui.label(
+                            RichText::new(crate::native_host::HOST_NAME)
+                                .size(12.0)
+                                .monospace()
+                                .color(text_color()),
+                        );
+                        ui.end_row();
+                        ui.label("Extension id");
+                        ui.label(
+                            RichText::new(crate::native_host::EXTENSION_ID)
+                                .size(12.0)
+                                .monospace()
+                                .color(text_color()),
+                        );
+                        ui.end_row();
+                    });
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if action_button(ui, "Reset to Defaults", false, 160.0) {
+                        reset = true;
+                    }
+                    if action_button(ui, "Test connection", false, 120.0) {
+                        test = true;
+                    }
+                });
+                ui.add_space(6.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if action_button(ui, "Close", true, 80.0) {
+                        close_clicked = true;
+                    }
+                });
+            });
+
+        if reset {
+            settings = BrowserSettings::default();
+            self.set_note("The browser settings are back to the the defaults.");
+        }
+        if test {
+            let message = self.browser_connection_note();
+            self.set_note(message);
+        }
+        self.prefs.browser = settings;
+        self.dirty = true;
+        // The native messaging host reads them from beside the program.
+        save_browser_settings(&self.prefs.browser);
+        if !open || close_clicked {
+            self.show_browser = false;
+            self.persist();
+        }
+    }
+
+    /// What the browser did the last time it talked to the app.
+    fn browser_connection_note(&self) -> String {
+        match self.last_browser_contact {
+            Some(at) => format!(
+                "The browser talked to the app {} ago.",
+                describe_ago(at.elapsed())
+            ),
+            None => "The browser has not talked to the app yet.".to_string(),
+        }
+    }
+
+    /// The "Download complete" dialog from the original: title, bytes, address,
+    /// where it was saved, and Open / Open with / Open folder / Close plus a
+    /// "Don't show this dialog again" box.
+    fn draw_complete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.complete_dialog else {
+            return;
+        };
+        let Some(index) = self.index_of(id) else {
+            self.complete_dialog = None;
+            return;
+        };
+        let d = self.rows[index].d.clone();
+        let mut open = true;
+        let mut close_clicked = false;
+        let mut open_file = false;
+        let mut open_with = false;
+        let mut open_folder = false;
+        egui::Window::new("Download complete")
+        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+        .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(520.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                    paint_file_icon(ui.painter(), rect, d.category, &d.filename, 40.0);
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Download complete")
+                                .size(13.5)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "Downloaded {} ({} bytes)",
+                                format_bytes(d.downloaded_bytes.max(d.total_bytes)),
+                                d.downloaded_bytes.max(d.total_bytes)
+                            ))
+                            .size(11.0)
+                            .color(muted_color()),
+                        );
+                    });
+                });
+                ui.add_space(10.0);
+                ui.label(RichText::new("Address").size(10.5).strong().color(muted_color()));
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.url.clone())
+                        .desired_width(f32::INFINITY)
+                        .interactive(false),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("The file saved as")
+                        .size(10.5)
+                        .strong()
+                        .color(muted_color()),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.path().to_string_lossy().to_string())
+                        .desired_width(f32::INFINITY)
+                        .interactive(false),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if action_button(ui, "Open", true, 88.0) {
+                        open_file = true;
+                    }
+                    if action_button(ui, "Open with...", true, 104.0) {
+                        open_with = true;
+                    }
+                    if action_button(ui, "Open folder", true, 104.0) {
+                        open_folder = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if action_button(ui, "Close", true, 88.0) {
+                            close_clicked = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                let mut dont_show = self.prefs.dont_show_complete;
+                if ui
+                    .checkbox(&mut dont_show, "Don't show this dialog again")
+                    .changed()
+                {
+                    self.prefs.dont_show_complete = dont_show;
+                    self.dirty = true;
+                }
+            });
+        if open_file || open_with {
+            if let Err(message) = engine::open_file(&d.path()) {
+                self.set_note(message);
+            }
+            self.complete_dialog = None;
+        } else if open_folder {
+            engine::open_in_explorer(&d.path(), true);
+        } else if close_clicked || !open {
+            self.complete_dialog = None;
+        }
+    }
+
+    /// The window with the numbers: how many files were downloaded, how much
+    /// was fetched, and how many files each day.
+    fn draw_stats_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_stats {
+            return;
+        }
+        let mut open = true;
+        let mut close_clicked = false;
+        let total = self.rows.len();
+        let finished = self
+            .rows
+            .iter()
+            .filter(|r| r.d.status == Status::Complete)
+            .count();
+        let failed = self
+            .rows
+            .iter()
+            .filter(|r| r.d.status == Status::Error)
+            .count();
+        let bytes: u64 = self.rows.iter().map(|r| r.d.downloaded_bytes).sum();
+        let today = chrono::Local::now().date_naive();
+
+        // The files of each of the last seven days.
+        let mut days: Vec<(String, usize)> = Vec::new();
+        for offset in (0..7).rev() {
+            let day = today - chrono::Duration::days(offset);
+            let mut count = 0usize;
+            for row in &self.rows {
+                let added = chrono::DateTime::from_timestamp(row.d.added_at, 0)
+                    .map(|at| at.date_naive())
+                    .unwrap_or(day);
+                if added == day {
+                    count += 1;
+                }
+            }
+            let label = day.format("%a").to_string();
+            days.push((label, count));
+        }
+        let peak = days.iter().map(|(_, count)| *count).max().unwrap_or(1).max(1);
+
+        egui::Window::new("Statistics")
+            .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(480.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add_space(4.0);
+                egui::Grid::new("stats_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Files in the list");
+                        ui.label(RichText::new(total.to_string()).strong());
+                        ui.end_row();
+                        ui.label("Finished");
+                        ui.label(RichText::new(finished.to_string()).strong());
+                        ui.end_row();
+                        ui.label("Failed");
+                        ui.label(RichText::new(failed.to_string()).strong());
+                        ui.end_row();
+                        ui.label("Downloaded");
+                        ui.label(RichText::new(format_bytes(bytes)).strong());
+                        ui.end_row();
+                    });
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("The last seven days")
+                        .size(13.0)
+                        .strong()
+                        .color(text_color()),
+                );
+                ui.add_space(6.0);
+                // The bars of the week.
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(400.0, 120.0), Sense::hover());
+                let painter = ui.painter();
+                let slot = rect.width() / days.len().max(1) as f32;
+                for (index, (label, count)) in days.iter().enumerate() {
+                    let bar_w = (slot - 12.0).max(8.0);
+                    let height = (rect.height() - 22.0) * (*count as f32 / peak as f32);
+                    let x = rect.left() + index as f32 * slot + 6.0;
+                    let bar = Rect::from_min_max(
+                        egui::pos2(x, rect.bottom() - 20.0 - height),
+                        egui::pos2(x + bar_w, rect.bottom() - 20.0),
+                    );
+                    painter.rect_filled(bar, 4.0, ACCENT_SOFT);
+                    painter.rect_stroke(
+                        bar,
+                        4.0,
+                        Stroke::new(1.0_f32, ACCENT),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.text(
+                        egui::pos2(x + bar_w / 2.0, rect.bottom() - 10.0),
+                        Align2::CENTER_CENTER,
+                        label.clone(),
+                        FontId::proportional(10.0),
+                        muted_color(),
+                    );
+                    painter.text(
+                        egui::pos2(x + bar_w / 2.0, bar.top() - 8.0),
+                        Align2::CENTER_CENTER,
+                        format!("{count}"),
+                        FontId::proportional(10.0),
+                        text_color(),
+                    );
+                }
+                ui.add_space(8.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if action_button(ui, "Close", true, 80.0) {
+                        close_clicked = true;
+                    }
+                });
+            });
+        if !open || close_clicked {
+            self.show_stats = false;
+        }
+    }
+
+    /// The file info window that shows the details of a file before it is
+    /// fetched.
+    ///
+    /// It is the same window as the one of FlowGet: the address, the category with
+    /// a button to make a new one, the place the file is saved to, the note
+    /// about it, the size of the file, and the three buttons at the bottom
+    /// ("Download later", "Start download" and "Cancel").
+    fn draw_file_info_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.file_info else {
+            return;
+        };
+        let Some(index) = self.index_of(id) else {
+            self.file_info = None;
+            self.file_info_form = None;
+            return;
+        };
+
+        // The form is kept between the frames, so the text the user types is
+        // not lost.
+        if self
+            .file_info_form
+            .as_ref()
+            .map(|form| form.id != id)
+            .unwrap_or(true)
+        {
+            let d = self.rows[index].d.clone();
+            let size = d.total_bytes;
+            let remember = self
+                .prefs
+                .category_folders
+                .get(d.category.label())
+                .map(|folder| folder == &d.folder)
+                .unwrap_or(false);
+            self.file_info_form = Some(FileInfoForm::from_download(&d, remember, size));
+        }
+        let mut form = self.file_info_form.clone().unwrap_or_default();
+
+        // The size of the file, when the server answered the question.
+        let mut probed: Option<u64> = None;
+        if let Some((probe_id, receiver)) = self.file_info_probe.as_ref() {
+            if *probe_id == id {
+                match receiver.try_recv() {
+                    Ok(Ok(total)) => probed = Some(total),
+                    Ok(Err(_)) => {}
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => {}
+                }
+            }
+        }
+        if probed.is_some() {
+            self.file_info_probe = None;
+        }
+        if let Some(total) = probed {
+            if total > 0 {
+                form.size = total;
+                // The list of the downloads shows it too.
+                if let Some(index) = self.index_of(id) {
+                    self.rows[index].d.total_bytes = total;
+                    self.dirty = true;
+                }
+            }
+        }
+
+        let mut open = true;
+        let mut start_now = false;
+        let mut later = false;
+        let mut cancel = false;
+        let mut add_category = false;
+        let mut browse = false;
+        let mut new_category_name = self.new_category_name.clone();
+
+        // The box of Windows that asks for a folder: when it is closed, the
+        // folder it gave is taken here.
+        if let Some(receiver) = self.folder_pick.as_ref() {
+            if let Ok(picked) = receiver.try_recv() {
+                self.folder_pick = None;
+                if let Some(folder) = picked {
+                    form.folder = folder.clone();
+                    form.path = path_in(&form.folder, &form.filename);
+                }
+            }
+        }
+
+        egui::Window::new("Download File Info")
+            .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(580.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add_space(2.0);
+
+                // --- the two pages of the window -----------------------------
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(
+                            form.tab == FileInfoTab::File,
+                            RichText::new("File").size(11.5).strong(),
+                        )
+                        .clicked()
+                    {
+                        form.tab = FileInfoTab::File;
+                    }
+                    if ui
+                        .selectable_label(
+                            form.tab == FileInfoTab::Options,
+                            RichText::new("Options").size(11.5).strong(),
+                        )
+                        .clicked()
+                    {
+                        form.tab = FileInfoTab::Options;
+                    }
+                });
+                ui.separator();
+                ui.add_space(6.0);
+
+                if form.tab == FileInfoTab::File {
+                ui.horizontal_top(|ui| {
+                    // --- the fields of FlowGet --------------------------------------
+                    egui::Grid::new("file_info_grid")
+                        .num_columns(2)
+                        .spacing([8.0, 7.0])
+                        .show(ui, |ui| {
+                            // --- URL -------------------------------------------
+                            ui.label(
+                                RichText::new("URL").size(11.0).color(muted_color()),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.url)
+                                    .desired_width(330.0)
+                                    .interactive(false),
+                            );
+                            ui.end_row();
+
+                            // --- category --------------------------------------
+                            ui.label(
+                                RichText::new("Category").size(11.0).color(muted_color()),
+                            );
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt("file_info_category")
+                                    .selected_text(form.category_label.clone())
+                                    .width(160.0)
+                                    .show_ui(ui, |ui| {
+                                        for category in Category::ALL {
+                                            let label = category.label().to_string();
+                                            if ui
+                                                .selectable_label(
+                                                    form.category_label == label,
+                                                    label.clone(),
+                                                )
+                                                .clicked()
+                                            {
+                                                form.category = category;
+                                                form.category_label = label;
+                                                form.custom_category = None;
+                                            }
+                                        }
+                                        let custom = self.prefs.custom_categories.clone();
+                                        for category in &custom {
+                                            if !category.is_usable() {
+                                                continue;
+                                            }
+                                            let label = category.name.trim().to_string();
+                                            if ui
+                                                .selectable_label(
+                                                    form.category_label == label,
+                                                    label.clone(),
+                                                )
+                                                .clicked()
+                                            {
+                                                form.category_label = label.clone();
+                                                form.custom_category = Some(label);
+                                            }
+                                        }
+                                    });
+                                // The "+" of FlowGet: a new category, made right away.
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("+").size(13.0).strong())
+                                            .min_size(Vec2::new(24.0, 24.0)),
+                                    )
+                                    .on_hover_text("Make a new category")
+                                    .clicked()
+                                {
+                                    add_category = true;
+                                }
+                            });
+                            ui.end_row();
+
+                            if add_category {
+                                ui.label("");
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut new_category_name)
+                                            .hint_text("Name of the new category")
+                                            .desired_width(200.0),
+                                    );
+                                    if ui.button("Add").clicked() {
+                                        add_category = false;
+                                        let name = new_category_name.trim().to_string();
+                                        if !name.is_empty() {
+                                            self.prefs.custom_categories.push(CustomCategory {
+                                                name: name.clone(),
+                                                extensions: String::new(),
+                                                folder: String::new(),
+                                            });
+                                            self.dirty = true;
+                                            new_category_name.clear();
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+                            }
+
+                            // --- save as ---------------------------------------
+                            ui.label(
+                                RichText::new("Save As").size(11.0).color(muted_color()),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut form.path)
+                                        .desired_width(240.0),
+                                );
+                                // The list of the places the file was saved to.
+                                ui.menu_button("▼", |ui| {
+                                    let remembered = self
+                                        .prefs
+                                        .category_folders
+                                        .get(form.category_label.as_str())
+                                        .cloned();
+                                    if let Some(folder) = remembered {
+                                        if ui.button(&folder).clicked() {
+                                            form.folder = folder.clone();
+                                            form.path = path_in(&form.folder, &form.filename);
+                                            ui.close_menu();
+                                        }
+                                    }
+                                    let default_folder = self.prefs.default_folder.clone();
+                                    if ui.button(&default_folder).clicked() {
+                                        form.folder = default_folder.clone();
+                                        form.path = path_in(&form.folder, &form.filename);
+                                        ui.close_menu();
+                                    }
+                                    for (label, folder) in [
+                                        ("Downloads", default_download_folder()),
+                                        ("Desktop", known_folder("Desktop")),
+                                        ("Documents", known_folder("Documents")),
+                                        ("Pictures", known_folder("Pictures")),
+                                    ] {
+                                        if ui.button(label).clicked() {
+                                            form.folder = folder.clone();
+                                            form.path = path_in(&form.folder, &form.filename);
+                                            ui.close_menu();
+                                        }
+                                    }
+                                    ui.separator();
+                                    if ui.button("Choose another folder...").clicked() {
+                                        browse = true;
+                                        ui.close_menu();
+                                    }
+                                });
+                                // The "..." of FlowGet.
+                                if ui.button("...").clicked() {
+                                    browse = true;
+                                }
+                            });
+                            ui.end_row();
+
+                            // --- the folder, greyed out ---------------------------
+                            ui.label("");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.folder)
+                                    .desired_width(330.0)
+                                    .interactive(false),
+                            );
+                            ui.end_row();
+
+                            // --- remember the path ---------------------------------
+                            ui.label("");
+                            ui.checkbox(
+                                &mut form.remember_path,
+                                format!(
+                                    "Remember this path for \"{}\" category",
+                                    form.category_label
+                                ),
+                            );
+                            ui.end_row();
+
+                            // --- description ---------------------------------------
+                            ui.label(
+                                RichText::new("Description").size(11.0).color(muted_color()),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.note)
+                                    .desired_width(330.0),
+                            );
+                            ui.end_row();
+                        });
+
+                    // --- the icon and the size, on the right -------------------
+                    ui.vertical(|ui| {
+                        ui.set_width(92.0);
+                        ui.add_space(22.0);
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(52.0), Sense::hover());
+                        paint_file_icon(
+                            ui.painter(),
+                            rect,
+                            form.category,
+                            &form.filename,
+                            52.0,
+                        );
+                        ui.add_space(6.0);
+                        if form.size > 0 {
+                            ui.label(
+                                RichText::new(format_bytes(form.size))
+                                    .size(11.0)
+                                    .color(muted_color()),
+                            );
+                        }
+                    });
+                });
+                } else {
+                    // --- the options of this file ---------------------------
+                    egui::Grid::new("file_info_options")
+                        .num_columns(2)
+                        .spacing([8.0, 7.0])
+                        .show(ui, |ui| {
+                            // --- the order ------------------------------------
+                            ui.label(
+                                RichText::new("Priority").size(11.0).color(muted_color()),
+                            );
+                            egui::ComboBox::from_id_salt("file_info_priority")
+                                .selected_text(form.priority.label())
+                                .width(160.0)
+                                .show_ui(ui, |ui| {
+                                    for priority in [
+                                        Priority::High,
+                                        Priority::Normal,
+                                        Priority::Low,
+                                    ] {
+                                        if ui
+                                            .selectable_label(
+                                                form.priority == priority,
+                                                priority.label(),
+                                            )
+                                            .clicked()
+                                        {
+                                            form.priority = priority;
+                                        }
+                                    }
+                                });
+                            ui.end_row();
+
+                            // --- the list --------------------------------------
+                            ui.label(
+                                RichText::new("List").size(11.0).color(muted_color()),
+                            );
+                            egui::ComboBox::from_id_salt("file_info_queue")
+                                .selected_text(form.queue.clone())
+                                .width(160.0)
+                                .show_ui(ui, |ui| {
+                                    for queue in &self.prefs.queues {
+                                        if ui
+                                            .selectable_label(
+                                                form.queue == queue.name,
+                                                queue.name.clone(),
+                                            )
+                                            .clicked()
+                                        {
+                                            form.queue = queue.name.clone();
+                                        }
+                                    }
+                                });
+                            ui.end_row();
+
+                            // --- the speed limit -------------------------------
+                            ui.label(
+                                RichText::new("Speed limit").size(11.0).color(muted_color()),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::DragValue::new(&mut form.speed_limit_kbps)
+                                        .range(0..=1_048_576)
+                                        .speed(64)
+                                        .suffix(" KB/s"),
+                                );
+                                ui.label(
+                                    RichText::new("0 = the limit of the app")
+                                        .size(10.0)
+                                        .color(muted_color()),
+                                );
+                            });
+                            ui.end_row();
+
+                            // --- stop at ----------------------------------------
+                            ui.label(
+                                RichText::new("Stop at").size(11.0).color(muted_color()),
+                            );
+                            ui.horizontal(|ui| {
+                                let mut megabytes = form.stop_at_bytes.unwrap_or(0) / (1024 * 1024);
+                                if ui
+                                    .add(egui::DragValue::new(&mut megabytes).range(0..=1_048_576).suffix(" MB"))
+                                    .changed()
+                                {
+                                    form.stop_at_bytes = if megabytes > 0 {
+                                        Some(megabytes * 1024 * 1024)
+                                    } else {
+                                        None
+                                    };
+                                }
+                                ui.label(
+                                    RichText::new("0 = the whole file")
+                                        .size(10.0)
+                                        .color(muted_color()),
+                                );
+                            });
+                            ui.end_row();
+
+                            // --- start at ---------------------------------------
+                            ui.label(
+                                RichText::new("Start at").size(11.0).color(muted_color()),
+                            );
+                            ui.horizontal(|ui| {
+                                let mut in_minutes = form
+                                    .scheduled_at
+                                    .map(|at| ((at - now_seconds()) / 60).max(0))
+                                    .unwrap_or(0);
+                                if ui
+                                    .add(egui::DragValue::new(&mut in_minutes).range(0..=100_000).suffix(" min"))
+                                    .changed()
+                                {
+                                    form.scheduled_at = if in_minutes > 0 {
+                                        Some(now_seconds() + in_minutes * 60)
+                                    } else {
+                                        None
+                                    };
+                                }
+                                ui.label(
+                                    RichText::new("0 = right now")
+                                        .size(10.0)
+                                        .color(muted_color()),
+                                );
+                            });
+                            ui.end_row();
+
+                            // --- the cookies ------------------------------------
+                            ui.label(
+                                RichText::new("Cookies").size(11.0).color(muted_color()),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.cookies)
+                                    .hint_text("name=value; other=value")
+                                    .desired_width(330.0),
+                            );
+                            ui.end_row();
+
+                            // --- the name of the file ---------------------------
+                            ui.label(
+                                RichText::new("Name template").size(11.0).color(muted_color()),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.name_template)
+                                    .hint_text("{name} - {quality} [{date}].{ext}")
+                                    .desired_width(330.0),
+                            );
+                            ui.end_row();
+
+                            // --- the mirrors -----------------------------------
+                            ui.label(
+                                RichText::new("Mirrors").size(11.0).color(muted_color()),
+                            );
+                            ui.add(
+                                egui::TextEdit::multiline(&mut form.mirrors)
+                                    .hint_text("https://another-server.com/file.zip")
+                                    .desired_width(330.0)
+                                    .desired_rows(2),
+                            );
+                            ui.end_row();
+                        });
+
+                    ui.label(
+                        RichText::new(
+                            "One address per line: when the first one does not answer, the file is looked for in the next one.",
+                        )
+                        .size(10.5)
+                        .color(muted_color()),
+                    );
+
+                    // The name the template gives.
+                    let preview = if form.name_template.trim().is_empty() {
+                        form.filename.clone()
+                    } else {
+                        apply_name_template(
+                            &form.name_template,
+                            &form.filename,
+                            &form.category,
+                            &form.url,
+                            form.size,
+                        )
+                    };
+                    ui.label(
+                        RichText::new(format!("The file will be called: {preview}"))
+                            .size(10.5)
+                            .color(muted_color()),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "The words of the template: {name} {ext} {date} {time} {category} {size} {host} {quality}",
+                        )
+                        .size(10.0)
+                        .color(muted_color()),
+                    );
+                }
+
+                ui.add_space(10.0);
+                // The three buttons of FlowGet, at the left of the bottom.
+                ui.horizontal(|ui| {
+                    if action_button(ui, "Download Later", false, 112.0) {
+                        later = true;
+                    }
+                    if action_button(ui, "Start Download", true, 120.0) {
+                        start_now = true;
+                    }
+                    if action_button(ui, "Cancel", false, 88.0) {
+                        cancel = true;
+                    }
+                });
+            });
+
+        self.new_category_name = new_category_name;
+
+        // The folder of the file: the path of the "Save As" box is taken
+        // apart, so the name and the folder are known.
+        form.sync_from_path();
+
+        if browse {
+            // The box of Windows is shown in a thread of its own: the window
+            // of the app keeps answering the browser while it is open.
+            let current = form.folder.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.folder_pick = Some(rx);
+            std::thread::spawn(move || {
+                let picked = folder_picker(&current);
+                let _ = tx.send(picked);
+            });
+        }
+
+        if start_now || later {
+            self.apply_file_info(form, start_now);
+            self.file_info = None;
+            self.file_info_form = None;
+        } else if cancel || !open {
+            self.file_info = None;
+            self.file_info_form = None;
+        } else {
+            self.file_info_form = Some(form);
+        }
+    }
+
+    /// The window that asks what to do with a file that is already in the
+    /// folder. FlowGet asks the same question.
+    fn draw_duplicate_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.duplicate_dialog else {
+            return;
+        };
+        let Some(index) = self.index_of(id) else {
+            self.duplicate_dialog = None;
+            return;
+        };
+        let d = self.rows[index].d.clone();
+        let mut open = true;
+        let mut overwrite = false;
+        let mut keep_both = false;
+        let mut skip = false;
+
+        egui::Window::new("The file is already there")
+            .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(460.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add_space(4.0);
+                ui.label(RichText::new(d.filename.clone()).size(13.0).strong().color(text_color()));
+                ui.label(
+                    RichText::new(format!("is already in {}", d.folder))
+                        .size(11.0)
+                        .color(muted_color()),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("What should FlowGet do with it?")
+                        .size(11.5)
+                        .color(muted_color()),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if action_button(ui, "Overwrite", false, 104.0) {
+                        overwrite = true;
+                    }
+                    if action_button(ui, "Keep both", true, 100.0) {
+                        keep_both = true;
+                    }
+                    if action_button(ui, "Do not download", false, 128.0) {
+                        skip = true;
+                    }
+                });
+            });
+
+        if overwrite || keep_both || skip {
+            self.duplicate_dialog = None;
+            if keep_both {
+                self.rename_duplicate(id);
+            }
+            if skip {
+                if let Some(index) = self.index_of(id) {
+                    self.rows[index].d.status = Status::Paused;
+                    self.set_note("The file is already there - nothing was downloaded.");
+                    self.dirty = true;
+                }
+            } else {
+                // The old file is replaced: the download starts.
+                if let Some(index) = self.index_of(id) {
+                    self.rows[index].d.status = Status::Paused;
+                }
+                self.start_specific(id);
+            }
+        } else if !open {
+            self.duplicate_dialog = None;
+        }
+    }
+
+    /// Writes the changes of the "Download file info" window back into the
+    /// download.
+    fn apply_file_info(&mut self, form: FileInfoForm, start_now: bool) {
+        let Some(index) = self.index_of(form.id) else {
+            return;
+        };
+        let filename = sanitize_filename(form.filename.trim());
+        let filename = if filename.is_empty() {
+            filename_from_url(&form.url)
+        } else {
+            filename
+        };
+        let folder = if form.folder.trim().is_empty() {
+            self.prefs.default_folder.clone()
+        } else {
+            form.folder.trim().to_string()
+        };
+
+        {
+            let row = &mut self.rows[index];
+            row.d.filename = filename;
+            row.d.folder = folder.clone();
+            // The note of the user replaces the address of the page only when
+            // there is one: an empty box leaves the file as it was.
+            let note = form.note.trim();
+            if !note.is_empty() {
+                row.d.description = note.to_string();
+            }
+            row.d.category = form.category;
+            row.d.custom_category = form.custom_category.clone();
+            row.d.priority = form.priority;
+            if !form.queue.trim().is_empty() {
+                row.d.queue = form.queue.trim().to_string();
+            }
+            row.d.speed_limit_kbps = form.speed_limit_kbps;
+            row.d.stop_at_bytes = form.stop_at_bytes;
+            row.d.scheduled_at = form.scheduled_at;
+            row.d.cookies = form.cookies.trim().to_string();
+            row.d.name_template = form.name_template.trim().to_string();
+            // The other addresses of the same file (the mirrors).
+            row.d.mirrors = form
+                .mirror_list()
+                .into_iter()
+                .filter(|address| address != &row.d.url)
+                .collect();
+            // The name of the file can be built from a template.
+            if !row.d.name_template.is_empty() {
+                let built = apply_name_template(
+                    &row.d.name_template,
+                    &row.d.filename,
+                    &row.d.category,
+                    &row.d.url,
+                    row.d.total_bytes,
+                );
+                row.d.filename = sanitize_filename(&built);
+            }
+            // A file that was already started keeps its bytes only when it
+            // stays in the same place.
+            if row.d.status == Status::Downloading {
+                if let Some(rt) = &row.rt {
+                    rt.request_pause();
+                }
+                row.d.status = Status::Paused;
+            }
+        }
+
+        // The folder of the category is remembered for the next file.
+        if form.remember_path {
+            self.prefs
+                .category_folders
+                .insert(form.category_label.clone(), folder);
+            self.dirty = true;
+        }
+
+        if start_now {
+            self.start_specific(form.id);
+        } else {
+            self.dirty = true;
+        }
+        self.set_note(format!("{} is ready.", self.rows[index].d.filename));
+    }
+
+    fn draw_add_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_add {
+            return;
+        }
+        let mut open = true;
+        let existing_urls: Vec<String> = self.rows.iter().map(|r| r.d.url.clone()).collect();
+        let probe_message = self.probe.message.clone();
+        let probe_good = self.probe.good;
+        let probe_running = self.probe.running;
+        let auto_organize = self.prefs.auto_organize;
+        let mut check_clicked = false;
+        let mut form = std::mem::take(&mut self.add);
+
+        // Auto-fill from clipboard if available
+        if let Some(url) = self.clipboard_url.take() {
+            if !form.batch && form.url.trim().is_empty() {
+                form.url = url.clone();
+                form.filename = filename_from_url(&url);
+                form.category = Category::from_filename(&form.filename);
+            }
+        }
+
+        let mut outcome: Option<AddIntent> = None;
+
+        egui::Window::new("Add a download")
+        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+        .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(580.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("Paste a web address, or several at once, and choose where they go.")
+                        .size(11.5)
+                        .color(muted_color()),
+                );
+                ui.add_space(8.0);
+                ui.checkbox(&mut form.batch, "Add several links at once");
+                ui.add_space(8.0);
+
+                if form.batch {
+                    ui.label(
+                        RichText::new("One address per line")
+                            .size(11.0)
+                            .color(muted_color()),
+                    );
+                    ui.add(
+                        egui::TextEdit::multiline(&mut form.batch_text)
+                            .desired_width(520.0)
+                            .desired_rows(7)
+                            .hint_text("https://example.com/first.zip\nhttps://example.com/second.pdf"),
+                    );
+                } else {
+                    egui::Grid::new("add_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 9.0])
+                        .show(ui, |ui| {
+                            ui.label("Address");
+                            ui.horizontal(|ui| {
+                                let url_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut form.url)
+                                        .hint_text("https://example.com/file.zip")
+                                        .desired_width(306.0),
+                                );
+                                if url_resp.changed() && !form.filename_touched {
+                                    form.filename = filename_from_url(&form.url);
+                                    form.category = Category::from_filename(&form.filename);
+                                }
+                                let can_check = !probe_running && is_web_url(&form.url);
+                                if ui
+                                    .add_enabled(
+                                        can_check,
+                                        egui::Button::new(
+                                            RichText::new(if probe_running { "Checking" } else { "Check" })
+                                                .size(11.5),
+                                        )
+                                        .min_size(Vec2::new(56.0, 24.0)),
+                                    )
+                                    .on_hover_text("Ask the server about this link before downloading")
+                                    .clicked()
+                                {
+                                    check_clicked = true;
+                                }
+                            });
+                            ui.end_row();
+
+                            ui.label("File name");
+                            let name_resp = ui.add(
+                                egui::TextEdit::singleline(&mut form.filename)
+                                    .desired_width(390.0),
+                            );
+                            if name_resp.changed() {
+                                form.filename_touched = true;
+                                form.category = Category::from_filename(&form.filename);
+                            }
+                            ui.end_row();
+
+                            ui.label("Description");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.description)
+                                    .hint_text("Optional note")
+                                    .desired_width(390.0),
+                            );
+                            ui.end_row();
+
+                            ui.label("Category");
+                            egui::ComboBox::from_id_salt("add_category")
+                                .selected_text(form.category.label())
+                                .width(150.0)
+                                .show_ui(ui, |ui| {
+                                    for category in Category::ALL {
+                                        ui.selectable_value(
+                                            &mut form.category,
+                                            category,
+                                            category.label(),
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+                        });
+                }
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label("Save to");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.folder).desired_width(340.0),
+                    );
+                    if ui.button("Downloads").clicked() {
+                        form.folder = default_download_folder();
+                    }
+                });
+                if auto_organize {
+                    ui.label(
+                        RichText::new(
+                            "Auto-organize is on: a subfolder for the file type is added automatically.",
+                        )
+                        .size(10.0)
+                        .color(muted_color()),
+                    );
+                }
+
+                if probe_running {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Asking the server…").size(11.0).color(muted_color()));
+                    });
+                } else if let Some(message) = &probe_message {
+                    ui.add_space(5.0);
+                    ui.label(
+                        RichText::new(message)
+                            .size(10.8)
+                            .color(if probe_good { GREEN } else { RED }),
+                    );
+                }
+
+                if !form.batch {
+                    let duplicate = existing_urls
+                        .iter()
+                        .any(|url| !form.url.trim().is_empty() && url == form.url.trim());
+                    if duplicate {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("This address is already in the list.")
+                                .size(10.8)
+                                .color(AMBER),
+                        );
+                    }
+                }
+
+                // The fingerprint of the file, when it is computed.
+                if let Some(row) = self.rows.iter().find(|r| r.d.id == self.file_info.unwrap_or(0)) {
+                    if let Some(hash) = &row.d.checksum {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!("SHA-256: {hash}"))
+                                .size(10.8)
+                                .color(muted_color()),
+                        );
+                    }
+                    if let Some(folder) = &row.d.extracted_to {
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(format!("Archive opened in {folder}"))
+                                .size(10.8)
+                                .color(muted_color()),
+                        );
+                    }
+                }
+
+                ui.add_space(8.0);
+                ui.checkbox(
+                    &mut form.start_now,
+                    if form.batch {
+                        "Start all of them right away"
+                    } else {
+                        "Start downloading right away"
+                    },
+                );
+                if let Some(error) = &form.error {
+                    ui.add_space(4.0);
+                    ui.colored_label(RED, error);
+                }
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let primary = if form.batch {
+                        "Add all links".to_string()
+                    } else if form.start_now {
+                        "Start download".to_string()
+                    } else {
+                        "Add to list".to_string()
+                    };
+                    if action_button(ui, &primary, true, 124.0) {
+                        outcome = Some(if form.batch {
+                            AddIntent::Batch
+                        } else {
+                            AddIntent::Single(form.start_now)
+                        });
+                    }
+                    if action_button(ui, "Cancel", false, 80.0) {
+                        outcome = Some(AddIntent::Single(false));
+                    }
+                });
+            });
+
+        self.add = form;
+
+        if check_clicked && !self.show_add {
+            self.show_add = true;
+        }
+        if check_clicked && outcome.is_none() {
+            let url = self.add.url.trim().to_string();
+            if !is_web_url(&url) {
+                self.probe.message = Some("Enter a full web address first.".to_string());
+                self.probe.good = false;
+            } else {
+                let (tx, rx) = mpsc::channel();
+                let target = url.clone();
+                let referrer = self.add.description.clone();
+                let profile = self.request_profile(&Download::default());
+                std::thread::spawn(move || {
+                    let _ = tx.send(engine::probe(&target, &referrer, &profile));
+                });
+                self.probe = ProbeState {
+                    running: true,
+                    rx: Some(rx),
+                    message: None,
+                    good: false,
+                };
+            }
+        }
+
+        match outcome {
+            Some(AddIntent::Single(start_now)) if start_now => {
+                let form = self.add.clone();
+                match self.insert_download(NewDownload {
+                    url: form.url,
+                    folder: form.folder,
+                    filename: form.filename,
+                    description: form.description,
+                    category: form.category,
+                    start_now: true,
+                    quiet: false,
+                }) {
+                    Ok(_) => {
+                        self.show_add = false;
+                        self.probe = ProbeState::default();
+                        self.set_note("Download added.");
+                    }
+                    Err(message) => {
+                        self.add.error = Some(message);
+                        self.show_add = true;
+                    }
+                }
+            }
+            Some(AddIntent::Single(_)) => {
+                let form = self.add.clone();
+                match self.insert_download(NewDownload {
+                    url: form.url,
+                    folder: form.folder,
+                    filename: form.filename,
+                    description: form.description,
+                    category: form.category,
+                    start_now: false,
+                    quiet: false,
+                }) {
+                    Ok(_) => {
+                        self.show_add = false;
+                        self.probe = ProbeState::default();
+                        self.set_note("Download added and held in the queue.");
+                    }
+                    Err(message) => {
+                        self.add.error = Some(message);
+                        self.show_add = true;
+                    }
+                }
+            }
+            Some(AddIntent::Batch) => {
+                let urls: Vec<String> = self
+                    .add
+                    .batch_text
+                    .lines()
+                    .map(|line| line.trim().to_string())
+                    .filter(|line| !line.is_empty())
+                    .collect();
+                if urls.is_empty() {
+                    self.add.error = Some("Add at least one web address.".to_string());
+                    self.show_add = true;
+                } else if let Some(bad) = urls.iter().find(|url| !is_web_url(url)) {
+                    self.add.error = Some(format!(
+                        "\"{}\" is not a full web address (it should start with http:// or https://).",
+                        ellipsize(bad, 44)
+                    ));
+                    self.show_add = true;
+                } else {
+                    let folder = self.add.folder.clone();
+                    let start_now = self.add.start_now;
+                    let mut added = 0usize;
+                    let mut first_error: Option<String> = None;
+                    for url in urls {
+                        let guessed = filename_from_url(&url);
+                        let category = Category::from_filename(&guessed);
+                        match self.insert_download(NewDownload {
+                            url,
+                            folder: folder.clone(),
+                            filename: String::new(),
+                            description: String::new(),
+                            category,
+                            start_now,
+                            quiet: false,
+                        }) {
+                            Ok(_) => added += 1,
+                            Err(message) => {
+                                if first_error.is_none() {
+                                    first_error = Some(message);
+                                }
+                            }
+                        }
+                    }
+                    if added > 0 {
+                        self.show_add = false;
+                        self.probe = ProbeState::default();
+                        self.set_note(format!("Added {added} link(s) to the list."));
+                    } else {
+                        self.add.error = Some(
+                            first_error.unwrap_or_else(|| "No links could be added.".to_string()),
+                        );
+                        self.show_add = true;
+                    }
+                }
+            }
+            None => {
+                if !open {
+                    self.show_add = false;
+                    self.probe = ProbeState::default();
+                }
+            }
+        }
+    }
+
+    fn draw_options_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_options {
+            return;
+        }
+        let mut open = true;
+        let mut close_clicked = false;
+        let mut prefs = self.prefs.clone();
+        let mut speed_limited = prefs.speed_limit_kbps > 0;
+        let mut total_limited = prefs.speed_limit_total_kbps > 0;
+        let mut remove_category: Option<usize> = None;
+        let mut remove_folder: Option<String> = None;
+        let mut remove_queue: Option<usize> = None;
+        let mut remove_watch: Option<usize> = None;
+        let mut new_watch_folder = String::new();
+        let mut tab = self.pref_tab;
+        egui::Window::new("Preferences")
+        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+        .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(540.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                // --- the tabs ---------------------------------------------------
+                ui.horizontal(|ui| {
+                    for page in PrefTab::all() {
+                        let selected = tab == page;
+                        let text = RichText::new(page.label())
+                            .size(12.0)
+                            .strong()
+                            .color(if selected {
+                                ACCENT
+                            } else {
+                                muted_color()
+                            });
+                        if ui.selectable_label(selected, text).clicked() {
+                            tab = page;
+                        }
+                    }
+                });
+                ui.add_space(2.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                match tab {
+                    PrefTab::General => {
+                        egui::Grid::new("prefs_general")
+                            .num_columns(2)
+                            .spacing([12.0, 10.0])
+                            .show(ui, |ui| {
+                                ui.label("Default folder");
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut prefs.default_folder)
+                                            .desired_width(300.0),
+                                    );
+                                    if ui.button("Downloads").clicked() {
+                                        prefs.default_folder = default_download_folder();
+                                    }
+                                });
+                                ui.end_row();
+
+                                ui.label("Appearance theme");
+                                ui.horizontal(|ui| {
+                                    let old_theme = prefs.theme;
+                                    ui.selectable_value(&mut prefs.theme, Theme::Light, "Light");
+                                    ui.selectable_value(&mut prefs.theme, Theme::Dark, "Dark");
+                                    if prefs.theme != old_theme {
+                                        apply_style(ctx, prefs.theme);
+                                    }
+                                });
+                                ui.end_row();
+
+                                ui.label("Language");
+                                ui.horizontal(|ui| {
+                                    for locale in Locale::ALL {
+                                        ui.selectable_value(
+                                            &mut prefs.locale,
+                                            locale,
+                                            locale.name(),
+                                        );
+                                    }
+                                });
+                                ui.end_row();
+                            });
+                        if prefs.locale.rtl() {
+                            ui.label(
+                                RichText::new("Right-to-left layout is active for this language.")
+                                    .size(10.0)
+                                    .color(muted_color()),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.checkbox(
+                            &mut prefs.clipboard_monitor,
+                            "Monitor clipboard for download links (auto-detect copied URLs)",
+                        );
+                        if prefs.clipboard_monitor != self.clipboard.enabled {
+                            self.clipboard.set_enabled(prefs.clipboard_monitor);
+                        }
+                        ui.checkbox(
+                            &mut prefs.auto_organize,
+                            "Sort new downloads into a folder for their file type",
+                        );
+                        ui.checkbox(&mut prefs.show_details, "Show the details panel");
+                        ui.checkbox(
+                            &mut prefs.show_thumbnails,
+                            "Show a small picture of the image files in the list",
+                        );
+                        ui.checkbox(
+                            &mut prefs.show_dashboard,
+                            "Show the activity dashboard and speed graph",
+                        );
+                        ui.checkbox(&mut prefs.close_to_tray, "Close to the tray instead of quitting");
+                        ui.checkbox(
+                            &mut prefs.always_on_top,
+                            "Keep the window on top of the others",
+                        );
+                        ui.checkbox(&mut prefs.shortcuts, "Use the keyboard shortcuts");
+                        ui.label(
+                            RichText::new(
+                                "Ctrl+N new · Ctrl+F search · Space pause · Del remove · Ctrl+D copy · Ctrl+T start all",
+                            )
+                            .size(10.0)
+                            .color(muted_color()),
+                        );
+
+                        ui.add_space(14.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Updates")
+                                .size(13.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.checkbox(
+                            &mut prefs.updates.check_on_start,
+                            "Check for a new version when the app starts",
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("Update URL");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut prefs.updates.check_url)
+                                    .desired_width(320.0),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Access token");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut prefs.updates.token)
+                                    .password(true)
+                                    .hint_text("only for a private repository")
+                                    .desired_width(220.0),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.button("Check now").clicked() {
+                                self.start_update_check();
+                            }
+                            if !prefs.updates.note.is_empty() {
+                                ui.label(
+                                    RichText::new(&prefs.updates.note)
+                                        .size(10.5)
+                                        .color(muted_color()),
+                                );
+                            }
+                        });
+                        if !prefs.updates.found_version.is_empty()
+                            && crate::update::is_newer(
+                                env!("CARGO_PKG_VERSION"),
+                                &prefs.updates.found_version,
+                            )
+                        {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Version {} is available.",
+                                        prefs.updates.found_version
+                                    ))
+                                    .size(11.0)
+                                    .color(ACCENT),
+                                );
+                                if ui.button("Open download page").clicked() {
+                                    let url = prefs.updates.found_url.clone();
+                                    if !url.is_empty() {
+                                        let _ = crate::update::open_url(&url);
+                                    }
+                                }
+                            });
+                        }
+                        ui.label(
+                            RichText::new(
+                                "The app told you as soon as a newer version is published on the release page.",
+                            )
+                            .size(10.0)
+                            .color(muted_color()),
+                        );
+
+                        ui.add_space(14.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Import and export")
+                                .size(13.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "The list of the downloads can be written in a file and read again, on this computer or on another one.",
+                            )
+                            .size(10.5)
+                            .color(muted_color()),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Export the list…").clicked() {
+                                self.transfer.open = true;
+                            }
+                            if ui.button("Import a list…").clicked() {
+                                self.transfer.open = true;
+                            }
+                            if ui.button("Import the downloads of the browser").clicked() {
+                                self.transfer.open = true;
+                            }
+                        });
+                        ui.label(
+                            RichText::new(
+                                "The browser gives the files it downloaded before, so the old list can be brought back.",
+                            )
+                            .size(10.5)
+                            .color(muted_color()),
+                        );
+                    }
+
+                    PrefTab::Downloads => {
+                        egui::Grid::new("prefs_downloads")
+                            .num_columns(2)
+                            .spacing([12.0, 10.0])
+                            .show(ui, |ui| {
+                                ui.label("At the same time");
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Slider::new(&mut prefs.max_concurrent, 1..=8)
+                                            .show_value(true),
+                                    );
+                                    ui.label("files");
+                                });
+                                ui.end_row();
+
+                                ui.label("Pieces per file");
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Slider::new(
+                                            &mut prefs.connections,
+                                            1..=engine::MAX_CONNECTIONS,
+                                        )
+                                        .show_value(true),
+                                    );
+                                    ui.label("parallel connections");
+                                });
+                                ui.end_row();
+
+                                ui.label("Speed limit");
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut speed_limited, "Limit each download");
+                                    if !speed_limited {
+                                        prefs.speed_limit_kbps = 0;
+                                    } else if prefs.speed_limit_kbps == 0 {
+                                        prefs.speed_limit_kbps = 1024;
+                                    }
+                                    ui.add_enabled(
+                                        speed_limited,
+                                        egui::DragValue::new(&mut prefs.speed_limit_kbps)
+                                            .range(16..=1_048_576)
+                                            .speed(64)
+                                            .suffix(" KB/s"),
+                                    );
+                                });
+                                ui.end_row();
+
+                                ui.label("All together");
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(
+                                        &mut total_limited,
+                                        "Limit all the downloads together",
+                                    );
+                                    if !total_limited {
+                                        prefs.speed_limit_total_kbps = 0;
+                                    } else if prefs.speed_limit_total_kbps == 0 {
+                                        prefs.speed_limit_total_kbps = 4096;
+                                    }
+                                    ui.add_enabled(
+                                        total_limited,
+                                        egui::DragValue::new(
+                                            &mut prefs.speed_limit_total_kbps,
+                                        )
+                                        .range(16..=1_048_576)
+                                        .speed(64)
+                                        .suffix(" KB/s"),
+                                    );
+                                });
+                                ui.end_row();
+
+                                // The limit can follow the clock: the line is
+                                // busy in the day and free at night.
+                                ui.label("Follow the clock");
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(
+                                        &mut prefs.speed_schedule.enabled,
+                                        "Change the limit with the hours",
+                                    );
+                                    ui.label("from");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut prefs.speed_schedule.start_hour,
+                                        )
+                                        .range(0..=23)
+                                        .speed(1),
+                                    );
+                                    ui.label(":");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut prefs.speed_schedule.start_minute,
+                                        )
+                                        .range(0..=59)
+                                        .speed(1),
+                                    );
+                                    ui.label("to");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut prefs.speed_schedule.stop_hour,
+                                        )
+                                        .range(0..=23)
+                                        .speed(1),
+                                    );
+                                    ui.label(":");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut prefs.speed_schedule.stop_minute,
+                                        )
+                                        .range(0..=59)
+                                        .speed(1),
+                                    );
+                                });
+                                ui.end_row();
+
+                                ui.label("Busy hours");
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut prefs.speed_schedule.limit_kbps,
+                                        )
+                                        .range(0..=1_048_576)
+                                        .speed(64)
+                                        .suffix(" KB/s"),
+                                    );
+                                    ui.label("free hours");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut prefs.speed_schedule.free_kbps,
+                                        )
+                                        .range(0..=1_048_576)
+                                        .speed(64)
+                                        .suffix(" KB/s"),
+                                    );
+                                });
+                                ui.end_row();
+                            });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "The limit can be changed while the downloads run: the speed follows at once. A file can also have its own limit (File info -> Options).",
+                            )
+                            .size(10.0)
+                            .color(muted_color()),
+                        );
+                        ui.add_space(6.0);
+                        ui.checkbox(&mut prefs.auto_start, "Start queued downloads automatically");
+                        ui.checkbox(
+                            &mut prefs.ask_before_download,
+                            "Open the \"Download file info\" window before a download starts",
+                        );
+                        ui.add_space(4.0);
+                        ui.checkbox(
+                            &mut prefs.verify_checksum,
+                            "Compute the fingerprint (SHA-256) of the finished files",
+                        );
+                        ui.checkbox(
+                            &mut prefs.auto_extract,
+                            "Open the zip archives when the download is finished",
+                        );
+                        if prefs.auto_extract {
+                            ui.checkbox(
+                                &mut prefs.delete_archive_after_extract,
+                                "Remove the archive once it is open",
+                            );
+                        }
+                        ui.label(
+                            RichText::new(
+                                "The archives are open in a folder of their own, next to the file.",
+                            )
+                            .size(10.0)
+                            .color(muted_color()),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "The file info window: the name, the category and the folder are chosen before the file is fetched.",
+                            )
+                            .size(10.5)
+                            .color(muted_color()),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(
+                                "Partial files pause safely and continue from where they left off when the server supports it. More pieces can be faster, but some servers prefer fewer.",
+                            )
+                            .size(10.5)
+                            .color(muted_color()),
+                        );
+
+                        ui.add_space(14.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Streams: join video + audio")
+                                .size(13.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "YouTube and other sites serve the video and the sound separately. Put the two files together into one MP4 with ffmpeg.",
+                            )
+                            .size(10.5)
+                            .color(muted_color()),
+                        );
+                        ui.checkbox(
+                            &mut prefs.merge_dash,
+                            "Join the tracks of a stream automatically when both are downloaded",
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("ffmpeg path");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut prefs.ffmpeg_path)
+                                    .desired_width(220.0)
+                                    .hint_text("ffmpeg (from PATH)"),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Video");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.merge_video)
+                                    .desired_width(180.0)
+                                    .hint_text("video.mp4"),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Audio");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.merge_audio)
+                                    .desired_width(180.0)
+                                    .hint_text("audio.m4a"),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.button("Join into MP4").clicked() {
+                                let video = PathBuf::from(self.merge_video.trim());
+                                let audio = PathBuf::from(self.merge_audio.trim());
+                                let output = video.with_extension("joined.mp4");
+                                let pair = DashPair::new(video, audio, output);
+                                self.merge_status = match pair.merge(&prefs.ffmpeg_path) {
+                                    Ok(path) => format!("Saved: {}", path.display()),
+                                    Err(err) => format!("Could not join: {err}"),
+                                };
+                            }
+                            if ui.button("Check ffmpeg").clicked() {
+                                self.merge_status = if media_merge::ffmpeg_available(&prefs.ffmpeg_path) {
+                                    "ffmpeg is available".to_string()
+                                } else {
+                                    "ffmpeg not found — set its path above".to_string()
+                                };
+                            }
+                        });
+                        if !self.merge_status.is_empty() {
+                            ui.label(
+                                RichText::new(&self.merge_status)
+                                    .size(10.5)
+                                    .color(muted_color()),
+                            );
+                        }
+                    }
+
+                    PrefTab::Categories => {
+                        ui.label(
+                            RichText::new("Your own file groups")
+                                .size(13.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "A file with one of these extensions is saved in its own folder when sorting is on.",
+                            )
+                            .size(10.5)
+                            .color(muted_color()),
+                        );
+                        ui.add_space(6.0);
+                        egui::Grid::new("custom_categories_grid")
+                            .num_columns(4)
+                            .spacing([8.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("Name").size(10.0).strong().color(muted_color()),
+                                );
+                                ui.label(
+                                    RichText::new("Extensions")
+                                        .size(10.0)
+                                        .strong()
+                                        .color(muted_color()),
+                                );
+                                ui.label(
+                                    RichText::new("Folder")
+                                        .size(10.0)
+                                        .strong()
+                                        .color(muted_color()),
+                                );
+                                ui.label("");
+                                ui.end_row();
+                                for (index, category) in prefs.custom_categories.iter_mut().enumerate() {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut category.name)
+                                            .desired_width(105.0)
+                                            .hint_text("Design"),
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut category.extensions)
+                                            .desired_width(140.0)
+                                            .hint_text("psd ai sketch"),
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut category.folder)
+                                            .desired_width(125.0)
+                                            .hint_text("Design"),
+                                    );
+                                    if ui.small_button("Remove").clicked() {
+                                        remove_category = Some(index);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                        if let Some(index) = remove_category {
+                            if index < prefs.custom_categories.len() {
+                                prefs.custom_categories.remove(index);
+                            }
+                        }
+                        ui.add_space(4.0);
+                        if ui.button("+ Add category").clicked() {
+                            prefs.custom_categories.push(CustomCategory::default());
+                        }
+
+                        // The folders that were remembered for a category.
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Remembered folders")
+                                .size(13.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "The \"Download file info\" window remembers the folder of a category when the box is ticked.",
+                            )
+                            .size(10.5)
+                            .color(muted_color()),
+                        );
+                        ui.add_space(4.0);
+                        let folders: Vec<(String, String)> = prefs
+                            .category_folders
+                            .iter()
+                            .map(|(name, folder)| (name.clone(), folder.clone()))
+                            .collect();
+                        if folders.is_empty() {
+                            ui.label(
+                                RichText::new("No folder is remembered yet.")
+                                    .size(10.5)
+                                    .color(muted_color()),
+                            );
+                        }
+                        for (name, folder) in folders {
+                            let forget = name.clone();
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(name).size(11.0).strong().color(text_color()),
+                                );
+                                ui.label(
+                                    RichText::new(folder).size(10.5).color(muted_color()),
+                                );
+                                if ui.small_button("Forget").clicked() {
+                                    remove_folder = Some(forget.clone());
+                                }
+                            });
+                        }
+                        if let Some(name) = remove_folder {
+                            prefs.category_folders.remove(&name);
+                        }
+                    }
+
+                    PrefTab::Columns => {
+                        ui.label(
+                            RichText::new("Columns of the download list")
+                                .size(13.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new("The file name is always shown. Uncheck a column to hide it.")
+                                .size(10.5)
+                                .color(muted_color()),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut prefs.columns.status, "Status");
+                            ui.checkbox(&mut prefs.columns.size, "Size");
+                            ui.checkbox(&mut prefs.columns.progress, "Progress");
+                            ui.checkbox(&mut prefs.columns.speed, "Transfer rate");
+                            ui.checkbox(&mut prefs.columns.eta, "Time left");
+                            ui.checkbox(&mut prefs.columns.priority, "Priority");
+                        });
+                        ui.add_space(14.0);
+                        ui.label(
+                            RichText::new("The panels of the window")
+                                .size(13.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.add_space(6.0);
+                        ui.checkbox(&mut prefs.show_details, "Show the details panel");
+                        ui.checkbox(
+                            &mut prefs.show_dashboard,
+                            "Show the activity dashboard and speed graph",
+                        );
+                    }
+
+                    PrefTab::Lists => {
+                        ui.label(
+                            RichText::new("The lists of downloads")
+                                .size(13.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Every download belongs to a list. The list that is open in the side bar shows only its own downloads.",
+                            )
+                            .size(10.5)
+                            .color(muted_color()),
+                        );
+                        ui.add_space(6.0);
+                        egui::Grid::new("queues_grid")
+                            .num_columns(3)
+                            .spacing([8.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("Name").size(10.0).strong().color(muted_color()),
+                                );
+                                ui.label(
+                                    RichText::new("Downloads")
+                                        .size(10.0)
+                                        .strong()
+                                        .color(muted_color()),
+                                );
+                                ui.label("");
+                                ui.end_row();
+                                for index in 0..prefs.queues.len() {
+                                    let count = self
+                                        .rows
+                                        .iter()
+                                        .filter(|r| r.d.queue == prefs.queues[index].name)
+                                        .count();
+                                    ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut prefs.queues[index].name,
+                                        )
+                                        .desired_width(160.0),
+                                    );
+                                    ui.label(RichText::new(count.to_string()).size(11.0));
+                                    if ui.small_button("Remove").clicked() {
+                                        remove_queue = Some(index);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                        if let Some(index) = remove_queue {
+                            if index < prefs.queues.len() {
+                                let name = prefs.queues[index].name.clone();
+                                prefs.queues.remove(index);
+                                // The downloads of the list go back to the
+                                // first one.
+                                for row in self.rows.iter_mut() {
+                                    if row.d.queue == name {
+                                        row.d.queue = prefs
+                                            .queues
+                                            .first()
+                                            .map(|q| q.name.clone())
+                                            .unwrap_or_default();
+                                    }
+                                }
+                            }
+                        }
+                        ui.add_space(4.0);
+                        if ui.button("+ Add a list").clicked() {
+                            prefs.queues.push(Queue::new("New list"));
+                        }
+
+                        ui.add_space(14.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("The folders that are watched")
+                                .size(13.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Every new link file (.url, .magnet, .txt) in these folders starts a download.",
+                            )
+                            .size(10.5)
+                            .color(muted_color()),
+                        );
+                        ui.add_space(6.0);
+                        let folders = prefs.watch_folders.clone();
+                        for (index, folder) in folders.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(folder.clone())
+                                        .size(11.0)
+                                        .color(text_color()),
+                                );
+                                if ui.small_button("Remove").clicked() {
+                                    remove_watch = Some(index);
+                                }
+                            });
+                        }
+                        if let Some(index) = remove_watch {
+                            if index < prefs.watch_folders.len() {
+                                prefs.watch_folders.remove(index);
+                            }
+                        }
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut new_watch_folder)
+                                    .hint_text("D:\\Downloads\\Inbox")
+                                    .desired_width(300.0),
+                            );
+                            if ui.button("Add").clicked() {
+                                let folder = new_watch_folder.trim().to_string();
+                                if !folder.is_empty()
+                                    && !prefs.watch_folders.iter().any(|f| f == &folder)
+                                {
+                                    prefs.watch_folders.push(folder);
+                                }
+                                new_watch_folder.clear();
+                            }
+                        });
+                    }
+
+                    PrefTab::Network => {
+                        ui.label(
+                            RichText::new("The requests of the app")
+                                .size(13.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.add_space(6.0);
+                        egui::Grid::new("network_grid")
+                            .num_columns(2)
+                            .spacing([12.0, 8.0])
+                            .show(ui, |ui| {
+                                ui.label("Browser name");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut prefs.user_agent)
+                                        .hint_text("The usual Chrome name")
+                                        .desired_width(300.0),
+                                );
+                                ui.end_row();
+                                ui.label("Proxy");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut prefs.proxy)
+                                        .hint_text("127.0.0.1:8080")
+                                        .desired_width(300.0),
+                                );
+                                ui.end_row();
+                                ui.label("Torrent program");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut prefs.torrent_handler)
+                                        .hint_text("default handler")
+                                        .desired_width(300.0),
+                                );
+                                ui.end_row();
+                                ui.label("The file that is already there");
+                                egui::ComboBox::from_id_salt("prefs_duplicate")
+                                    .selected_text(prefs.duplicate_action.label())
+                                    .width(220.0)
+                                    .show_ui(ui, |ui| {
+                                        for action in [
+                                            DuplicateAction::Ask,
+                                            DuplicateAction::Overwrite,
+                                            DuplicateAction::Rename,
+                                            DuplicateAction::Skip,
+                                        ] {
+                                            if ui
+                                                .selectable_label(
+                                                    prefs.duplicate_action == action,
+                                                    action.label(),
+                                                )
+                                                .clicked()
+                                            {
+                                                prefs.duplicate_action = action;
+                                            }
+                                        }
+                                    });
+                                ui.end_row();
+                            });
+                        ui.add_space(8.0);
+                        ui.checkbox(
+                            &mut prefs.auto_retry,
+                            "Try again the downloads that failed",
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("How many times");
+                            ui.add(
+                                egui::DragValue::new(&mut prefs.auto_retry_times)
+                                    .range(1..=10),
+                            );
+                        });
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("The name of a new file")
+                                .size(13.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut prefs.name_template)
+                                .hint_text("{name} - {quality} [{date}].{ext}")
+                                .desired_width(330.0),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "The words of the template: {name} {ext} {date} {time} {category} {size} {host} {quality}",
+                            )
+                            .size(10.0)
+                            .color(muted_color()),
+                        );
+                        ui.add_space(8.0);
+                        ui.checkbox(&mut prefs.sound_on_complete, "Play a sound when a file is finished");
+                        ui.checkbox(
+                            &mut prefs.notify_on_complete,
+                            "Show the number of finished files next to the icon of the tray",
+                        );
+                        ui.checkbox(
+                            &mut prefs.windows_toast,
+                            "Show a Windows notification when a file is finished",
+                        );
+                        ui.checkbox(&mut prefs.keep_history, "Keep the finished files in the list");
+                        ui.horizontal(|ui| {
+                            ui.label("Keep them for");
+                            ui.add(egui::DragValue::new(&mut prefs.history_days).range(1..=3650));
+                            ui.label("days");
+                        });
+                    }
+                }
+
+                ui.add_space(14.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if action_button(ui, "Close", true, 80.0) {
+                        close_clicked = true;
+                    }
+                });
+            });
+        self.pref_tab = tab;
+        self.prefs = prefs;
+        if !open || close_clicked {
+            self.show_options = false;
+            self.dirty = true;
+        }
+    }
+
+    fn draw_scheduler_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_scheduler {
+            return;
+        }
+        let mut open = true;
+        let mut close_clicked = false;
+        let mut scheduler = self.prefs.scheduler.clone();
+        let now = chrono::Local::now();
+        let allowed = scheduler.allows_now(now.hour() * 60 + now.minute());
+        egui::Window::new("Scheduler")
+        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+        .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(430.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(
+                        "Only start queued downloads inside a daily time window.",
+                    )
+                    .size(11.5)
+                    .color(muted_color()),
+                );
+                ui.add_space(8.0);
+                ui.checkbox(&mut scheduler.enabled, "Use a schedule");
+                ui.add_space(8.0);
+                ui.add_enabled_ui(scheduler.enabled, |ui| {
+                    egui::Grid::new("sched_grid")
+                        .num_columns(4)
+                        .spacing([8.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("From");
+                            ui.add(
+                                egui::DragValue::new(&mut scheduler.start_hour)
+                                    .range(0..=23)
+                                    .speed(1),
+                            );
+                            ui.label(":");
+                            ui.add(
+                                egui::DragValue::new(&mut scheduler.start_minute)
+                                    .range(0..=59)
+                                    .speed(1),
+                            );
+                            ui.end_row();
+                            ui.label("To");
+                            ui.add(
+                                egui::DragValue::new(&mut scheduler.stop_hour)
+                                    .range(0..=23)
+                                    .speed(1),
+                            );
+                            ui.label(":");
+                            ui.add(
+                                egui::DragValue::new(&mut scheduler.stop_minute)
+                                    .range(0..=59)
+                                    .speed(1),
+                            );
+                            ui.end_row();
+                        });
+                });
+                ui.add_space(6.0);
+                let state = if !scheduler.enabled {
+                    "The schedule is off, so the queue can run any time."
+                } else if allowed {
+                    "The queue is inside its window right now."
+                } else {
+                    "The queue is outside its window right now."
+                };
+                ui.label(RichText::new(state).size(11.0).color(muted_color()));
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if action_button(ui, "Close", true, 80.0) {
+                        close_clicked = true;
+                    }
+                });
+            });
+        self.prefs.scheduler = scheduler;
+        if !open || close_clicked {
+            self.show_scheduler = false;
+            self.dirty = true;
+        }
+    }
+
+    fn draw_grabber_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_grabber {
+            return;
+        }
+        let mut open = true;
+        let mut grabber = std::mem::take(&mut self.grabber);
+        let mut outcome: Option<Vec<GrabLink>> = None;
+        let mut close = false;
+
+        egui::Window::new("Page Grabber")
+        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+        .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(720.0)
+            .default_height(520.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(
+                        "Scan a web page for files and add the ones you want to the download list.",
+                    )
+                    .size(11.5)
+                    .color(muted_color()),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut grabber.url)
+                            .hint_text("https://example.com/downloads")
+                            .desired_width(360.0),
+                    );
+                    let current_filter = grabber.filter();
+                    egui::ComboBox::from_id_salt("grab_filter")
+                        .selected_text(current_filter.label())
+                        .width(130.0)
+                        .show_ui(ui, |ui| {
+                            for filter in [
+                                GrabFilter::All,
+                                GrabFilter::Video,
+                                GrabFilter::Music,
+                                GrabFilter::Documents,
+                                GrabFilter::Programs,
+                                GrabFilter::Compressed,
+                            ] {
+                                if ui
+                                    .selectable_label(
+                                        current_filter == filter,
+                                        filter.label(),
+                                    )
+                                    .clicked()
+                                {
+                                    grabber.filter = Some(filter);
+                                }
+                            }
+                        });
+                    let scan = ui.add_enabled(
+                        !grabber.scanning && is_web_url(&grabber.url),
+                        egui::Button::new(RichText::new("Scan page").size(13.0).color(WHITE))
+                            .min_size(Vec2::new(92.0, 30.0))
+                            .fill(ACCENT),
+                    );
+                    if scan.clicked() {
+                        grabber.items.clear();
+                        grabber.error = None;
+                        grabber.scanning = true;
+                        let (tx, rx) = mpsc::channel();
+                        let url = grabber.url.clone();
+                        let filter = grabber.filter();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(engine::scan_links(&url, filter));
+                        });
+                        grabber.rx = Some(rx);
+                    }
+                });
+                if grabber.scanning {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Reading the page...").size(11.5).color(muted_color()));
+                    });
+                }
+                if let Some(error) = &grabber.error {
+                    ui.add_space(6.0);
+                    ui.colored_label(RED, error);
+                }
+                ui.add_space(8.0);
+                if !grabber.items.is_empty() {
+                    ui.horizontal(|ui| {
+                        let selected = grabber.items.iter().filter(|i| i.selected).count();
+                        ui.label(
+                            RichText::new(format!(
+                                "{} file{} found, {} selected",
+                                grabber.items.len(),
+                                if grabber.items.len() == 1 { "" } else { "s" },
+                                selected
+                            ))
+                            .size(11.0)
+                            .color(muted_color()),
+                        );
+                        if ui.button("Select all").clicked() {
+                            for item in &mut grabber.items {
+                                item.selected = true;
+                            }
+                        }
+                        if ui.button("Select none").clicked() {
+                            for item in &mut grabber.items {
+                                item.selected = false;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for item in &mut grabber.items {
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut item.selected, "");
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        Vec2::splat(22.0),
+                                        Sense::hover(),
+                                    );
+                                    paint_file_icon(
+                                        ui.painter(),
+                                        rect,
+                                        item.category,
+                                        &item.name,
+                                        22.0,
+                                    );
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(ellipsize(&item.name, 62))
+                                                .size(12.0)
+                                                .color(text_color()),
+                                        );
+                                        ui.label(
+                                            RichText::new(ellipsize(&item.url, 88))
+                                                .size(9.5)
+                                                .color(muted_color()),
+                                        );
+                                    });
+                                });
+                                ui.add_space(2.0);
+                            }
+                        });
+                } else if !grabber.scanning && grabber.error.is_none() {
+                    ui.add_space(14.0);
+                    ui.label(
+                        RichText::new("Scan a page to see the files it links to.")
+                            .size(11.5)
+                            .color(muted_color()),
+                    );
+                }
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let selected: Vec<GrabLink> = grabber
+                        .items
+                        .iter()
+                        .filter(|i| i.selected)
+                        .cloned()
+                        .collect();
+                    let can_add = !selected.is_empty();
+                    let label = if can_add {
+                        format!("Add {} selected", selected.len())
+                    } else {
+                        "Add selected".to_string()
+                    };
+                    if action_button(ui, &label, true, 130.0) && can_add {
+                        outcome = Some(selected);
+                    }
+                    if action_button(ui, "Close", false, 80.0) {
+                        close = true;
+                    }
+                });
+            });
+
+        self.grabber = grabber;
+        if let Some(items) = outcome {
+            let folder = self.prefs.default_folder.clone();
+            let mut added = 0;
+            for item in items {
+                if self
+                    .insert_download(NewDownload {
+                        url: item.url,
+                        folder: folder.clone(),
+                        filename: item.name,
+                        description: String::new(),
+                        category: item.category,
+                        start_now: true,
+                        quiet: false,
+                    })
+                    .is_ok()
+                {
+                    added += 1;
+                }
+            }
+            if added > 0 {
+                self.set_note(format!("Added {added} file(s) from the page."));
+                self.show_grabber = false;
+            }
+        } else if close || !open {
+            self.show_grabber = false;
+        }
+    }
+
+    fn draw_media_sniffer_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_media_sniffer {
+            return;
+        }
+        let mut open = true;
+        let mut sniffer = std::mem::take(&mut self.sniffer);
+        let mut outcome: Option<Vec<engine::MediaStream>> = None;
+        let mut found_to_add: Vec<FoundStream> = Vec::new();
+        let mut close = false;
+
+        egui::Window::new("Media Sniffer")
+        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+        .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(720.0)
+            .default_height(520.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(
+                        "Scan a web page for video/audio streams (m3u8, mpd, mp4, YouTube, Vimeo, etc.)",
+                    )
+                    .size(11.5)
+                    .color(muted_color()),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut sniffer.url)
+                            .hint_text("https://example.com/video-page")
+                            .desired_width(420.0),
+                    );
+                    let scan = ui.add_enabled(
+                        !sniffer.scanning && is_web_url(&sniffer.url),
+                        egui::Button::new(RichText::new("Scan for Media").size(13.0).color(WHITE))
+                            .min_size(Vec2::new(110.0, 30.0))
+                            .fill(ACCENT),
+                    );
+                    if scan.clicked() {
+                        sniffer.streams.clear();
+                        sniffer.error = None;
+                        sniffer.scanning = true;
+                        let (tx, rx) = mpsc::channel();
+                        let url = sniffer.url.clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(engine::scan_media_streams(&url));
+                        });
+                        sniffer.rx = Some(rx);
+                    }
+                });
+                if sniffer.scanning {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Scanning for media streams...").size(11.5).color(muted_color()));
+                    });
+                }
+                if let Some(error) = &sniffer.error {
+                    ui.add_space(6.0);
+                    ui.colored_label(RED, error);
+                }
+                // The streams the browser found in the pages: the extension
+                // watches the answers and the media elements of the page.
+                if !self.found_streams.is_empty() {
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Found by the browser ({} stream{})",
+                            self.found_streams.len(),
+                            if self.found_streams.len() == 1 { "" } else { "s" }
+                        ))
+                        .size(11.5)
+                        .strong(),
+                    );
+                    ui.add_space(2.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(150.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for stream in self.found_streams.iter().rev() {
+                                ui.horizontal(|ui| {
+                                    let type_color = match stream.stream_type() {
+                                        engine::MediaStreamType::M3u8 => Color32::from_rgb(0x1F, 0x6F, 0xD0),
+                                        engine::MediaStreamType::Mpd => Color32::from_rgb(0x7A, 0x57, 0xC2),
+                                        engine::MediaStreamType::Mp4 => GREEN,
+                                        engine::MediaStreamType::Webm => Color32::from_rgb(0x0E, 0x9A, 0x8A),
+                                        engine::MediaStreamType::Mp3 => Color32::from_rgb(0xE0, 0x7A, 0x1B),
+                                        engine::MediaStreamType::Other => Color32::from_rgb(0x64, 0x74, 0x8B),
+                                    };
+                                    ui.label(
+                                        RichText::new(stream.stream_type().label())
+                                            .size(10.0)
+                                            .strong()
+                                            .color(type_color),
+                                    );
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(ellipsize(&stream.title(), 56))
+                                                .size(12.0)
+                                                .color(text_color()),
+                                        );
+                                        let detail = if stream.kind.is_empty() {
+                                            ellipsize(&stream.url, 82)
+                                        } else {
+                                            format!("{} · {}", stream.kind, ellipsize(&stream.url, 72))
+                                        };
+                                        ui.label(
+                                            RichText::new(detail).size(9.5).color(muted_color()),
+                                        );
+                                    });
+                                    if ui.small_button("Add").clicked() {
+                                        found_to_add.push(stream.clone());
+                                    }
+                                });
+                                ui.add_space(2.0);
+                            }
+                        });
+                }
+                ui.add_space(8.0);
+                if !sniffer.streams.is_empty() {
+                    ui.horizontal(|ui| {
+                        let selected = sniffer.streams.iter().filter(|s| s.selected).count();
+                        ui.label(
+                            RichText::new(format!(
+                                "{} stream{} found, {} selected",
+                                sniffer.streams.len(),
+                                if sniffer.streams.len() == 1 { "" } else { "s" },
+                                selected
+                            ))
+                            .size(11.0)
+                            .color(muted_color()),
+                        );
+                        if ui.button("Select all").clicked() {
+                            for stream in &mut sniffer.streams {
+                                stream.selected = true;
+                            }
+                        }
+                        if ui.button("Select none").clicked() {
+                            for stream in &mut sniffer.streams {
+                                stream.selected = false;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for stream in &mut sniffer.streams {
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut stream.selected, "");
+                                    let type_color = match stream.stream_type {
+                                        engine::MediaStreamType::M3u8 => Color32::from_rgb(0x1F, 0x6F, 0xD0),
+                                        engine::MediaStreamType::Mpd => Color32::from_rgb(0x7A, 0x57, 0xC2),
+                                        engine::MediaStreamType::Mp4 => GREEN,
+                                        engine::MediaStreamType::Webm => Color32::from_rgb(0x0E, 0x9A, 0x8A),
+                                        engine::MediaStreamType::Mp3 => Color32::from_rgb(0xE0, 0x7A, 0x1B),
+                                        engine::MediaStreamType::Other => Color32::from_rgb(0x64, 0x74, 0x8B),
+                                    };
+                                    ui.label(
+                                        RichText::new(stream.stream_type.label())
+                                            .size(10.0)
+                                            .strong()
+                                            .color(type_color),
+                                    );
+                                    if let Some(q) = &stream.quality {
+                                        ui.label(
+                                            RichText::new(format!("[{}]", q))
+                                                .size(9.5)
+                                                .color(muted_color()),
+                                        );
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(ellipsize(&stream.title, 62))
+                                                .size(12.0)
+                                                .color(text_color()),
+                                        );
+                                        ui.label(
+                                            RichText::new(ellipsize(&stream.url, 88))
+                                                .size(9.5)
+                                                .color(muted_color()),
+                                        );
+                                    });
+                                });
+                                ui.add_space(2.0);
+                            }
+                        });
+                } else if !sniffer.scanning && sniffer.error.is_none() {
+                    ui.add_space(14.0);
+                    ui.label(
+                        RichText::new("Scan a page to find video/audio streams.")
+                            .size(11.5)
+                            .color(muted_color()),
+                    );
+                }
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let selected: Vec<engine::MediaStream> = sniffer
+                        .streams
+                        .iter()
+                        .filter(|s| s.selected)
+                        .cloned()
+                        .collect();
+                    let can_add = !selected.is_empty();
+                    let label = if can_add {
+                        format!("Add {} selected", selected.len())
+                    } else {
+                        "Add selected".to_string()
+                    };
+                    if action_button(ui, &label, true, 130.0) && can_add {
+                        outcome = Some(selected);
+                    }
+                    if action_button(ui, "Close", false, 80.0) {
+                        close = true;
+                    }
+                });
+            });
+
+        self.sniffer = sniffer;
+        // The streams the user added from the list of the browser.
+        if !found_to_add.is_empty() {
+            let folder = self.prefs.default_folder.clone();
+            let mut added = 0;
+            for stream in found_to_add {
+                let stream_type = stream.stream_type();
+                let title = stream.title();
+                if self
+                    .insert_download(NewDownload {
+                        url: stream.url,
+                        folder: folder.clone(),
+                        filename: title,
+                        description: stream.referrer,
+                        category: stream_type.category(),
+                        start_now: true,
+                        quiet: false,
+                    })
+                    .is_ok()
+                {
+                    added += 1;
+                }
+            }
+            if added > 0 {
+                self.set_note(format!(
+                    "Added {} media stream(s) found by the browser.",
+                    added
+                ));
+            }
+        }
+        if let Some(streams) = outcome {
+            let folder = self.prefs.default_folder.clone();
+            let mut added = 0;
+            for stream in streams {
+                if self
+                    .insert_download(NewDownload {
+                        url: stream.url,
+                        folder: folder.clone(),
+                        filename: stream.title,
+                        description: String::new(),
+                        category: stream.stream_type.category(),
+                        start_now: true,
+                        quiet: false,
+                    })
+                    .is_ok()
+                {
+                    added += 1;
+                }
+            }
+            if added > 0 {
+                self.set_note(format!("Added {} media stream(s).", added));
+                self.show_media_sniffer = false;
+            }
+        } else if close || !open {
+            self.show_media_sniffer = false;
+        }
+    }
+
+    /// The window that imports and exports the list of the downloads.
+    fn draw_transfer_dialog(&mut self, ctx: &egui::Context) {
+        if !self.transfer.open {
+            return;
+        }
+        let mut open = true;
+        let mut export_now = false;
+        let mut import_now = false;
+        let mut ask_browser = false;
+        let mut close_clicked = false;
+        let mut import_history: Option<Vec<crate::transfer::BrowserEntry>> = None;
+
+        egui::Window::new("Import and export")
+            .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(470.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("The list of the downloads")
+                        .size(13.0)
+                        .strong()
+                        .color(text_color()),
+                );
+                ui.label(
+                    RichText::new(
+                        "A list is a small text file: it can be kept as a backup or moved to another computer.",
+                    )
+                    .size(11.0)
+                    .color(muted_color()),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label("File");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.transfer.path)
+                            .hint_text("C:\\Users\\you\\Desktop\\flowget-list.json")
+                            .desired_width(300.0),
+                    );
+                    if ui.button("…").clicked() {
+                        export_now = true;
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Export").clicked() {
+                        export_now = true;
+                    }
+                    if ui.button("Import").clicked() {
+                        import_now = true;
+                    }
+                });
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("The downloads of the browser")
+                        .size(13.0)
+                        .strong()
+                        .color(text_color()),
+                );
+                ui.label(
+                    RichText::new(
+                        "The browser gives the files it downloaded before, so the old list can be brought back.",
+                    )
+                    .size(11.0)
+                    .color(muted_color()),
+                );
+                ui.add_space(6.0);
+                if ui.button("Ask the browser for its downloads").clicked() {
+                    ask_browser = true;
+                }
+                if !self.transfer.browser_entries.is_empty() {
+                    ui.add_space(6.0);
+                    let mut all = true;
+                    for chosen in &self.transfer.chosen {
+                        if !*chosen {
+                            all = false;
+                            break;
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button(if all { "Uncheck all" } else { "Check all" }).clicked() {
+                            let value = !all;
+                            for chosen in self.transfer.chosen.iter_mut() {
+                                *chosen = value;
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    let entries = self.transfer.browser_entries.clone();
+                    let mut chosen = self.transfer.chosen.clone();
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for (index, entry) in entries.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    if index < chosen.len() {
+                                        ui.checkbox(&mut chosen[index], "");
+                                    }
+                                    let name = if entry.filename.trim().is_empty() {
+                                        crate::model::filename_from_url(&entry.url)
+                                    } else {
+                                        entry.filename.clone()
+                                    };
+                                    ui.label(
+                                        RichText::new(name)
+                                            .size(11.0)
+                                            .color(text_color()),
+                                    );
+                                });
+                            }
+                        });
+                    self.transfer.chosen = chosen;
+                    ui.add_space(6.0);
+                    if ui.button("Bring them back into the list").clicked() {
+                        let mut picked: Vec<crate::transfer::BrowserEntry> = Vec::new();
+                        for (index, entry) in self.transfer.browser_entries.iter().enumerate() {
+                            if self.transfer.chosen.get(index).copied().unwrap_or(false) {
+                                picked.push(entry.clone());
+                            }
+                        }
+                        import_history = Some(picked);
+                    }
+                }
+                if !self.transfer.note.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(self.transfer.note.clone())
+                            .size(11.0)
+                            .color(muted_color()),
+                    );
+                }
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if action_button(ui, "Close", true, 80.0) {
+                        close_clicked = true;
+                    }
+                });
+            });
+
+        if close_clicked || !open {
+            self.transfer.open = false;
+            self.transfer.browser_entries.clear();
+            self.transfer.chosen.clear();
+        }
+        if export_now {
+            self.transfer_list();
+        }
+        if import_now {
+            self.import_list();
+        }
+        if ask_browser {
+            self.ask_browser_for_history();
+        }
+        if let Some(entries) = import_history {
+            self.import_browser_history(entries);
+        }
+    }
+
+    /// Writes the list of the downloads in a file.
+    fn transfer_list(&mut self) {
+        let path = self.transfer.path.trim().to_string();
+        if path.is_empty() {
+            self.transfer.note = "Write the name of the file first.".to_string();
+            return;
+        }
+        let path = PathBuf::from(path);
+        let downloads: Vec<crate::model::Download> =
+            self.rows.iter().map(|row| row.d.clone()).collect();
+        match crate::transfer::export_to_file(&path, &downloads, None) {
+            Ok(()) => {
+                self.transfer.note = format!(
+                    "{} downloads were written in {}.",
+                    downloads.len(),
+                    path.display()
+                );
+            }
+            Err(message) => {
+                self.transfer.note = message;
+            }
+        }
+    }
+
+    /// Reads a list of downloads from a file.
+    fn import_list(&mut self) {
+        let path = self.transfer.path.trim().to_string();
+        if path.is_empty() {
+            self.transfer.note = "Write the name of the file first.".to_string();
+            return;
+        }
+        let file = match crate::transfer::import_from_file(&PathBuf::from(path)) {
+            Ok(file) => file,
+            Err(message) => {
+                self.transfer.note = message;
+                return;
+            }
+        };
+        let mut added = 0;
+        for mut download in file.downloads {
+            // The id of the app is given to the new ones.
+            download.id = self.next_id;
+            self.next_id += 1;
+            let url = download.url.clone();
+            if self.rows.iter().any(|row| row.d.url == url) {
+                continue;
+            }
+            download.status = crate::model::Status::Paused;
+            download.speed = 0.0;
+            self.rows.push(Row {
+                d: download,
+                rt: None,
+                handle: None,
+                segments: Vec::new(),
+            });
+            added += 1;
+        }
+        self.dirty = true;
+        self.transfer.note = format!("{added} downloads were added to the list.");
+    }
+
+    /// Asks the browser for the files it downloaded.
+    fn ask_browser_for_history(&mut self) {
+        // The app asks the extension over the WebSocket: the browser is the
+        // only one that knows its own history.
+        let Some(hub) = self.ws_hub.clone() else {
+            self.transfer.note =
+                "The browser is not connected. Reload the extension and try again.".to_string();
+            return;
+        };
+        hub.broadcast(&serde_json::json!({ "type": "browser_history" }));
+        self.transfer.note = "The browser was asked for its downloads.".to_string();
+    }
+
+    /// Brings the downloads of the browser back into the list.
+    fn import_browser_history(&mut self, entries: Vec<crate::transfer::BrowserEntry>) {
+        let existing: Vec<crate::model::Download> =
+            self.rows.iter().map(|row| row.d.clone()).collect();
+        let folder = self.prefs.default_folder.clone();
+        let mut downloads =
+            crate::transfer::downloads_from_browser(&entries, &existing, &folder);
+        let added = downloads.len();
+        for mut download in downloads.drain(..) {
+            download.id = self.next_id;
+            self.next_id += 1;
+            self.rows.push(Row {
+                d: download,
+                rt: None,
+                handle: None,
+                segments: Vec::new(),
+            });
+        }
+        self.dirty = true;
+        self.transfer.browser_entries.clear();
+        self.transfer.chosen.clear();
+        self.transfer.note = format!("{added} downloads were brought back into the list.");
+    }
+
+    fn draw_about_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_about {
+            return;
+        }
+        let mut open = true;
+        let mut close_clicked = false;
+        egui::Window::new("About FlowGet")
+        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+        .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(390.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                    paint_logo(ui.painter(), rect, &self.logo);
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(APP_NAME).size(20.0).strong().color(text_color()));
+                        ui.label(
+                            RichText::new("A friendly desktop download manager")
+                                .size(11.0)
+                                .color(muted_color()),
+                        );
+                    });
+                });
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(
+                        "Queue and resume downloads over several parallel pieces, cap the speed, sort the list by any column, add links in batches, and grab files linked from a web page.",
+                    )
+                    .size(11.5)
+                    .color(text_color()),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION")))
+                        .size(10.5)
+                        .color(muted_color()),
+                );
+                if !self.update_note.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&self.update_note).size(10.5).color(ACCENT));
+                        if !self.update_url.is_empty() && ui.small_button("Download").clicked() {
+                            let url = self.update_url.clone();
+                            let _ = crate::update::open_url(&url);
+                        }
+                    });
+                }
+                ui.label(
+                    RichText::new("Built with Rust and egui. Independent project; not affiliated with any other download manager.")
+                        .size(10.0)
+                        .color(muted_color()),
+                );
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if action_button(ui, "Close", true, 80.0) {
+                        close_clicked = true;
+                    }
+                });
+            });
+        if close_clicked || !open {
+            self.show_about = false;
+        }
+    }
+
+    fn draw_remove_dialog(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.confirm_remove else {
+            return;
+        };
+        let name = self
+            .index_of(id)
+            .map(|i| self.rows[i].d.filename.clone())
+            .unwrap_or_else(|| "this download".to_string());
+        let mut open = true;
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Window::new("Remove download")
+        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+        .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!("Remove \"{}\" from the list?", ellipsize(&name, 46)))
+                        .size(12.5)
+                        .color(text_color()),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("The file already saved on your computer will not be deleted.")
+                        .size(11.0)
+                        .color(muted_color()),
+                );
+                ui.add_space(12.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if action_button(ui, "Remove", true, 90.0) {
+                        confirm = true;
+                    }
+                    if action_button(ui, "Cancel", false, 80.0) {
+                        cancel = true;
+                    }
+                });
+            });
+        if confirm {
+            self.remove_row(id);
+            self.confirm_remove = None;
+        } else if cancel || !open {
+            self.confirm_remove = None;
+        }
+    }
+
+    fn handle_screenshot(&mut self, ctx: &egui::Context) {
+        if self.screenshot.is_none() {
+            return;
+        }
+        ctx.request_repaint();
+
+        let shot = ctx.input(|input| {
+            input.events.iter().find_map(|event| {
+                if let egui::Event::Screenshot { image, .. } = event {
+                    Some(image.clone())
+                } else {
+                    None
+                }
+            })
+        });
+
+        let mut close = false;
+        if let Some(image) = shot {
+            if let Some(shot) = &self.screenshot {
+                if let Some(parent) = shot.path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match save_png(&shot.path, &image) {
+                    Ok(()) => eprintln!("saved screenshot to {}", shot.path.display()),
+                    Err(message) => eprintln!("could not save screenshot: {message}"),
+                }
+            }
+            close = true;
+        }
+
+        if let Some(shot) = &mut self.screenshot {
+            shot.frames += 1;
+            if shot.frames >= 120 && !shot.requested {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                shot.requested = true;
+            }
+            if shot.frames >= 200 {
+                close = true;
+            }
+        }
+        if close {
+            self.persist();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
+impl eframe::App for FlowGetApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Initialize tray on first run
+        if self.tray_icon.is_none() {
+            self.init_tray();
+        }
+
+        self.poll_tasks();
+        self.poll_probe();
+        self.poll_grabber();
+        self.poll_sniffer();
+        self.poll_update();
+        self.poll_jobs();
+        self.sample_speed();
+        self.handle_ipc(ctx);
+        self.handle_api(ctx);
+        if self.bring_front {
+            self.bring_to_front(ctx);
+            self.bring_front = false;
+        }
+        if !self.demo {
+            self.check_schedule();
+            self.check_watch_folders();
+            self.pump();
+            self.autosave();
+        }
+        self.handle_shortcuts(ctx);
+        self.apply_speed_limits();
+
+        // The window can stay on top of the others.
+        if self.prefs.always_on_top != self.always_on_top_applied {
+            self.always_on_top_applied = self.prefs.always_on_top;
+            let level = if self.always_on_top_applied {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            };
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+        }
+        // Keep the UI (and the browser command channel) alive even when the
+        // window is idle, so the extension is answered right away.
+        ctx.request_repaint_after(Duration::from_millis(250));
+
+        // The extension gets the state of the downloads pushed to it, the way
+        // the browser integration module does.
+        self.push_status_to_extension();
+
+        // Clipboard monitoring: a copied link waits for a decision in the
+        // corner of the window, the way FlowGet asks.
+        if self.prefs.clipboard_monitor {
+            if let Some(url) = self.clipboard.check(ctx) {
+                self.clipboard_url = Some(url.clone());
+                self.link_prompt = Some(LinkPrompt { url, at: Instant::now() });
+            }
+        }
+
+        // Handle tray icon events
+        self.handle_tray_events();
+
+        self.draw_update_banner(ctx);
+        let mut action = self.draw_menu(ctx);
+        if action.is_none() {
+            action = self.draw_toolbar(ctx);
+        }
+        if action.is_none() {
+            if let Some(side_action) = self.draw_sidebar(ctx) {
+                action = Some(side_action);
+            }
+        }
+        self.draw_insights(ctx);
+        self.draw_status(ctx);
+        if self.prefs.show_details {
+            self.draw_details(ctx);
+        }
+        self.draw_main(ctx);
+        self.draw_dialogs(ctx);
+
+        if let Some(action) = action {
+            self.apply_action(ctx, action);
+        }
+
+        if !ctx.wants_keyboard_input() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
+                if let Some(d) = self.selected_download() {
+                    self.confirm_remove = Some(d.id);
+                }
+            }
+            self.handle_paste(ctx);
+        }
+
+        self.handle_screenshot(ctx);
+    }
+}
+
+impl Drop for FlowGetApp {
+    fn drop(&mut self) {
+        self.persist();
+    }
+}
+
+fn apply_style(ctx: &egui::Context, theme: Theme) {
+    DARK_MODE.store(theme == Theme::Dark, Ordering::Relaxed);
+    let mut visuals = match theme {
+        Theme::Light => egui::Visuals::light(),
+        Theme::Dark => egui::Visuals::dark(),
+    };
+
+    if theme == Theme::Dark {
+        visuals.panel_fill = Color32::from_rgb(0x0F, 0x11, 0x17);
+        visuals.window_fill = Color32::from_rgb(0x17, 0x1A, 0x22);
+        visuals.extreme_bg_color = Color32::from_rgb(0x0B, 0x0D, 0x12);
+        visuals.faint_bg_color = Color32::from_rgb(0x1B, 0x1F, 0x28);
+        visuals.code_bg_color = Color32::from_rgb(0x13, 0x16, 0x1D);
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(99, 102, 241, 60);
+        visuals.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x81, 0x8C, 0xF8));
+        visuals.override_text_color = Some(Color32::from_rgb(0xE7, 0xEA, 0xF0));
+        visuals.hyperlink_color = Color32::from_rgb(0x81, 0x8C, 0xF8);
+        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(0x1B, 0x1F, 0x28);
+        visuals.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(0x16, 0x19, 0x21);
+        visuals.widgets.noninteractive.fg_stroke =
+            Stroke::new(1.0_f32, Color32::from_rgb(0x2C, 0x32, 0x3E));
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x1E, 0x23, 0x2D);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x26, 0x2C, 0x39);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x22, 0x27, 0x32);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(0x2C, 0x33, 0x42);
+    } else {
+        visuals.panel_fill = BG;
+        visuals.window_fill = WHITE;
+        visuals.extreme_bg_color = WHITE;
+        visuals.faint_bg_color = Color32::from_rgb(0xF6, 0xF8, 0xFC);
+        visuals.code_bg_color = Color32::from_rgb(0xF4, 0xF6, 0xFA);
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(79, 70, 229, 40);
+        visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+        visuals.override_text_color = Some(TEXT);
+        visuals.hyperlink_color = ACCENT;
+        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(0xF8, 0xFA, 0xFC);
+        visuals.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(0xF3, 0xF6, 0xFA);
+        visuals.widgets.noninteractive.fg_stroke =
+            Stroke::new(1.0_f32, Color32::from_rgb(0xE3, 0xE8, 0xEF));
+        visuals.widgets.inactive.bg_fill = WHITE;
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0xF3, 0xF5, 0xFC);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xF7, 0xF9, 0xFC);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(0xEE, 0xF0, 0xFE);
+    }
+
+    // The shapes are round: it is what makes the app look modern.
+    visuals.window_corner_radius = 12.0.into();
+    visuals.menu_corner_radius = 10.0.into();
+        visuals.widgets.noninteractive.corner_radius = 8.0.into();
+    visuals.widgets.inactive.corner_radius = 8.0.into();
+    visuals.widgets.hovered.corner_radius = 8.0.into();
+    visuals.widgets.active.corner_radius = 8.0.into();
+    visuals.widgets.open.corner_radius = 8.0.into();
+    ctx.set_visuals(visuals);
+
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+    style.spacing.button_padding = Vec2::new(12.0, 7.0);
+    style.spacing.interact_size.y = 30.0;
+    style.spacing.scroll.bar_width = 10.0;
+    style.spacing.menu_margin = Margin::symmetric(6, 6);
+    style.spacing.window_margin = Margin::symmetric(12, 12);
+    style.text_styles.insert(
+        egui::TextStyle::Body,
+        FontId::proportional(13.0),
+    );
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, FontId::proportional(12.5));
+    style.text_styles.insert(
+        egui::TextStyle::Small,
+        FontId::proportional(11.0),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Heading,
+        FontId::proportional(19.0),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Monospace,
+        FontId::monospace(12.0),
+    );
+    ctx.set_style(style);
+}
+
+fn demo_rows() -> Vec<Row> {
+    let folder = default_download_folder();
+    let make = |id: u64,
+                name: &str,
+                status: Status,
+                total: u64,
+                done: u64,
+                speed: f64,
+                description: &str| Row {
+        d: Download {
+            id,
+            url: format!("https://downloads.example.com/media/{name}"),
+            filename: name.to_string(),
+            folder: folder.clone(),
+            description: description.to_string(),
+            category: Category::from_filename(name),
+            status,
+            total_bytes: total,
+            downloaded_bytes: done,
+            speed,
+            error: None,
+            source_id: None,
+            custom_category: None,
+            added_at: now_seconds(),
+            ..Default::default()
+        },
+        rt: None,
+        handle: None,
+        segments: Vec::new(),
+    };
+    vec![
+        make(
+            1,
+            "product-showcase.mp4",
+            Status::Downloading,
+            78_200_000,
+            54_800_000,
+            6_700_000.0,
+            "Launch film, final cut",
+        ),
+        make(
+            2,
+            "resource-bundle.zip",
+            Status::Complete,
+            134_600_000,
+            134_600_000,
+            0.0,
+            "Design resources and fonts",
+        ),
+        make(
+            3,
+            "episode-014.mp3",
+            Status::Queued,
+            44_100_000,
+            0,
+            0.0,
+            "Weekly show, episode 14",
+        ),
+        make(
+            4,
+            "quarterly-report.pdf",
+            Status::Paused,
+            3_980_000,
+            2_430_000,
+            0.0,
+            "Finance pack",
+        ),
+        make(
+            5,
+            "setup-toolkit.exe",
+            Status::Complete,
+            89_100_000,
+            89_100_000,
+            0.0,
+            "Desktop setup helper",
+        ),
+        make(
+            6,
+            "tutorial-series.mp4",
+            Status::Downloading,
+            156_400_000,
+            88_200_000,
+            3_250_000.0,
+            "Editing basics, part one",
+        ),
+        make(
+            7,
+            "brand-guidelines.pdf",
+            Status::Paused,
+            8_460_000,
+            3_120_000,
+            0.0,
+            "Logo and color rules",
+        ),
+        make(
+            8,
+            "photoshoot-raw.zip",
+            Status::Error,
+            1_240_000_000,
+            0,
+            0.0,
+            "Studio selects",
+        ),
+        make(
+            9,
+            "campaign-assets.zip",
+            Status::Complete,
+            212_800_000,
+            212_800_000,
+            0.0,
+            "Social launch pack",
+        ),
+    ]
+}
+
+/// The seconds since 1970. It is the time stamp of the downloads.
+pub fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// The sound of Windows when a download is finished.
+///
+/// The sound of the system is used, so there is no file to carry with the
+/// program.
+#[cfg(target_os = "windows")]
+fn beep_done() {
+    #[link(name = "winmm")]
+    extern "system" {
+        fn MessageBeep(flags: u32) -> i32;
+    }
+    // MB_ICONASTERISK: the little "ding" of Windows.
+    unsafe {
+        MessageBeep(0x40);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn beep_done() {}
+
+fn status_color(status: Status) -> Color32 {
+    match status {
+        Status::Queued => MUTED,
+        Status::Downloading => ACCENT,
+        Status::Paused => AMBER,
+        Status::Complete => GREEN,
+        Status::Error => RED,
+    }
+}
+
+/// The size of a file, the way FlowGet writes it: "11.60 MB".
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let value = bytes as f64;
+    if value >= GB {
+        format!("{:.2} GB", value / GB)
+    } else if value >= MB {
+        format!("{:.2} MB", value / MB)
+    } else if value >= KB {
+        format!("{:.2} KB", value / KB)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+/// The whole path of a file: the folder and the name of the file.
+fn path_in(folder: &str, filename: &str) -> String {
+    Path::new(folder)
+        .join(filename)
+        .to_string_lossy()
+        .to_string()
+}
+
+/// Lets the user choose a folder with the box of Windows.
+///
+/// The box is a window of the system, so it is shown by a small script of
+/// PowerShell and the folder it gave is written in a file that is read
+/// afterwards. No new library is needed for this.
+fn folder_picker(current: &str) -> Option<String> {
+    let out = std::env::temp_dir().join(format!("flowget-folder-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+         $d.Description = 'Choose the folder of the file'; \
+         $d.SelectedPath = '{start}'; \
+         if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ \
+         [System.IO.File]::WriteAllText('{out}', $d.SelectedPath) }}",
+        start = current.replace('\'', "''"),
+        out = out.to_string_lossy().replace('\'', "''")
+    );
+    let _ = std::process::Command::new("powershell")
+        .args([
+            "-STA",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .status();
+    let text = std::fs::read_to_string(&out).ok()?;
+    let _ = std::fs::remove_file(&out);
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    Color32::from_rgb(
+        (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t) as u8,
+        (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t) as u8,
+        (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t) as u8,
+    )
+}
+
+fn ellipsize(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut out: String = text.chars().take(keep).collect();
+    out.push_str("...");
+    out
+}
+
+fn tool_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
+    let button = egui::Button::new(RichText::new(label).size(12.5).color(if enabled {
+        TEXT
+    } else {
+        Color32::from_rgb(0xA8, 0xB2, 0xC0)
+    }))
+    .min_size(Vec2::new(0.0, 32.0))
+    .corner_radius(8.0)
+    .fill(Color32::from_rgb(0xF1, 0xF4, 0xF9));
+    ui.add_enabled(enabled, button).clicked()
+}
+
+fn action_button(ui: &mut egui::Ui, label: &str, primary: bool, width: f32) -> bool {
+    let text = RichText::new(label).size(12.0).color(if primary {
+        WHITE
+    } else {
+        TEXT
+    });
+    let mut button = egui::Button::new(text)
+        .min_size(Vec2::new(width, 32.0))
+        .corner_radius(8.0);
+    if primary {
+        button = button.fill(ACCENT);
+    } else {
+        button = button.fill(Color32::from_rgb(0xF1, 0xF4, 0xF9));
+    }
+    ui.add(button).clicked()
+}
+
+fn vertical_separator(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 26.0), Sense::hover());
+    ui.painter()
+        .line_segment([rect.center_top(), rect.center_bottom()], Stroke::new(1.0_f32, BORDER));
+}
+
+fn paint_logo(painter: &egui::Painter, rect: Rect, logo: &egui::TextureHandle) {
+    painter.image(
+        logo.id(),
+        rect,
+        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
+}
+
+fn paint_file_icon(
+    painter: &egui::Painter,
+    rect: Rect,
+    category: Category,
+    filename: &str,
+    _size: f32,
+) {
+    let color = category.color();
+    painter.rect_filled(rect, 5.0, mix(WHITE, color, 0.14));
+    let ext = extension_of(filename).to_uppercase();
+    let label = if ext.is_empty() {
+        "FILE".to_string()
+    } else {
+        ext.chars().take(4).collect::<String>()
+    };
+    let font_size = if label.len() > 3 { 8.0 } else { 9.5 };
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(font_size),
+        color,
+    );
+}
+
+fn paint_progress(painter: &egui::Painter, rect: Rect, fraction: f32, status: Status, height: f32) {
+    let radius = height / 2.0;
+    painter.rect_filled(rect, radius, Color32::from_rgb(0xDF, 0xE5, 0xED));
+    let color = match status {
+        Status::Complete => GREEN,
+        Status::Error => RED,
+        Status::Paused => AMBER,
+        Status::Queued => Color32::from_rgb(0x9A, 0xA6, 0xB6),
+        Status::Downloading => ACCENT,
+    };
+    if fraction > 0.0 {
+        let width = (rect.width() * fraction.clamp(0.0, 1.0)).max(2.0);
+        let filled = Rect::from_min_size(rect.min, Vec2::new(width, rect.height()));
+        painter.rect_filled(filled, radius, color);
+    }
+}
+
+/// Draws the map of the pieces of the file.
+///
+/// Every piece of the file is a small block, and the block fills as the
+/// piece comes in. It is the map of the connections that FlowGet draws under
+/// the progress bar.
+fn paint_segment_map(
+    painter: &egui::Painter,
+    rect: Rect,
+    segments: &[engine::SegmentState],
+) {
+    let count = segments.len();
+    if count == 0 {
+        return;
+    }
+    let gap = 2.0;
+    let size = ((rect.width() - gap * (count as f32 - 1.0)) / count as f32).clamp(3.0, 11.0);
+    for (index, segment) in segments.iter().enumerate() {
+        let x = rect.left() + index as f32 * (size + gap);
+        if x + size > rect.right() {
+            break;
+        }
+        let block = Rect::from_min_size(
+            egui::pos2(x, rect.top()),
+            Vec2::new(size, rect.height()),
+        );
+        painter.rect_filled(block, 2.0, Color32::from_rgb(0xDF, 0xE5, 0xED));
+        let fraction = if segment.len == 0 {
+            0.0
+        } else {
+            (segment.done as f32 / segment.len as f32).clamp(0.0, 1.0)
+        };
+        if fraction > 0.0 {
+            let height = (rect.height() * fraction).max(2.0);
+            let filled = Rect::from_min_size(
+                egui::pos2(block.left(), block.bottom() - height),
+                Vec2::new(size, height),
+            );
+            let color = if fraction >= 0.999 { GREEN } else { ACCENT };
+            painter.rect_filled(filled, 2.0, color);
+        }
+    }
+}
+
+fn draw_stat_card(
+    painter: &egui::Painter,
+    rect: Rect,
+    label: &str,
+    value: &str,
+    sub: &str,
+    accent: Color32,
+    theme: Theme,
+) {
+    let fill = card_fill(theme);
+    let border = card_border(theme);
+    let text = card_text(theme);
+    let muted = card_muted(theme);
+    painter.rect_filled(rect, 8.0, fill);
+    painter.rect_stroke(
+        rect,
+        8.0,
+        Stroke::new(1.0_f32, border),
+        egui::StrokeKind::Inside,
+    );
+    painter.rect_filled(
+        Rect::from_min_size(
+            egui::pos2(rect.left() + 1.0, rect.top() + 12.0),
+            Vec2::new(3.0, (rect.height() - 24.0).max(4.0)),
+        ),
+        1.5,
+        accent,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 14.0, rect.top() + 15.0),
+        Align2::LEFT_TOP,
+        label,
+        FontId::proportional(9.5),
+        accent,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 14.0, rect.top() + 30.0),
+        Align2::LEFT_TOP,
+        value,
+        FontId::proportional(21.0),
+        text,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 14.0, rect.bottom() - 14.0),
+        Align2::LEFT_BOTTOM,
+        sub,
+        FontId::proportional(10.0),
+        muted,
+    );
+}
+
+fn draw_speed_card(
+    painter: &egui::Painter,
+    rect: Rect,
+    history: &VecDeque<f32>,
+    current: f64,
+    theme: Theme,
+) {
+    let fill = card_fill(theme);
+    let border = card_border(theme);
+    let text = card_text(theme);
+    let muted = card_muted(theme);
+    let graph_bg = match theme {
+        Theme::Light => Color32::from_rgb(0xF5, 0xF8, 0xFD),
+        Theme::Dark => Color32::from_rgb(0x1E, 0x20, 0x24),
+    };
+    let graph_line = match theme {
+        Theme::Light => Color32::from_rgb(0xE8, 0xEE, 0xF7),
+        Theme::Dark => Color32::from_rgb(0x33, 0x36, 0x3C),
+    };
+    let fill_alpha = match theme {
+        Theme::Light => 26,
+        Theme::Dark => 72,
+    };
+    let fill_color = Color32::from_rgba_unmultiplied(31, 111, 208, fill_alpha);
+    let max_label = match theme {
+        Theme::Light => Color32::from_rgb(0x9A, 0xA6, 0xB6),
+        Theme::Dark => Color32::from_rgb(0x8A, 0x8A, 0x8A),
+    };
+
+    painter.rect_filled(rect, 8.0, fill);
+    painter.rect_stroke(
+        rect,
+        8.0,
+        Stroke::new(1.0_f32, border),
+        egui::StrokeKind::Inside,
+    );
+    let text_w = (rect.width() * 0.42).clamp(118.0, 156.0);
+    painter.text(
+        egui::pos2(rect.left() + 14.0, rect.top() + 15.0),
+        Align2::LEFT_TOP,
+        "NETWORK SPEED",
+        FontId::proportional(9.5),
+        ACCENT,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 14.0, rect.top() + 31.0),
+        Align2::LEFT_TOP,
+        format_speed(current),
+        FontId::proportional(19.0),
+        text,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 14.0, rect.bottom() - 14.0),
+        Align2::LEFT_BOTTOM,
+        "live, last 30 seconds",
+        FontId::proportional(10.0),
+        muted,
+    );
+
+    let graph = Rect::from_min_size(
+        egui::pos2(rect.left() + text_w, rect.top() + 16.0),
+        Vec2::new(
+            (rect.width() - text_w - 14.0).max(24.0),
+            (rect.height() - 32.0).max(18.0),
+        ),
+    );
+    painter.rect_filled(graph, 4.0, graph_bg);
+    for step in 1..4 {
+        let y = graph.top() + graph.height() * step as f32 / 4.0;
+        painter.line_segment(
+            [
+                egui::pos2(graph.left(), y),
+                egui::pos2(graph.right(), y),
+            ],
+            Stroke::new(1.0_f32, graph_line),
+        );
+    }
+
+    let max = history
+        .iter()
+        .copied()
+        .fold(0.0_f32, f32::max)
+        .max(4096.0);
+    let mut points: Vec<egui::Pos2> = Vec::with_capacity(history.len());
+    let count = history.len();
+    for (index, value) in history.iter().enumerate() {
+        let x = if count <= 1 {
+            graph.right()
+        } else {
+            graph.left() + graph.width() * index as f32 / (count - 1) as f32
+        };
+        let fraction = (value / max).clamp(0.0, 1.0);
+        let y = graph.bottom() - 3.0 - fraction * (graph.height() - 6.0);
+        points.push(egui::pos2(x, y));
+    }
+    if points.len() >= 2 {
+        let mut fill = points.clone();
+        fill.push(egui::pos2(points[points.len() - 1].x, graph.bottom()));
+        fill.push(egui::pos2(points[0].x, graph.bottom()));
+        painter.add(egui::Shape::convex_polygon(
+            fill,
+            fill_color,
+            Stroke::NONE,
+        ));
+        painter.add(egui::Shape::line(
+            points,
+            Stroke::new(2.0_f32, ACCENT),
+        ));
+    } else {
+        painter.line_segment(
+            [
+                egui::pos2(graph.left(), graph.center().y),
+                egui::pos2(graph.right(), graph.center().y),
+            ],
+            Stroke::new(1.5_f32, ACCENT),
+        );
+    }
+    painter.text(
+        egui::pos2(graph.right() - 4.0, graph.top() + 2.0),
+        Align2::RIGHT_TOP,
+        format_speed(max as f64),
+        FontId::proportional(8.5),
+        max_label,
+    );
+}
+
+fn paint_table_header(
+    painter: &egui::Painter,
+    rect: Rect,
+    sort: SortKey,
+    ascending: bool,
+    theme: Theme,
+    vis: &ColumnSettings,
+    locale: Locale,
+) {
+    // The head of the table is a soft band with a line under it.
+    painter.rect_filled(rect, 0.0, table_header_fill(theme));
+    painter.line_segment(
+        [
+            egui::pos2(rect.left(), rect.bottom() - 0.5),
+            egui::pos2(rect.right(), rect.bottom() - 0.5),
+        ],
+        Stroke::new(1.0_f32, grid_fill(theme)),
+    );
+    let cols = columns(rect.shrink2(Vec2::new(12.0, 0.0)), vis);
+    let y = rect.center().y;
+    let font = FontId::proportional(10.0);
+    // The headers are translated with the language chosen in Preferences.
+    let l_name = locale.display("file_name").to_uppercase();
+    let l_status = locale.display("status").to_uppercase();
+    let l_size = locale.display("size").to_uppercase();
+    let l_progress = locale.display("progress").to_uppercase();
+    let l_speed = locale.display("speed").to_uppercase();
+    let l_eta = locale.display("time_left").to_uppercase();
+    for (shown, x, key, label) in [
+        (true, cols.name_x, SortKey::Name, l_name.as_str()),
+        (vis.priority, cols.priority_x, SortKey::Priority, "PRI"),
+        (vis.status, cols.status_x, SortKey::Status, l_status.as_str()),
+        (
+            vis.size,
+            cols.size_x + cols.size_w - 6.0,
+            SortKey::Size,
+            l_size.as_str(),
+        ),
+        (
+            vis.progress,
+            cols.progress_x,
+            SortKey::Progress,
+            l_progress.as_str(),
+        ),
+        (
+            vis.speed,
+            cols.speed_x,
+            SortKey::Speed,
+            l_speed.as_str(),
+        ),
+        (vis.eta, cols.eta_x, SortKey::Eta, l_eta.as_str()),
+    ] {
+        if !shown {
+            continue;
+        }
+        let active = sort == key;
+        let color = if active {
+            accent_text_color()
+        } else if theme == Theme::Dark {
+            Color32::from_rgb(0x9A, 0x9A, 0x9A)
+        } else {
+            Color32::from_rgb(0x7C, 0x88, 0x99)
+        };
+        let align = if key == SortKey::Size {
+            Align2::RIGHT_CENTER
+        } else {
+            Align2::LEFT_CENTER
+        };
+        let galley = painter.layout_no_wrap(label.to_owned(), font.clone(), color);
+        let width = galley.size().x;
+        let left = match align {
+            Align2::RIGHT_CENTER => x - width,
+            _ => x,
+        };
+        painter.galley(
+            egui::pos2(left, y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+        if active {
+            let tip = left + width + 5.0;
+            let shape = if ascending {
+                vec![
+                    egui::pos2(tip, y - 2.5),
+                    egui::pos2(tip + 6.0, y - 2.5),
+                    egui::pos2(tip + 3.0, y + 2.0),
+                ]
+            } else {
+                vec![
+                    egui::pos2(tip, y + 2.5),
+                    egui::pos2(tip + 6.0, y + 2.5),
+                    egui::pos2(tip + 3.0, y - 2.0),
+                ]
+            };
+            painter.add(egui::Shape::convex_polygon(shape, ACCENT, Stroke::NONE));
+        }
+    }
+}
+
+struct Cols {
+    name_x: f32,
+    name_w: f32,
+    priority_x: f32,
+    priority_w: f32,
+    status_x: f32,
+    status_w: f32,
+    size_x: f32,
+    size_w: f32,
+    progress_x: f32,
+    progress_w: f32,
+    speed_x: f32,
+    speed_w: f32,
+    eta_x: f32,
+    eta_w: f32,
+    /// Which columns are on. A hidden column has a width of zero and is skipped
+    /// by the header, the rows and the sort hit test.
+    show_status: bool,
+    show_size: bool,
+    show_progress: bool,
+    show_speed: bool,
+    show_eta: bool,
+    show_priority: bool,
+}
+
+impl Cols {
+    fn sort_at(&self, x: f32) -> Option<SortKey> {
+        let mut edge = self.name_x + self.name_w;
+        if x < edge {
+            return Some(SortKey::Name);
+        }
+        if self.show_priority {
+            edge += self.priority_w;
+            if x < edge {
+                return Some(SortKey::Priority);
+            }
+        }
+        for (shown, width, key) in [
+            (self.show_status, self.status_w, SortKey::Status),
+            (self.show_size, self.size_w, SortKey::Size),
+            (self.show_progress, self.progress_w, SortKey::Progress),
+            (self.show_speed, self.speed_w, SortKey::Speed),
+            (self.show_eta, self.eta_w, SortKey::Eta),
+        ] {
+            if !shown {
+                continue;
+            }
+            edge += width;
+            if x < edge {
+                return Some(key);
+            }
+        }
+        None
+    }
+}
+
+fn columns(rect: Rect, vis: &ColumnSettings) -> Cols {
+    let compact = rect.width() < 820.0;
+    let status_w = if vis.status {
+        if compact {
+            80.0
+        } else {
+            94.0
+        }
+    } else {
+        0.0
+    };
+    let size_w = if vis.size {
+        if compact {
+            102.0
+        } else {
+            122.0
+        }
+    } else {
+        0.0
+    };
+    let progress_w = if vis.progress {
+        if compact {
+            132.0
+        } else {
+            168.0
+        }
+    } else {
+        0.0
+    };
+    let speed_w = if vis.speed {
+        if compact {
+            68.0
+        } else {
+            84.0
+        }
+    } else {
+        0.0
+    };
+    let eta_w = if vis.eta {
+        if compact { 66.0 } else { 80.0 }
+    } else {
+        0.0
+    };
+    let icon = 38.0;
+    let right_pad = 14.0;
+    let priority_w = if vis.priority { 26.0 } else { 0.0 };
+    let name_w = (rect.width()
+        - icon
+        - priority_w
+        - status_w
+        - size_w
+        - progress_w
+        - speed_w
+        - eta_w
+        - right_pad)
+        .max(120.0);
+    let name_x = rect.left() + icon;
+    let priority_x = name_x + name_w;
+    let status_x = priority_x + priority_w;
+    let size_x = status_x + status_w;
+    let progress_x = size_x + size_w;
+    let speed_x = progress_x + progress_w;
+    let eta_x = speed_x + speed_w;
+    Cols {
+        name_x,
+        name_w,
+        priority_x,
+        priority_w,
+        status_x,
+        status_w,
+        size_x,
+        size_w,
+        progress_x,
+        progress_w,
+        speed_x,
+        speed_w,
+        eta_x,
+        eta_w,
+        show_status: vis.status,
+        show_size: vis.size,
+        show_progress: vis.progress,
+        show_speed: vis.speed,
+        show_eta: vis.eta,
+        show_priority: vis.priority,
+    }
+}
+
+struct RowHit {
+    clicked: bool,
+    double_clicked: bool,
+    menu: Option<RowMenu>,
+}
+
+fn draw_download_row(
+    ui: &mut egui::Ui,
+    row: &Row,
+    selected: bool,
+    striped: bool,
+    theme: Theme,
+    vis: &ColumnSettings,
+    thumb: Option<&egui::TextureHandle>,
+) -> RowHit {
+    let height = 58.0;
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let d = &row.d;
+
+    // The row is a card: rounded, with a soft border and a little space around it.
+    let card = Rect::from_min_max(
+        egui::pos2(rect.left() + 6.0, rect.top() + 2.0),
+        egui::pos2(rect.right() - 6.0, rect.bottom() - 2.0),
+    );
+    let radius = 10.0;
+    let surface = match theme {
+        Theme::Light => WHITE,
+        Theme::Dark => Color32::from_rgb(0x1A, 0x1E, 0x27),
+    };
+    let background = if selected {
+        accent_soft_color(theme)
+    } else if response.hovered() {
+        match theme {
+            Theme::Light => Color32::from_rgb(0xF8, 0xFA, 0xFD),
+            Theme::Dark => Color32::from_rgb(0x20, 0x25, 0x30),
+        }
+    } else if striped {
+        match theme {
+            Theme::Light => Color32::from_rgb(0xFB, 0xFC, 0xFE),
+            Theme::Dark => Color32::from_rgb(0x15, 0x18, 0x20),
+        }
+    } else {
+        surface
+    };
+    painter.rect_filled(card, radius, background);
+    let border = if selected {
+        ACCENT
+    } else {
+        card_border(theme)
+    };
+    painter.rect_stroke(
+        card,
+        radius,
+        Stroke::new(if selected { 1.4_f32 } else { 1.0_f32 }, border),
+        egui::StrokeKind::Inside,
+    );
+
+    let cols = columns(card.shrink2(Vec2::new(12.0, 0.0)), vis);
+    let cy = card.center().y;
+
+    // The mark of the order: a double arrow for the important files, a small
+    // one for the files that can wait.
+    if cols.show_priority && d.priority != Priority::Normal {
+        let color = if d.priority == Priority::High {
+            RED
+        } else {
+            MUTED
+        };
+        let x = cols.priority_x + 8.0;
+        let size = if d.priority == Priority::High { 4.0 } else { 3.0 };
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(x - size, cy - 6.0),
+                egui::pos2(x + size, cy - 6.0),
+                egui::pos2(x, cy - 1.0),
+            ],
+            color,
+            Stroke::NONE,
+        ));
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(x - size, cy + 6.0),
+                egui::pos2(x + size, cy + 6.0),
+                egui::pos2(x, cy + 1.0),
+            ],
+            color,
+            Stroke::NONE,
+        ));
+    }
+
+    let icon_rect = Rect::from_center_size(
+        egui::pos2(card.left() + 28.0, cy),
+        Vec2::splat(30.0),
+    );
+    // A picture that was downloaded shows itself; the other files show the
+    // mark of their kind.
+    match thumb {
+        Some(texture) => {
+            // The picture keeps its shape: a wide picture stays wide.
+            let size = egui::Vec2::new(texture.size()[0] as f32, texture.size()[1] as f32);
+            let scale = 30.0 / size.x.max(size.y).max(1.0);
+            let shown = size * scale;
+            let rect = Rect::from_center_size(icon_rect.center(), shown);
+            // The picture is drawn in the place of the mark.
+            let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            painter.image(texture.id(), rect, uv, egui::Color32::WHITE);
+        }
+        None => paint_file_icon(&painter, icon_rect, d.category, &d.filename, 30.0),
+    }
+
+    let max_name_chars = ((cols.name_w - 10.0) / 6.6).max(10.0) as usize;
+    painter.text(
+        egui::pos2(cols.name_x, cy - 9.0),
+        Align2::LEFT_CENTER,
+        ellipsize(&d.filename, max_name_chars),
+        FontId::proportional(13.0),
+        card_text(theme),
+    );
+    let sub = if d.status == Status::Error {
+        d.error
+            .clone()
+            .unwrap_or_else(|| "The download failed".to_string())
+    } else if !d.description.trim().is_empty() {
+        d.description.clone()
+    } else {
+        domain_of(&d.url)
+    };
+    painter.text(
+        egui::pos2(cols.name_x, cy + 9.0),
+        Align2::LEFT_CENTER,
+        ellipsize(&sub, max_name_chars + 6),
+        FontId::proportional(10.5),
+        if d.status == Status::Error { RED } else { card_muted(theme) },
+    );
+
+    // The status is a small pill with a dot.
+    if cols.show_status {
+        let status_color = status_color(d.status);
+        let label = d.status.label();
+        let label_size = FontId::proportional(11.0);
+        let text_width = label.chars().count() as f32 * 5.9;
+        let pill = Rect::from_min_size(
+            egui::pos2(cols.status_x, cy - 10.0),
+            Vec2::new(text_width + 24.0, 20.0),
+        );
+        painter.rect_filled(pill, 10.0, mix(background, status_color, 0.14));
+        painter.circle_filled(egui::pos2(pill.left() + 9.0, cy), 3.5, status_color);
+        painter.text(
+            egui::pos2(pill.left() + 18.0, cy),
+            Align2::LEFT_CENTER,
+            label,
+            label_size,
+            status_color,
+        );
+    }
+
+    if cols.show_size {
+        let size_text = if d.total_bytes > 0 {
+            format!(
+                "{} / {}",
+                short_bytes(d.downloaded_bytes),
+                short_bytes(d.total_bytes)
+            )
+        } else if d.downloaded_bytes > 0 {
+            short_bytes(d.downloaded_bytes)
+        } else {
+            "-".to_string()
+        };
+        painter.text(
+            egui::pos2(cols.size_x + cols.size_w - 6.0, cy),
+            Align2::RIGHT_CENTER,
+            size_text,
+            FontId::proportional(10.5),
+            muted_color(),
+        );
+    }
+
+    if cols.show_progress {
+        let bar_width = (cols.progress_w - 45.0).max(30.0);
+        let bar_rect = Rect::from_center_size(
+            egui::pos2(cols.progress_x + bar_width / 2.0, cy),
+            Vec2::new(bar_width, 6.0),
+        );
+        paint_progress(&painter, bar_rect, d.fraction(), d.status, 6.0);
+        let percent = if d.status == Status::Complete {
+            "100%".to_string()
+        } else if d.total_bytes == 0 {
+            "-".to_string()
+        } else {
+            format!("{:.0}%", d.fraction() * 100.0)
+        };
+        painter.text(
+            egui::pos2(cols.progress_x + bar_width + 7.0, cy),
+            Align2::LEFT_CENTER,
+            percent,
+            FontId::proportional(10.5),
+            muted_color(),
+        );
+        // The map of the pieces of the file, under the bar (the way FlowGet
+        // shows the connections of a download).
+        if row.segments.len() > 1 {
+            let map_rect = Rect::from_min_size(
+                egui::pos2(cols.progress_x, cy + 7.0),
+                Vec2::new(bar_width, 9.0),
+            );
+            paint_segment_map(&painter, map_rect, &row.segments);
+        }
+    }
+
+    if cols.show_speed {
+        painter.text(
+            egui::pos2(cols.speed_x + cols.speed_w - 4.0, cy),
+            Align2::RIGHT_CENTER,
+            if d.status == Status::Downloading {
+                format_speed(d.speed)
+            } else {
+                "-".to_string()
+            },
+            FontId::proportional(10.5),
+            if d.status == Status::Downloading {
+                ACCENT
+            } else {
+                MUTED
+            },
+        );
+    }
+
+    if cols.show_eta {
+        let eta = d
+            .eta_seconds()
+            .map(format_eta)
+            .unwrap_or_else(|| "-".to_string());
+        painter.text(
+            egui::pos2(cols.eta_x + cols.eta_w - 4.0, cy),
+            Align2::RIGHT_CENTER,
+            if d.status == Status::Downloading {
+                eta
+            } else {
+                "-".to_string()
+            },
+            FontId::proportional(10.5),
+            muted_color(),
+        );
+    }
+
+    let response = response.on_hover_ui(|ui| {
+        ui.label(RichText::new(&d.filename).strong().color(text_color()));
+        ui.label(RichText::new(&d.url).size(10.5).color(muted_color()));
+        ui.label(
+            RichText::new(format!("Saved to {}", d.folder))
+                .size(10.5)
+                .color(muted_color()),
+        );
+        // The map of the pieces: how many there are and how many are done.
+        if row.segments.len() > 1 {
+            let done = row
+                .segments
+                .iter()
+                .filter(|s| s.len > 0 && s.done >= s.len)
+                .count();
+            ui.label(
+                RichText::new(format!(
+                    "{} connections - {} of {} parts done",
+                    row.segments.len(),
+                    done,
+                    row.segments.len()
+                ))
+                .size(10.5)
+                .color(muted_color()),
+            );
+        }
+        // The fingerprint of the file.
+        if let Some(hash) = &d.checksum {
+            ui.label(
+                RichText::new(format!("SHA-256: {}", &hash[..hash.len().min(24)]))
+                    .size(10.5)
+                    .color(muted_color()),
+            );
+        }
+        if let Some(folder) = &d.extracted_to {
+            ui.label(
+                RichText::new(format!("Archive opened in {folder}"))
+                    .size(10.5)
+                    .color(muted_color()),
+            );
+        }
+        if let Some(error) = &d.error {
+            ui.colored_label(RED, error);
+        }
+    });
+
+    let mut menu = None;
+    response.context_menu(|ui| {
+        if ui.button("Open file").clicked() {
+            menu = Some(RowMenu::OpenFile);
+            ui.close_menu();
+        }
+        if ui.button("Show in folder").clicked() {
+            menu = Some(RowMenu::OpenFolder);
+            ui.close_menu();
+        }
+        if ui.button("Copy address").clicked() {
+            menu = Some(RowMenu::CopyLink);
+            ui.close_menu();
+        }
+        if ui.button("File info...").clicked() {
+            menu = Some(RowMenu::FileInfo);
+            ui.close_menu();
+        }
+        ui.separator();
+        let toggle = if d.status == Status::Downloading {
+            "Pause"
+        } else {
+            "Start"
+        };
+        if ui.button(toggle).clicked() {
+            menu = Some(RowMenu::ToggleRun);
+            ui.close_menu();
+        }
+        ui.menu_button("Priority", |ui| {
+            for priority in [Priority::High, Priority::Normal, Priority::Low] {
+                if ui
+                    .selectable_label(d.priority == priority, priority.label())
+                    .clicked()
+                {
+                    menu = Some(RowMenu::SetPriority(priority));
+                    ui.close_menu();
+                }
+            }
+        });
+        if ui.button("Download later (1 hour)").clicked() {
+            menu = Some(RowMenu::ScheduleLater);
+            ui.close_menu();
+        }
+        ui.menu_button("Limit speed", |ui| {
+            for (label, kbps) in [
+                ("No limit", 0u32),
+                ("64 KB/s", 64),
+                ("256 KB/s", 256),
+                ("512 KB/s", 512),
+                ("1 MB/s", 1024),
+                ("2 MB/s", 2048),
+            ] {
+                if ui.button(label).clicked() {
+                    menu = Some(RowMenu::SetLimit(kbps));
+                    ui.close_menu();
+                }
+            }
+        });
+        ui.separator();
+        if ui.button("Move up").clicked() {
+            menu = Some(RowMenu::MoveUp);
+            ui.close_menu();
+        }
+        if ui.button("Move down").clicked() {
+            menu = Some(RowMenu::MoveDown);
+            ui.close_menu();
+        }
+        if ui.button("Move to top").clicked() {
+            menu = Some(RowMenu::MoveTop);
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("Remove from list").clicked() {
+            menu = Some(RowMenu::Remove);
+            ui.close_menu();
+        }
+    });
+
+    RowHit {
+        clicked: response.clicked(),
+        double_clicked: response.double_clicked(),
+        menu,
+    }
+}
+
+fn short_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn domain_of(url: &str) -> String {
+    let after = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or(url);
+    after.to_string()
+}
+
+fn category_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    count: usize,
+    selected: bool,
+    dot: Option<Color32>,
+    theme: Theme,
+) -> bool {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+    let painter = ui.painter();
+    // The chosen category is a pill, not a line.
+    let radius = 8.0;
+    if selected {
+        painter.rect_filled(rect, radius, accent_soft_color(theme));
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, mix(accent_soft_color(theme), ACCENT, 0.35)),
+            egui::StrokeKind::Inside,
+        );
+    } else if response.hovered() {
+        painter.rect_filled(rect, radius, mix(sidebar_fill(theme == Theme::Dark), card_text(theme), 0.06));
+    }
+    let mut x = rect.left() + 10.0;
+    if let Some(color) = dot {
+        painter.circle_filled(egui::pos2(x + 3.5, rect.center().y), 3.5, color);
+        x += 14.0;
+    }
+    painter.text(
+        egui::pos2(x, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        if selected { ACCENT } else { card_text(theme) },
+    );
+    // The number of the items is a little badge.
+    let number = count.to_string();
+    let badge_width = number.chars().count() as f32 * 6.5 + 12.0;
+    let badge = Rect::from_center_size(
+        egui::pos2(rect.right() - 8.0 - badge_width / 2.0, rect.center().y),
+        Vec2::new(badge_width, 18.0),
+    );
+    painter.rect_filled(
+        badge,
+        9.0,
+        if selected {
+            mix(accent_soft_color(theme), ACCENT, 0.18)
+        } else {
+            mix(sidebar_fill(theme == Theme::Dark), card_text(theme), 0.10)
+        },
+    );
+    painter.text(
+        badge.center(),
+        Align2::CENTER_CENTER,
+        number,
+        FontId::proportional(10.5),
+        if selected { ACCENT } else { card_muted(theme) },
+    );
+    response.clicked()
+}
+
+fn draw_empty_state(ui: &mut egui::Ui, add_clicked: &mut bool, theme: Theme) {
+    ui.add_space(58.0);
+    ui.vertical_centered(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(76.0), Sense::hover());
+        let painter = ui.painter();
+        let (outer_ring, inner_ring) = match theme {
+            Theme::Light => (Color32::from_rgb(0xEA, 0xF1, 0xFA), Color32::from_rgb(0xD8, 0xE7, 0xF8)),
+            Theme::Dark => (Color32::from_rgb(0x2A, 0x2D, 0x32), Color32::from_rgb(0x1E, 0x20, 0x24)),
+        };
+        painter.circle_filled(rect.center(), 36.0, outer_ring);
+        painter.circle_filled(rect.center(), 27.0, inner_ring);
+        let center = rect.center();
+        painter.rect_filled(
+            Rect::from_center_size(
+                egui::pos2(center.x, center.y - 5.0),
+                Vec2::new(5.0, 16.0),
+            ),
+            2.0,
+            ACCENT,
+        );
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(center.x - 10.0, center.y + 2.0),
+                egui::pos2(center.x + 10.0, center.y + 2.0),
+                egui::pos2(center.x, center.y + 14.0),
+            ],
+            ACCENT,
+            Stroke::NONE,
+        ));
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new("Nothing is downloading yet")
+                .size(16.0)
+                .strong()
+                .color(card_text(theme)),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Paste a web address and FlowGet will take it from there.")
+                .size(11.5)
+                .color(card_muted(theme)),
+        );
+        ui.add_space(12.0);
+        let button = egui::Button::new(
+            RichText::new("+  Add your first download")
+                .size(12.5)
+                .strong()
+                .color(WHITE),
+        )
+        .min_size(Vec2::new(190.0, 34.0))
+        .fill(ACCENT);
+        if ui.add(button).clicked() {
+            *add_clicked = true;
+        }
+    });
+}
+
+fn save_png(path: &Path, image: &egui::ColorImage) -> Result<(), String> {
+    let [width, height] = image.size;
+    let mut buffer = Vec::with_capacity(width * height * 4);
+    for pixel in &image.pixels {
+        let [r, g, b, a] = pixel.to_array();
+        buffer.extend_from_slice(&[r, g, b, a]);
+    }
+    let rgba = image::RgbaImage::from_raw(width as u32, height as u32, buffer)
+        .ok_or_else(|| "the picture had an unexpected size".to_string())?;
+    rgba.save(path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stream(url: &str) -> FoundStream {
+        FoundStream {
+            url: url.to_string(),
+            kind: "video".to_string(),
+            referrer: "https://site.com/watch".to_string(),
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_found_stream_is_the_last_part_of_the_link() {
+        assert_eq!(
+            stream("https://site.com/video/master.m3u8").title(),
+            "master.m3u8"
+        );
+        // The query of the link is not part of the name.
+        assert_eq!(
+            stream("https://site.com/video/master.m3u8?token=42").title(),
+            "master.m3u8"
+        );
+    }
+
+    #[test]
+    fn the_kind_of_a_found_stream_is_read_from_the_link() {
+        assert_eq!(
+            stream("https://site.com/a/master.m3u8").stream_type(),
+            engine::MediaStreamType::M3u8
+        );
+        assert_eq!(
+            stream("https://site.com/a/movie.mp4").stream_type(),
+            engine::MediaStreamType::Mp4
+        );
+        assert_eq!(
+            stream("https://site.com/a/song.mp3").stream_type(),
+            engine::MediaStreamType::Mp3
+        );
+        // A link without a known ending is still a stream.
+        assert_eq!(
+            stream("https://site.com/live/12345").stream_type(),
+            engine::MediaStreamType::Other
+        );
+    }
+}

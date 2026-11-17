@@ -1,0 +1,2479 @@
+use crate::model::{filename_from_url, format_bytes, Category, Download};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Hard clamp for parallel segments. the default  help warns against high numbers but the
+/// binary exposes no fixed ceiling string/constant; FlowGet caps here (estimated).
+pub const MAX_CONNECTIONS: usize = 16;
+
+/// Verified from the original download manager `FUN_0058fd60` @ `0x58fd60`: a connection is only
+/// restarted after `FUN_00566940()` reports >= `0x1e` (30) seconds without progress
+/// (checks `iVar12 < 0x1e` / `0x1d < iVar12`).
+pub const NO_PROGRESS_TIMEOUT_SECS: u64 = 30;
+
+/// Estimated connect timeout (no explicit constant recovered from the decompiled
+/// snippets examined). Kept reasonable for http/https.
+pub const CONNECT_TIMEOUT_SECS: u64 = 20;
+
+/// Verified from the original download manager `FUN_0058fd60` @ `0x58fd60`: increments the reconnect
+/// counter at `*(param_1[0xc82] + 0x184)` and retries only while it is `< 3`
+/// (logs "Connection restarted because of timeout (1)/(2)/(3)").
+pub const MAX_RECONNECT_RETRIES: u32 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveStatus {
+    Running,
+    Paused,
+    Complete,
+    Error,
+    Cancelled,
+}
+
+#[derive(Clone, Debug)]
+pub struct LiveProgress {
+    pub downloaded: u64,
+    pub total: u64,
+    pub speed: f64,
+    pub status: LiveStatus,
+    pub error: Option<String>,
+    pub connections: usize,
+}
+
+impl Default for LiveProgress {
+    fn default() -> Self {
+        Self {
+            downloaded: 0,
+            total: 0,
+            speed: 0.0,
+            status: LiveStatus::Running,
+            error: None,
+            connections: 1,
+        }
+    }
+}
+
+/// What the app sends with its requests: the browser it pretends to be, the
+/// cookies of the site and the proxy.
+///
+/// Some sites only give their files to a browser that is already connected
+/// (a session, a login), so the cookies can be written by the user for each
+/// download.
+#[derive(Clone, Debug, Default)]
+pub struct RequestProfile {
+    /// The browser the app pretends to be. Empty means the usual one.
+    pub user_agent: String,
+    /// The cookies that are sent with the request.
+    pub cookies: String,
+    /// The proxy ("host:port" or "http://host:port").
+    pub proxy: String,
+}
+
+impl RequestProfile {
+    /// The browser string that is used.
+    pub fn agent(&self) -> String {
+        let value = self.user_agent.trim();
+        if value.is_empty() {
+            default_user_agent()
+        } else {
+            value.to_string()
+        }
+    }
+}
+
+/// The browser string of the app. Some servers answer 403 when the client
+/// is not a browser, so the app does not present itself as an unknown program.
+pub fn default_user_agent() -> String {
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
+     Chrome/126.0.0.0 Safari/537.36"
+        .to_string()
+}
+
+/// How many parallel connections to use and how fast they may run.
+#[derive(Clone, Debug)]
+pub struct EngineOptions {
+    pub connections: usize,
+    pub speed_limit_kbps: u32,
+    /// What the requests carry.
+    pub profile: RequestProfile,
+    /// The download stops by itself when it reaches this size.
+    pub stop_at_bytes: Option<u64>,
+}
+
+impl Default for EngineOptions {
+    fn default() -> Self {
+        Self {
+            connections: 8,
+            speed_limit_kbps: 0,
+            profile: RequestProfile::default(),
+            stop_at_bytes: None,
+        }
+    }
+}
+
+/// The bucket that keeps the speed of a download under a limit.
+///
+/// The limit can be changed while the download runs: it is read every time
+/// a piece of data is counted, so the speed follows the setting at once.
+pub struct Throttle {
+    inner: Mutex<ThrottleInner>,
+    /// The limit in bytes per second. Zero means "as fast as possible".
+    rate: Arc<AtomicU64>,
+}
+
+struct ThrottleInner {
+    /// When the counting started.
+    start: Instant,
+    /// The bytes that were counted since then.
+    bytes: u64,
+}
+
+impl Throttle {
+    fn new(limit_kbps: u32) -> Self {
+        Self {
+            inner: Mutex::new(ThrottleInner {
+                start: Instant::now(),
+                bytes: 0,
+            }),
+            rate: Arc::new(AtomicU64::new(limit_kbps as u64 * 1024)),
+        }
+    }
+
+    /// Changes the limit while the download runs.
+    fn set_rate(&self, limit_kbps: u32) {
+        self.rate
+            .store(limit_kbps as u64 * 1024, Ordering::Relaxed);
+        // The counting starts again, so the bytes of the old limit do not
+        // count for the new one.
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.start = Instant::now();
+            inner.bytes = 0;
+        }
+    }
+
+    /// The limit of the bucket, in KB/s.
+    fn limit_kbps(&self) -> u32 {
+        (self.rate.load(Ordering::Relaxed) / 1024) as u32
+    }
+
+    /// Counts the bytes that were fetched and waits, when the download is
+    /// faster than the limit.
+    fn account(&self, count: u64, pause: &AtomicBool, cancel: &AtomicBool) {
+        let rate = self.rate.load(Ordering::Relaxed);
+        if rate == 0 {
+            return;
+        }
+        let wait = {
+            let mut inner = match self.inner.lock() {
+                Ok(inner) => inner,
+                Err(_) => return,
+            };
+            inner.bytes += count;
+            // The time the whole download needs at this speed.
+            let expected = inner.bytes as f64 / rate as f64;
+            let elapsed = inner.start.elapsed().as_secs_f64();
+            (expected - elapsed).max(0.0)
+        };
+        if wait <= 0.0 {
+            return;
+        }
+        // The wait is cut into small pieces, so a pause is quick.
+        let mut left = wait;
+        while left > 0.0 {
+            if cancel.load(Ordering::Relaxed) || pause.load(Ordering::Relaxed) {
+                return;
+            }
+            let piece = left.min(0.05);
+            thread::sleep(Duration::from_secs_f64(piece));
+            left -= piece;
+        }
+    }
+}
+
+/// The bucket of the whole app: the limit that every download shares.
+///
+/// It is the limit of the "all the downloads together" of the settings.
+static GLOBAL_THROTTLE: OnceLock<Throttle> = OnceLock::new();
+
+fn global_throttle() -> &'static Throttle {
+    GLOBAL_THROTTLE.get_or_init(|| Throttle::new(0))
+}
+
+/// The limit of all the downloads together, in KB/s. Zero means no limit.
+pub fn set_global_limit(limit_kbps: u32) {
+    global_throttle().set_rate(limit_kbps);
+}
+
+/// The limit of all the downloads together, in KB/s.
+pub fn global_limit_kbps() -> u32 {
+    global_throttle().limit_kbps()
+}
+
+pub struct TaskRuntime {
+    pub pause: AtomicBool,
+    pub cancel: AtomicBool,
+    progress: Mutex<LiveProgress>,
+    throttle: Throttle,
+    /// The pieces of the file, when it is cut into many parts.
+    segments: Mutex<Option<SegmentPlan>>,
+}
+
+/// The pieces of a file that is cut into parts.
+///
+/// The map of the pieces is what the window shows under the progress bar:
+/// every small block is a part of the file, and it is green when that part
+/// is already there (the way FlowGet draws it).
+struct SegmentPlan {
+    /// The first byte and the size of every piece.
+    ranges: Vec<(u64, u64)>,
+    /// The file where every piece is written.
+    parts: Vec<PathBuf>,
+}
+
+/// The state of one piece of the file.
+#[derive(Clone, Copy, Debug)]
+pub struct SegmentState {
+    /// The first byte of the piece in the file.
+    pub start: u64,
+    /// The size of the piece.
+    pub len: u64,
+    /// The bytes that are already there.
+    pub done: u64,
+}
+
+impl TaskRuntime {
+    /// Changes the limit of this download while it runs.
+    pub fn set_limit_kbps(&self, limit_kbps: u32) {
+        self.throttle.set_rate(limit_kbps);
+    }
+
+    /// The limit of this download, in KB/s.
+    pub fn limit_kbps(&self) -> u32 {
+        self.throttle.limit_kbps()
+    }
+    fn new(options: EngineOptions) -> Self {
+        Self {
+            pause: AtomicBool::new(false),
+            cancel: AtomicBool::new(false),
+            progress: Mutex::new(LiveProgress {
+                connections: options.connections.max(1),
+                ..Default::default()
+            }),
+            throttle: Throttle::new(options.speed_limit_kbps),
+            segments: Mutex::new(None),
+        }
+    }
+
+    /// The pieces of the file and how much of them is already there.
+    ///
+    /// The list is empty when the file is not cut into parts.
+    pub fn segment_states(&self) -> Vec<SegmentState> {
+        let Ok(guard) = self.segments.lock() else {
+            return Vec::new();
+        };
+        let Some(plan) = guard.as_ref() else {
+            return Vec::new();
+        };
+        plan.ranges
+            .iter()
+            .zip(plan.parts.iter())
+            .map(|((start, len), part)| {
+                let done = fs::metadata(part).map(|m| m.len()).unwrap_or(0).min(*len);
+                SegmentState {
+                    start: *start,
+                    len: *len,
+                    done,
+                }
+            })
+            .collect()
+    }
+
+    /// Keeps the pieces of the file, so the window can draw the map of them.
+    fn set_segments(&self, ranges: Vec<(u64, u64)>, parts: Vec<PathBuf>) {
+        if let Ok(mut guard) = self.segments.lock() {
+            *guard = Some(SegmentPlan { ranges, parts });
+        }
+    }
+
+    pub fn snapshot(&self) -> LiveProgress {
+        self.progress
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn request_pause(&self) {
+        self.pause.store(true, Ordering::SeqCst);
+    }
+
+    pub fn request_cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.pause.store(false, Ordering::SeqCst);
+    }
+
+    fn account(&self, count: u64) {
+        // The limit of the file, then the limit that all the files share.
+        self.throttle.account(count, &self.pause, &self.cancel);
+        global_throttle().account(count, &self.pause, &self.cancel);
+    }
+}
+
+fn update_live<F: FnOnce(&mut LiveProgress)>(rt: &Arc<TaskRuntime>, f: F) {
+    if let Ok(mut guard) = rt.progress.lock() {
+        f(&mut guard);
+    }
+}
+
+/// The referrer of a capture, when it is a real address. The browser sends the
+/// page the link was on; the app keeps it in `Download.description`.
+fn http_referrer(value: &str) -> Option<&str> {
+    let value = value.trim();
+    if value.starts_with("http://") || value.starts_with("https://") {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+/// A GET request that carries the referrer of the page, when there is one.
+/// Some CDNs (googlevideo and others) refuse a request without it.
+fn get_with_referrer(agent: &ureq::Agent, url: &str, referrer: &str) -> ureq::Request {
+    let request = agent.get(url);
+    match http_referrer(referrer) {
+        Some(referrer) => request.set("Referer", referrer),
+        None => request,
+    }
+}
+
+/// The same request, with the cookies of the site when there are any.
+fn get_with_profile(
+    agent: &ureq::Agent,
+    url: &str,
+    referrer: &str,
+    profile: &RequestProfile,
+) -> ureq::Request {
+    let request = get_with_referrer(agent, url, referrer);
+    let cookies = profile.cookies.trim();
+    if cookies.is_empty() {
+        request
+    } else {
+        request.set("Cookie", cookies)
+    }
+}
+
+/// The agent that fetches the files. It carries the browser the app pretends
+/// to be and, when the user gave one, the proxy.
+fn build_agent_with(read_timeout: u64, profile: &RequestProfile) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+        .timeout_read(Duration::from_secs(read_timeout))
+        .redirects(8)
+        .user_agent(&profile.agent());
+    let proxy = profile.proxy.trim();
+    if !proxy.is_empty() {
+        let address = if proxy.starts_with("http://") || proxy.starts_with("https://") {
+            proxy.to_string()
+        } else {
+            format!("http://{proxy}")
+        };
+        if let Ok(proxy) = ureq::Proxy::new(&address) {
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder.build()
+}
+
+fn build_agent(read_timeout: u64) -> ureq::Agent {
+    build_agent_with(read_timeout, &RequestProfile::default())
+}
+
+pub fn spawn(
+    task: Download,
+    options: EngineOptions,
+) -> (Arc<TaskRuntime>, thread::JoinHandle<()>) {
+    let rt = Arc::new(TaskRuntime::new(options.clone()));
+    let worker_rt = rt.clone();
+    let handle = thread::spawn(move || {
+        run(task, worker_rt, options);
+    });
+    (rt, handle)
+}
+
+// ---------------------------------------------------------------------------
+// Segment bookkeeping
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct SegRange {
+    start: u64,
+    end: u64, // inclusive
+}
+
+impl SegRange {
+    fn len(self) -> u64 {
+        self.end.saturating_sub(self.start) + 1
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PartMeta {
+    url: String,
+    total: u64,
+    segments: Vec<SegRange>,
+}
+
+fn sidecar(target: &Path, suffix: &str) -> PathBuf {
+    let mut name = target
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "download".into());
+    name.push(suffix);
+    target.with_file_name(name)
+}
+
+fn meta_path(target: &Path) -> PathBuf {
+    sidecar(target, ".flowget.json")
+}
+
+fn part_path(target: &Path, index: usize) -> PathBuf {
+    sidecar(target, &format!(".flowget-part{index}"))
+}
+
+fn load_meta(target: &Path) -> Option<PartMeta> {
+    let text = fs::read_to_string(meta_path(target)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn save_meta(target: &Path, meta: &PartMeta) {
+    if let Ok(text) = serde_json::to_string(meta) {
+        let _ = fs::write(meta_path(target), text);
+    }
+}
+
+fn part_len(target: &Path, index: usize) -> u64 {
+    fs::metadata(part_path(target, index))
+        .map(|m| m.len())
+        .unwrap_or(0)
+}
+
+fn cleanup_parts(target: &Path, count: usize) {
+    for index in 0..count {
+        let _ = fs::remove_file(part_path(target, index));
+    }
+    let _ = fs::remove_file(meta_path(target));
+}
+
+fn split_ranges(total: u64, connections: usize) -> Vec<SegRange> {
+    let count = connections.clamp(1, MAX_CONNECTIONS) as u64;
+    if total == 0 {
+        return Vec::new();
+    }
+    let chunk = total / count;
+    let mut ranges = Vec::new();
+    let mut start = 0u64;
+    for index in 0..count {
+        let end = if index + 1 == count { total } else { start + chunk };
+        if end > start {
+            ranges.push(SegRange {
+                start,
+                end: end - 1,
+            });
+        }
+        start = end;
+    }
+    ranges
+}
+
+fn parse_content_range_total(value: &str) -> Option<u64> {
+    let slash = value.rsplit('/').next()?.trim();
+    if slash == "*" {
+        return None;
+    }
+    slash.parse::<u64>().ok()
+}
+
+fn filename_from_disposition(value: &str) -> Option<String> {
+    let lower = value.to_ascii_lowercase();
+    if let Some(index) = lower.find("filename*=") {
+        let rest = &value[index + 10..];
+        let encoded = rest.trim_matches(['"', ' ']);
+        let encoded = encoded.split("''").nth(1).unwrap_or(encoded);
+        let name = filename_from_url(&format!("https://host/{encoded}"));
+        if !name.is_empty() && name != "download.bin" {
+            return Some(name);
+        }
+    }
+    if let Some(index) = lower.find("filename=") {
+        let rest = &value[index + 9..];
+        let raw = rest.split(';').next().unwrap_or(rest).trim();
+        let raw = raw.trim_matches('"').trim();
+        if !raw.is_empty() {
+            return Some(raw.to_string());
+        }
+    }
+    None
+}
+
+/// Ask the server what it has without downloading the whole file.
+pub struct Probe {
+    pub total: u64,
+    pub resumable: bool,
+    pub filename: Option<String>,
+}
+
+pub fn probe(
+    url: &str,
+    referrer: &str,
+    profile: &RequestProfile,
+) -> Result<Probe, String> {
+    let agent = build_agent_with(NO_PROGRESS_TIMEOUT_SECS, profile);
+    let response = get_with_profile(&agent, url, referrer, profile)
+        .set("Range", "bytes=0-0")
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) => {
+                if code == 404 {
+                    "The file was not found on the server (404).".to_string()
+                } else if code == 401 || code == 403 {
+                    "The server refused access to this file.".to_string()
+                } else {
+                    format!("The server answered with an error ({code}).")
+                }
+            }
+            ureq::Error::Transport(t) => {
+                format!("Could not reach the server: {}", friendly_transport(&t.to_string()))
+            }
+        })?;
+
+    let status = response.status();
+    let total = if status == 206 {
+        response
+            .header("Content-Range")
+            .and_then(parse_content_range_total)
+            .unwrap_or(0)
+    } else {
+        response
+            .header("Content-Length")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let filename = response
+        .header("Content-Disposition")
+        .and_then(filename_from_disposition);
+    Ok(Probe {
+        total,
+        resumable: status == 206,
+        filename,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Main worker
+// ---------------------------------------------------------------------------
+
+fn run(task: Download, rt: Arc<TaskRuntime>, options: EngineOptions) {
+    let path = task.path();
+    if let Some(parent) = path.parent() {
+        if !parent.is_dir() {
+            if let Err(err) = fs::create_dir_all(parent) {
+                update_live(&rt, |p| {
+                    p.status = LiveStatus::Error;
+                    p.error = Some(format!("Cannot create the save folder: {err}"));
+                });
+                return;
+            }
+        }
+    }
+
+    // The mirrors are tried one after the other: when the main address does
+    // not answer, the file is looked for in the next one. The file that is
+    // already on the disk is never thrown away, so a download that was
+    // interrupted continues where it stopped.
+    let addresses = address_list(&task);
+    let last = addresses.len().saturating_sub(1);
+    for (index, address) in addresses.into_iter().enumerate() {
+        let mut attempt = task.clone();
+        attempt.url = address.clone();
+        run_once(attempt, &rt, &options);
+        // The file was fetched: nothing else to try.
+        let live = rt.snapshot();
+        if live.status != LiveStatus::Error {
+            return;
+        }
+        if index < last {
+            // The next address is tried: the error of this one is kept, so
+            // the user sees why the mirror was used.
+            let message = live
+                .error
+                .clone()
+                .unwrap_or_else(|| "The address did not answer.".to_string());
+            update_live(&rt, |p| {
+                p.error = Some(format!("{message} — trying the next address…"));
+                p.status = LiveStatus::Running;
+            });
+            // The parts of a segmented download belong to the old address.
+            let _ = std::fs::remove_file(path.with_extension("flowget-meta"));
+        }
+    }
+}
+
+/// The addresses of a download: the main one, then the mirrors.
+///
+/// The empty ones and the ones that are already in the list are left out, so
+/// the same file is never asked twice.
+pub fn address_list(task: &Download) -> Vec<String> {
+    let mut addresses: Vec<String> = Vec::new();
+    for candidate in std::iter::once(&task.url).chain(task.mirrors.iter()) {
+        let candidate = candidate.trim();
+        if candidate.is_empty() {
+            continue;
+        }
+        if !addresses.iter().any(|a| a == candidate) {
+            addresses.push(candidate.to_string());
+        }
+    }
+    addresses
+}
+
+/// One attempt at the download, with the address that is given.
+fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
+    let path = task.path();
+
+    // A playlist (`.m3u8`) is not a file: the segments have to be fetched and
+    // joined into one.
+    if crate::hls::is_playlist_url(&task.url) {
+        run_hls(task, &rt, options.clone());
+        return;
+    }
+
+    // A sidecar from an earlier attempt means the file was cut into pieces.
+    if let Some(meta) = load_meta(&path) {
+        if meta.url == task.url && !path.exists() && !meta.segments.is_empty() {
+            run_segmented(task, &rt, meta.total, meta.segments, &options);
+            return;
+        }
+        cleanup_parts(&path, MAX_CONNECTIONS);
+    }
+
+    if options.connections > 1 && !path.exists() {
+        if let Ok(probe) = probe_ranges(&task.url, &task.description, &options.profile) {
+            if probe.1 && probe.0 > 512 * 1024 {
+                let ranges = split_ranges(probe.0, options.connections);
+                if ranges.len() > 1 {
+                    let meta = PartMeta {
+                        url: task.url.clone(),
+                        total: probe.0,
+                        segments: ranges.clone(),
+                    };
+                    save_meta(&path, &meta);
+                    run_segmented(task, &rt, probe.0, ranges, &options);
+                    return;
+                }
+            }
+        }
+    }
+
+    run_single(task, &rt, &options);
+}
+
+// ---------------------------------------------------------------------------
+// HLS streams (m3u8)
+// ---------------------------------------------------------------------------
+
+/// Fetches a small text file (a playlist).
+fn fetch_text(agent: &ureq::Agent, url: &str, referrer: &str) -> Result<String, String> {
+    let response = get_with_referrer(agent, url, referrer)
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) => format!("The server answered with an error ({code})."),
+            ureq::Error::Transport(t) => {
+                format!("Could not open the playlist: {}", friendly_transport(&t.to_string()))
+            }
+        })?;
+    let mut text = String::new();
+    response
+        .into_reader()
+        .take(4 * 1024 * 1024)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("Could not read the playlist: {e}"))?;
+    Ok(text)
+}
+
+/// Downloads an HLS stream: the playlist is read, the segments are fetched and
+/// joined into one file.
+fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
+    let agent = build_agent_with(NO_PROGRESS_TIMEOUT_SECS, &options.profile);
+
+    let mut playlist = match fetch_text(&agent, &task.url, &task.description) {
+        Ok(text) => crate::hls::parse(&text, &task.url),
+        Err(message) => {
+            update_live(rt, |p| {
+                p.status = LiveStatus::Error;
+                p.error = Some(message);
+                p.speed = 0.0;
+            });
+            return;
+        }
+    };
+
+    // A master playlist points at the playlist with the best quality.
+    if let Some(media_url) = playlist.media_url.clone() {
+        let variant = match fetch_text(&agent, &media_url, &task.description) {
+            Ok(text) => crate::hls::parse(&text, &media_url),
+            Err(message) => {
+                update_live(rt, |p| {
+                    p.status = LiveStatus::Error;
+                    p.error = Some(message);
+                    p.speed = 0.0;
+                });
+                return;
+            }
+        };
+        playlist = variant;
+    }
+
+    if playlist.segments.is_empty() {
+        update_live(rt, |p| {
+            p.status = LiveStatus::Error;
+            p.error = Some("The playlist does not contain any segment.".to_string());
+            p.speed = 0.0;
+        });
+        return;
+    }
+
+    // The stream is saved as `.ts`, not as a playlist.
+    let mut path = task.path();
+    if let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) {
+        let renamed = crate::hls::media_file_name(&name);
+        if renamed != name {
+            path.set_file_name(renamed);
+        }
+    }
+    let _ = fs::remove_file(&path);
+
+    let total_segments = playlist.segments.len();
+    let segments = playlist.segments.clone();
+    let target = path.clone();
+    let referrer = task.description.clone();
+    let workers = options.connections.clamp(1, 8).min(total_segments.max(1));
+    let next = AtomicUsize::new(0);
+    let downloaded = AtomicU64::new(0);
+    let failure: Mutex<Option<String>> = Mutex::new(None);
+
+    // The segments are fetched by a few workers at the same time; every
+    // segment lands in its own piece, so a broken segment does not destroy
+    // the ones that already arrived.
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let agent = agent.clone();
+            let segments = &segments;
+            let target = &target;
+            let referrer = &referrer;
+            let next = &next;
+            let downloaded = &downloaded;
+            let failure = &failure;
+            scope.spawn(move || {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= total_segments {
+                        break;
+                    }
+                    if rt.cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let part = part_path(target, index);
+                    match download_hls_segment(&agent, &segments[index], &part, rt, referrer) {
+                        Ok(size) => {
+                            let done = downloaded.fetch_add(size, Ordering::Relaxed) + size;
+                            update_live(rt, |p| {
+                                p.downloaded = done;
+                                p.total = done;
+                            });
+                        }
+                        Err(message) => {
+                            let _ = fs::remove_file(&part);
+                            let mut slot = failure.lock().unwrap_or_else(|e| e.into_inner());
+                            if slot.is_none() {
+                                *slot = Some(message);
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    if let Some(message) = failure.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        update_live(rt, |p| {
+            p.status = LiveStatus::Error;
+            p.error = Some(message);
+            p.speed = 0.0;
+        });
+        return;
+    }
+    if rt.cancel.load(Ordering::Relaxed) {
+        update_live(rt, |p| {
+            p.status = LiveStatus::Cancelled;
+            p.speed = 0.0;
+        });
+        return;
+    }
+
+    // Join the pieces into the final file.
+    let ranges: Vec<SegRange> = (0..total_segments)
+        .map(|_| SegRange { start: 0, end: 0 })
+        .collect();
+    if let Err(message) = merge_parts(&target, &ranges) {
+        update_live(rt, |p| {
+            p.status = LiveStatus::Error;
+            p.error = Some(message);
+            p.speed = 0.0;
+        });
+        return;
+    }
+    cleanup_parts(&target, total_segments);
+
+    let total = downloaded.load(Ordering::Relaxed);
+    update_live(rt, |p| {
+        p.status = LiveStatus::Complete;
+        p.downloaded = total;
+        p.total = total;
+        p.speed = 0.0;
+    });
+}
+
+/// Fetches one segment into its piece file and returns its size.
+fn download_hls_segment(
+    agent: &ureq::Agent,
+    url: &str,
+    part: &Path,
+    rt: &Arc<TaskRuntime>,
+    referrer: &str,
+) -> Result<u64, String> {
+    let response = get_with_referrer(agent, url, referrer)
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) => format!("A segment failed with the error {code}."),
+            ureq::Error::Transport(t) => {
+                format!("A segment could not be fetched: {}", friendly_transport(&t.to_string()))
+            }
+        })?;
+    let size = response
+        .header("Content-Length")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+
+    let mut file = File::create(part).map_err(|e| format!("Cannot store the segment: {e}"))?;
+    let mut reader = response.into_reader();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut written: u64 = 0;
+    loop {
+        if rt.cancel.load(Ordering::Relaxed) {
+            return Err("The download was stopped.".to_string());
+        }
+        let read = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) => return Err(format!("A segment could not be read: {err}")),
+        };
+        if let Err(err) = file.write_all(&buffer[..read]) {
+            return Err(format!("A segment could not be stored: {err}"));
+        }
+        written += read as u64;
+        // The speed limit of the app applies to the stream as well.
+        rt.account(read as u64);
+    }
+    let _ = file.flush();
+    Ok(if size > 0 { size } else { written })
+}
+
+fn probe_ranges(
+    url: &str,
+    referrer: &str,
+    profile: &RequestProfile,
+) -> Result<(u64, bool, Option<String>), String> {
+    let agent = build_agent_with(NO_PROGRESS_TIMEOUT_SECS, profile);
+    let response = get_with_profile(&agent, url, referrer, profile)
+        .set("Range", "bytes=0-0")
+        .call()
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    let total = if status == 206 {
+        response
+            .header("Content-Range")
+            .and_then(parse_content_range_total)
+            .unwrap_or(0)
+    } else {
+        response
+            .header("Content-Length")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let name = response
+        .header("Content-Disposition")
+        .and_then(filename_from_disposition);
+    Ok((total, status == 206, name))
+}
+
+fn run_segmented(
+    task: Download,
+    rt: &Arc<TaskRuntime>,
+    total: u64,
+    ranges: Vec<SegRange>,
+    options: &EngineOptions,
+) {
+    let path = task.path();
+    let count = ranges.len();
+    // The pieces are kept, so the window can draw the map of them (the way
+    // FlowGet shows which part of the file is already there).
+    let parts: Vec<PathBuf> = (0..count).map(|index| part_path(&path, index)).collect();
+    let plan: Vec<(u64, u64)> = ranges.iter().map(|r| (r.start, r.len())).collect();
+    rt.set_segments(plan, parts);
+    let mut initial = 0u64;
+    for (index, range) in ranges.iter().enumerate() {
+        initial += part_len(&path, index).min(range.len());
+    }
+    let done = Arc::new(AtomicU64::new(initial));
+    update_live(rt, |p| {
+        p.downloaded = initial;
+        p.total = total;
+        p.status = LiveStatus::Running;
+        p.error = None;
+        p.speed = 0.0;
+        p.connections = count;
+    });
+
+    let mut handles = Vec::new();
+    let referrer = task.description.clone();
+    let profile = options.profile.clone();
+    for (index, range) in ranges.iter().enumerate() {
+        let url = task.url.clone();
+        let target = path.clone();
+        let range = *range;
+        let worker_rt = rt.clone();
+        let worker_done = done.clone();
+        let worker_referrer = referrer.clone();
+        let worker_profile = profile.clone();
+        handles.push(thread::spawn(move || {
+            download_segment(
+                SegmentJob {
+                    url: &url,
+                    referrer: &worker_referrer,
+                    target: &target,
+                    range,
+                    index,
+                    profile: &worker_profile,
+                },
+                &worker_rt,
+                &worker_done,
+            )
+        }));
+    }
+
+    let mut last_tick = Instant::now();
+    let mut last_bytes = initial;
+    let mut smooth = 0.0f64;
+    while handles.iter().any(|handle| !handle.is_finished()) {
+        thread::sleep(Duration::from_millis(140));
+        let current = done.load(Ordering::Relaxed);
+        let elapsed = last_tick.elapsed().as_secs_f64();
+        let instant = if elapsed > 0.0 {
+            current.saturating_sub(last_bytes) as f64 / elapsed
+        } else {
+            0.0
+        };
+        smooth = if smooth <= 0.0 {
+            instant
+        } else {
+            smooth * 0.55 + instant * 0.45
+        };
+        last_tick = Instant::now();
+        last_bytes = current;
+        update_live(rt, |p| {
+            p.downloaded = current;
+            p.speed = smooth;
+            p.connections = count;
+        });
+    }
+
+    let mut error: Option<String> = None;
+    for handle in handles {
+        match handle.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => {
+                if error.is_none() {
+                    error = Some(message);
+                }
+            }
+            Err(_) => {
+                if error.is_none() {
+                    error = Some("A download worker stopped unexpectedly.".to_string());
+                }
+            }
+        }
+    }
+
+    if rt.cancel.load(Ordering::SeqCst) {
+        cleanup_parts(&path, count);
+        update_live(rt, |p| {
+            p.status = LiveStatus::Cancelled;
+            p.speed = 0.0;
+        });
+        return;
+    }
+    if rt.pause.load(Ordering::SeqCst) {
+        update_live(rt, |p| {
+            p.status = LiveStatus::Paused;
+            p.speed = 0.0;
+            p.downloaded = done.load(Ordering::Relaxed);
+        });
+        return;
+    }
+    if let Some(message) = error {
+        update_live(rt, |p| {
+            p.status = LiveStatus::Error;
+            p.speed = 0.0;
+            p.error = Some(message);
+            p.downloaded = done.load(Ordering::Relaxed);
+        });
+        return;
+    }
+
+    // Every piece is here: join them into the real file.
+    update_live(rt, |p| {
+        p.downloaded = total;
+        p.total = total;
+        p.speed = 0.0;
+        p.status = LiveStatus::Running;
+        p.error = None;
+    });
+    if let Err(message) = merge_parts(&path, &ranges) {
+        update_live(rt, |p| {
+            p.status = LiveStatus::Error;
+            p.error = Some(message);
+        });
+        return;
+    }
+    cleanup_parts(&path, count);
+    update_live(rt, |p| {
+        p.downloaded = total;
+        p.total = total;
+        p.speed = 0.0;
+        p.status = LiveStatus::Complete;
+        p.error = None;
+        p.connections = count;
+    });
+}
+
+/// The work of one piece of a file that is cut into parts.
+struct SegmentJob<'a> {
+    url: &'a str,
+    referrer: &'a str,
+    target: &'a Path,
+    range: SegRange,
+    index: usize,
+    profile: &'a RequestProfile,
+}
+
+fn download_segment(
+    job: SegmentJob<'_>,
+    rt: &Arc<TaskRuntime>,
+    done: &Arc<AtomicU64>,
+) -> Result<(), String> {
+    let SegmentJob {
+        url,
+        referrer,
+        target,
+        range,
+        index,
+        profile,
+    } = job;
+    let part = part_path(target, index);
+    let length = range.len();
+    let mut have = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    if have > length {
+        let _ = File::create(&part);
+        have = 0;
+    }
+    // FlowGet `FUN_0058fd60@0x58fd60` retries while reconnect counter < 3 (3 retries).
+    let mut retries: u32 = 0;
+    let mut buffer = vec![0u8; 64 * 1024];
+
+    while have < length {
+        if rt.cancel.load(Ordering::SeqCst) || rt.pause.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let start = range.start + have;
+        let agent = build_agent_with(NO_PROGRESS_TIMEOUT_SECS, profile);
+        let response = get_with_profile(&agent, url, referrer, profile)
+            .set("Range", &format!("bytes={start}-{}", range.end))
+            .call();
+
+        match response {
+            Ok(response) => {
+                if response.status() != 206 {
+                    return Err("The server stopped allowing partial downloads.".to_string());
+                }
+                let mut file = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&part)
+                    .map_err(|e| format!("Cannot open a temporary piece: {e}"))?;
+                let mut reader = response.into_reader();
+                let before = have;
+                loop {
+                    if rt.cancel.load(Ordering::SeqCst) || rt.pause.load(Ordering::SeqCst) {
+                        let _ = file.flush();
+                        return Ok(());
+                    }
+                    let read = match reader.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(err) => {
+                            let _ = file.flush();
+                            if retries >= MAX_RECONNECT_RETRIES {
+                                return Err(format!(
+                                    "The connection stopped: {}",
+                                    friendly_transport(&err.to_string())
+                                ));
+                            }
+                            retries += 1;
+                            break;
+                        }
+                    };
+                    let remaining = (length - have) as usize;
+                    let take = read.min(remaining);
+                    file.write_all(&buffer[..take])
+                        .map_err(|e| format!("Could not write a temporary piece: {e}"))?;
+                    have += take as u64;
+                    done.fetch_add(take as u64, Ordering::Relaxed);
+                    rt.account(take as u64);
+                    if have >= length {
+                        break;
+                    }
+                }
+                let _ = file.flush();
+                if have == before && have < length {
+                    if retries >= MAX_RECONNECT_RETRIES {
+                        return Err("The server keeps closing the connection early.".to_string());
+                    }
+                    retries += 1;
+                    thread::sleep(Duration::from_millis(500 * retries as u64));
+                } else if have > before {
+                    retries = 0;
+                }
+            }
+            Err(ureq::Error::Status(code, _)) => {
+                let retryable = code == 408 || code == 429 || code >= 500;
+                if !retryable || retries >= MAX_RECONNECT_RETRIES {
+                    return Err(match code {
+                        401 | 403 => "The server refused access to this file.".to_string(),
+                        404 => "The file was not found on the server (404).".to_string(),
+                        416 => "The server cannot continue this partial download.".to_string(),
+                        _ => format!("The server answered with an error ({code})."),
+                    });
+                }
+                retries += 1;
+                thread::sleep(Duration::from_millis(600 * retries as u64));
+            }
+            Err(ureq::Error::Transport(t)) => {
+                if retries >= MAX_RECONNECT_RETRIES {
+                    return Err(format!(
+                        "Connection lost: {}",
+                        friendly_transport(&t.to_string())
+                    ));
+                }
+                retries += 1;
+                thread::sleep(Duration::from_millis(700 * retries as u64));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The fingerprint of a file (SHA-256).
+///
+/// The file is read in small pieces, so a big file does not fill the
+/// memory. The result is the text that is written next to the name of the
+/// download.
+pub fn sha256_file(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1024 * 1024];
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut text = String::with_capacity(64);
+    for byte in digest {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    Some(text)
+}
+
+/// Opens an archive and puts the files in a folder.
+///
+/// Only the zip archives are opened (the ones that are compressed with
+/// deflate). The names inside the archive that try to go out of the folder
+/// are ignored, so a bad archive cannot write outside.
+pub fn extract_archive(archive: &Path, target: &Path) -> Result<(), String> {
+    let file = File::open(archive)
+        .map_err(|e| format!("The archive cannot be opened: {e}"))?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|e| format!("This file is not an archive that can be opened: {e}"))?;
+    fs::create_dir_all(target)
+        .map_err(|e| format!("The folder of the archive cannot be created: {e}"))?;
+    for index in 0..zip.len() {
+        let mut entry = zip
+            .by_index(index)
+            .map_err(|e| format!("The archive cannot be read: {e}"))?;
+        // The name of the file inside the archive is checked: it must stay
+        // inside the folder.
+        let Some(name) = entry.enclosed_name() else {
+            continue;
+        };
+        let out_path = target.join(&name);
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path).map_err(|e| {
+                format!("The folder {} cannot be created: {e}", name.display())
+            })?;
+            continue;
+        }
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                format!("The folder {} cannot be created: {e}", parent.display())
+            })?;
+        }
+        let mut out = File::create(&out_path)
+            .map_err(|e| format!("The file {} cannot be created: {e}", name.display()))?;
+        std::io::copy(&mut entry, &mut out)
+            .map_err(|e| format!("The file {} cannot be written: {e}", name.display()))?;
+    }
+    Ok(())
+}
+
+fn merge_parts(target: &Path, ranges: &[SegRange]) -> Result<(), String> {
+    let temp = sidecar(target, ".flowget-merge");
+    let _ = fs::remove_file(&temp);
+    let mut output = File::create(&temp).map_err(|e| format!("Cannot build the final file: {e}"))?;
+    for index in 0..ranges.len() {
+        let part = part_path(target, index);
+        let mut input =
+            File::open(&part).map_err(|e| format!("A temporary piece is missing: {e}"))?;
+        std::io::copy(&mut input, &mut output)
+            .map_err(|e| format!("Cannot join the temporary pieces: {e}"))?;
+    }
+    let _ = output.flush();
+    drop(output);
+    let _ = fs::remove_file(target);
+    fs::rename(&temp, target).map_err(|e| format!("Cannot place the finished file: {e}"))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Single connection (small files, servers without range support)
+// ---------------------------------------------------------------------------
+
+fn run_single(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
+    let path = task.path();
+    let mut offset = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if let Some(total) = (task.total_bytes > 0).then_some(task.total_bytes) {
+        if offset > total {
+            offset = 0;
+        }
+    }
+
+    let agent = build_agent_with(NO_PROGRESS_TIMEOUT_SECS, &options.profile);
+    let mut request = get_with_profile(&agent, &task.url, &task.description, &options.profile);
+    if offset > 0 {
+        request = request.set("Range", &format!("bytes={offset}-"));
+    }
+
+    let response = match request.call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, _)) => {
+            let message = match code {
+                401 | 403 => "The server refused access to this file.".to_string(),
+                404 => "The file was not found on the server (404).".to_string(),
+                416 => "The server cannot continue this partial file. Remove it and start again."
+                    .to_string(),
+                _ => format!("The server answered with an error ({code})."),
+            };
+            update_live(rt, |p| {
+                p.status = LiveStatus::Error;
+                p.error = Some(message);
+                p.speed = 0.0;
+            });
+            return;
+        }
+        Err(ureq::Error::Transport(t)) => {
+            let message = format!("Could not connect: {}", friendly_transport(&t.to_string()));
+            update_live(rt, |p| {
+                p.status = LiveStatus::Error;
+                p.error = Some(message);
+                p.speed = 0.0;
+            });
+            return;
+        }
+    };
+
+    let status_code = response.status();
+    let resumed = offset > 0 && status_code == 206;
+    if offset > 0 && !resumed {
+        offset = 0;
+    }
+
+    let mut total = if resumed {
+        response
+            .header("Content-Range")
+            .and_then(parse_content_range_total)
+            .unwrap_or(0)
+    } else {
+        response
+            .header("Content-Length")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    if resumed && total == 0 {
+        total = task.total_bytes;
+    }
+    // The file is not cut into parts, but the map still shows the one piece
+    // that grows.
+    if total > 0 {
+        rt.set_segments(vec![(0, total)], vec![path.clone()]);
+    }
+
+    let mut file = if resumed {
+        match OpenOptions::new().append(true).open(&path) {
+            Ok(f) => f,
+            Err(err) => {
+                update_live(rt, |p| {
+                    p.status = LiveStatus::Error;
+                    p.error = Some(format!("Cannot open the partial file: {err}"));
+                });
+                return;
+            }
+        }
+    } else {
+        match File::create(&path) {
+            Ok(f) => f,
+            Err(err) => {
+                update_live(rt, |p| {
+                    p.status = LiveStatus::Error;
+                    p.error = Some(format!("Cannot create the file: {err}"));
+                });
+                return;
+            }
+        }
+    };
+
+    let mut downloaded = offset;
+    update_live(rt, |p| {
+        p.downloaded = downloaded;
+        p.total = total;
+        p.status = LiveStatus::Running;
+        p.error = None;
+        p.connections = 1;
+    });
+
+    let mut reader = response.into_reader();
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut last_tick = Instant::now();
+    let mut last_bytes = downloaded;
+
+    loop {
+        if rt.cancel.load(Ordering::SeqCst) {
+            let _ = file.flush();
+            update_live(rt, |p| {
+                p.status = LiveStatus::Cancelled;
+                p.speed = 0.0;
+                p.downloaded = downloaded;
+            });
+            return;
+        }
+        if rt.pause.load(Ordering::SeqCst) {
+            let _ = file.flush();
+            update_live(rt, |p| {
+                p.status = LiveStatus::Paused;
+                p.speed = 0.0;
+                p.downloaded = downloaded;
+            });
+            return;
+        }
+
+        let read = match reader.read(&mut buffer) {
+            Ok(n) => n,
+            Err(err) => {
+                let _ = file.flush();
+                update_live(rt, |p| {
+                    p.status = LiveStatus::Error;
+                    p.error = Some(format!(
+                        "The download stopped: {}",
+                        friendly_transport(&err.to_string())
+                    ));
+                    p.speed = 0.0;
+                    p.downloaded = downloaded;
+                });
+                return;
+            }
+        };
+        if read == 0 {
+            break;
+        }
+        // The file stops by itself when it reaches the size the user asked
+        // for. It is not an error: the file is simply complete.
+        if let Some(limit) = options.stop_at_bytes {
+            if downloaded + read as u64 >= limit {
+                let rest = limit.saturating_sub(downloaded) as usize;
+                if rest > 0 {
+                    let _ = file.write_all(&buffer[..rest]);
+                    downloaded += rest as u64;
+                    rt.account(rest as u64);
+                }
+                let _ = file.flush();
+                update_live(rt, |p| {
+                    p.status = LiveStatus::Complete;
+                    p.speed = 0.0;
+                    p.downloaded = downloaded;
+                    p.total = limit;
+                    p.error = None;
+                });
+                return;
+            }
+        }
+        if let Err(err) = file.write_all(&buffer[..read]) {
+            update_live(rt, |p| {
+                p.status = LiveStatus::Error;
+                p.error = Some(format!("Could not write the file: {err}"));
+                p.speed = 0.0;
+                p.downloaded = downloaded;
+            });
+            return;
+        }
+        downloaded += read as u64;
+        rt.account(read as u64);
+
+        let elapsed = last_tick.elapsed();
+        if elapsed >= Duration::from_millis(300) {
+            let speed = (downloaded.saturating_sub(last_bytes)) as f64 / elapsed.as_secs_f64();
+            last_tick = Instant::now();
+            last_bytes = downloaded;
+            update_live(rt, |p| {
+                p.downloaded = downloaded;
+                p.speed = speed;
+                if total == 0 {
+                    p.total = downloaded;
+                }
+            });
+        } else {
+            update_live(rt, |p| {
+                p.downloaded = downloaded;
+                if total > 0 {
+                    p.total = total;
+                }
+            });
+        }
+    }
+
+    let _ = file.flush();
+    if total == 0 {
+        total = downloaded;
+    }
+    update_live(rt, |p| {
+        p.downloaded = downloaded;
+        p.total = total;
+        p.speed = 0.0;
+        p.status = LiveStatus::Complete;
+        p.connections = 1;
+    });
+}
+
+fn friendly_transport(message: &str) -> String {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("timed out") || lower.contains("timeout") {
+        "the server took too long to answer".to_string()
+    } else if lower.contains("dns") || lower.contains("resolve") {
+        "the address could not be found".to_string()
+    } else if lower.contains("certificate") || lower.contains("tls") {
+        "the secure connection could not be verified".to_string()
+    } else if lower.contains("connection refused") {
+        "the server refused the connection".to_string()
+    } else if message.len() > 140 {
+        format!("{}...", &message[..140])
+    } else {
+        message.to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Page scanning
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrabFilter {
+    All,
+    Video,
+    Music,
+    Documents,
+    Programs,
+    Compressed,
+}
+
+impl GrabFilter {
+    pub fn label(&self) -> &'static str {
+        match self {
+            GrabFilter::All => "All files",
+            GrabFilter::Video => "Video",
+            GrabFilter::Music => "Music",
+            GrabFilter::Documents => "Documents",
+            GrabFilter::Programs => "Programs",
+            GrabFilter::Compressed => "Compressed",
+        }
+    }
+
+    fn accepts(&self, category: Category) -> bool {
+        match self {
+            GrabFilter::All => true,
+            GrabFilter::Video => category == Category::Video,
+            GrabFilter::Music => category == Category::Music,
+            GrabFilter::Documents => category == Category::Documents,
+            GrabFilter::Programs => category == Category::Programs,
+            GrabFilter::Compressed => category == Category::Compressed,
+        }
+    }
+}
+
+/// Media stream info detected from pages (video/audio streams, m3u8, mpd, etc.)
+#[derive(Clone, Debug)]
+pub struct MediaStream {
+    pub url: String,
+    pub title: String,
+    pub stream_type: MediaStreamType,
+    pub quality: Option<String>,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MediaStreamType {
+    M3u8,      // HLS stream
+    Mpd,       // DASH stream
+    Mp4,       // Direct MP4
+    Webm,      // Direct WebM
+    Mp3,       // Direct MP3
+    Other,     // Other stream type
+}
+
+impl MediaStreamType {
+    pub fn label(&self) -> &'static str {
+        match self {
+            MediaStreamType::M3u8 => "HLS (m3u8)",
+            MediaStreamType::Mpd => "DASH (mpd)",
+            MediaStreamType::Mp4 => "MP4",
+            MediaStreamType::Webm => "WebM",
+            MediaStreamType::Mp3 => "MP3",
+            MediaStreamType::Other => "Stream",
+        }
+    }
+
+    pub fn category(&self) -> Category {
+        match self {
+            MediaStreamType::M3u8 | MediaStreamType::Mpd | MediaStreamType::Mp4 | MediaStreamType::Webm => Category::Video,
+            MediaStreamType::Mp3 => Category::Music,
+            MediaStreamType::Other => Category::Other,
+        }
+    }
+}
+
+/// The media type of a URL that points straight at a media file (a stream
+/// playlist, a video or an audio file).
+pub fn direct_media_type(url: &str) -> Option<MediaStreamType> {
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    let extension = path.rsplit('.').next().unwrap_or("");
+    match extension {
+        "m3u8" | "m3u" => Some(MediaStreamType::M3u8),
+        "mpd" => Some(MediaStreamType::Mpd),
+        "mp4" | "m4v" => Some(MediaStreamType::Mp4),
+        "webm" => Some(MediaStreamType::Webm),
+        "mp3" | "m4a" | "aac" => Some(MediaStreamType::Mp3),
+        _ => None,
+    }
+}
+
+/// Scan a page for media streams (video/audio)
+pub fn scan_media_streams(page_url: &str) -> Result<Vec<MediaStream>, String> {
+    // A link that points straight at a media file is the stream itself.
+    if let Some(stream_type) = direct_media_type(page_url) {
+        return Ok(vec![MediaStream {
+            url: page_url.to_string(),
+            title: filename_from_url(page_url),
+            stream_type,
+            quality: None,
+            selected: true,
+        }]);
+    }
+
+    let agent = build_agent(NO_PROGRESS_TIMEOUT_SECS);
+    let response = agent.get(page_url).call().map_err(|e| match e {
+        ureq::Error::Status(code, _) => format!("The page answered with an error ({code})."),
+        ureq::Error::Transport(t) => {
+            format!("Could not open the page: {}", friendly_transport(&t.to_string()))
+        }
+    })?;
+
+    let mut html = String::new();
+    response
+        .into_reader()
+        .take(5 * 1024 * 1024)
+        .read_to_string(&mut html)
+        .map_err(|e| format!("Could not read the page: {e}"))?;
+
+    let base = origin_of(page_url);
+    let mut found: Vec<MediaStream> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    // Extract title from page
+    let title = extract_title(&html).unwrap_or_else(|| "Media".to_string());
+
+    // 1. Look for m3u8 (HLS) streams
+    found.extend(find_streams(&html, &base, &title, &mut seen, MediaStreamType::M3u8, &[".m3u8"]));
+
+    // 2. Look for mpd (DASH) streams
+    found.extend(find_streams(&html, &base, &title, &mut seen, MediaStreamType::Mpd, &[".mpd"]));
+
+    // 3. Look for direct video files
+    found.extend(find_streams(&html, &base, &title, &mut seen, MediaStreamType::Mp4, &[".mp4", ".m4v"]));
+    found.extend(find_streams(&html, &base, &title, &mut seen, MediaStreamType::Webm, &[".webm"]));
+    found.extend(find_streams(&html, &base, &title, &mut seen, MediaStreamType::Mp3, &[".mp3", ".m4a", ".aac"]));
+
+    // 4. Look for common video embed patterns (YouTube, Vimeo, etc.)
+    found.extend(detect_embedded_players(&html, &base, &title, &mut seen));
+
+    // 5. Look for JSON-LD / meta tags with video URLs
+    found.extend(extract_media_from_json_ld(&html, &base, &title, &mut seen));
+
+    // 6. Look for common streaming patterns in scripts
+    found.extend(extract_streams_from_scripts(&html, &base, &title, &mut seen));
+
+    found.sort_by(|a, b| {
+        // Sort by type priority: m3u8/mpd first (adaptive), then direct files
+        let a_prio = match a.stream_type {
+            MediaStreamType::M3u8 => 0,
+            MediaStreamType::Mpd => 1,
+            MediaStreamType::Mp4 => 2,
+            MediaStreamType::Webm => 3,
+            MediaStreamType::Mp3 => 4,
+            MediaStreamType::Other => 5,
+        };
+        let b_prio = match b.stream_type {
+            MediaStreamType::M3u8 => 0,
+            MediaStreamType::Mpd => 1,
+            MediaStreamType::Mp4 => 2,
+            MediaStreamType::Webm => 3,
+            MediaStreamType::Mp3 => 4,
+            MediaStreamType::Other => 5,
+        };
+        a_prio.cmp(&b_prio)
+    });
+
+    Ok(found)
+}
+
+fn find_streams(
+    html: &str,
+    base: &str,
+    title: &str,
+    seen: &mut std::collections::HashSet<String>,
+    stream_type: MediaStreamType,
+    extensions: &[&str],
+) -> Vec<MediaStream> {
+    let mut found = Vec::new();
+    let lower = html.to_ascii_lowercase();
+
+    for ext in extensions {
+        let mut cursor = 0usize;
+        while let Some(pos) = lower[cursor..].find(ext) {
+            let abs_pos = cursor + pos;
+            cursor = abs_pos + ext.len();
+            if found.len() >= 50 {
+                break;
+            }
+
+            // Extract URL around this position
+            let start = abs_pos.saturating_sub(200);
+            let end = (abs_pos + ext.len() + 200).min(html.len());
+            let context = &html[start..end];
+
+            // Find the full URL
+            if let Some(url) = extract_url_around(context, ext, base) {
+                let url_lower = url.to_ascii_lowercase();
+                if !seen.insert(url_lower.clone()) {
+                    continue;
+                }
+
+                // Extract quality from URL if present
+                let quality = extract_quality(&url);
+
+                found.push(MediaStream {
+                    url,
+                    title: format!("{} ({})", title, quality.as_deref().unwrap_or(stream_type.label())),
+                    stream_type: stream_type.clone(),
+                    quality,
+                    selected: true,
+                });
+            }
+        }
+    }
+    found
+}
+
+fn extract_url_around(context: &str, ext: &str, base: &str) -> Option<String> {
+    // Look for URL patterns around the extension
+    let bytes = context.as_bytes();
+    let pos = context.to_ascii_lowercase().find(ext)?;
+
+    // Find start of URL (quote, space, or beginning)
+    let mut start = pos;
+    while start > 0 {
+        let c = bytes[start - 1];
+        if c == b'"' || c == b'\'' || c == b' ' || c == b'\n' || c == b'\t' || c == b'<' {
+            break;
+        }
+        start -= 1;
+    }
+
+    // Find end of URL
+    let mut end = pos + ext.len();
+    while end < bytes.len() {
+        let c = bytes[end];
+        if c == b'"' || c == b'\'' || c == b' ' || c == b'\n' || c == b'\t' || c == b'>' {
+            break;
+        }
+        end += 1;
+    }
+
+    let raw = &context[start..end].trim();
+    if raw.is_empty() || raw.starts_with("javascript:") || raw.starts_with("data:") {
+        return None;
+    }
+
+    // Resolve relative URLs
+    resolve_media_url(base, raw)
+}
+
+fn resolve_media_url(base: &str, link: &str) -> Option<String> {
+    let link = link.trim();
+    if link.is_empty() {
+        return None;
+    }
+    if link.starts_with("http://") || link.starts_with("https://") {
+        return Some(link.to_string());
+    }
+    if link.starts_with("//") {
+        let scheme = base.split("://").next().unwrap_or("https");
+        return Some(format!("{scheme}:{link}"));
+    }
+    if link.starts_with('/') {
+        return Some(format!("{base}{link}"));
+    }
+    // Relative URL
+    Some(format!("{base}/{link}"))
+}
+
+fn extract_quality(url: &str) -> Option<String> {
+    // Look for quality indicators in URL
+    let patterns = [
+        ("1080", "1080p"), ("720", "720p"), ("480", "480p"), ("360", "360p"), ("2160", "4K"),
+        ("1920", "1080p"), ("1280", "720p"), ("854", "480p"), ("640", "360p"),
+        ("_hd", "HD"), ("_sd", "SD"), ("_fhd", "Full HD"), ("_uhd", "4K"),
+    ];
+    let lower = url.to_ascii_lowercase();
+    for (pat, label) in patterns {
+        if lower.contains(pat) {
+            return Some(label.to_string());
+        }
+    }
+    None
+}
+
+fn extract_title(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    if let Some(start) = lower.find("<title>") {
+        let start = start + 7;
+        if let Some(end) = lower[start..].find("</title>") {
+            return Some(html[start..start + end].trim().to_string());
+        }
+    }
+    // Try meta og:title
+    if let Some(start) = lower.find("og:title") {
+        if let Some(content_start) = lower[start..].find("content=") {
+            let abs = start + content_start + 8;
+            if abs < html.len() {
+                let quote = html[abs..].chars().next().unwrap_or('"');
+                if let Some(end) = html[abs + 1..].find(quote) {
+                    return Some(html[abs + 1..abs + 1 + end].trim().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn detect_embedded_players(
+    html: &str,
+    base: &str,
+    title: &str,
+    seen: &mut std::collections::HashSet<String>,
+) -> Vec<MediaStream> {
+    let mut found = Vec::new();
+    let lower = html.to_ascii_lowercase();
+
+    // YouTube embeds
+    if let Some(video_id) = extract_youtube_id(&lower) {
+        let url = format!("https://www.youtube.com/watch?v={video_id}");
+        if seen.insert(url.clone()) {
+            found.push(MediaStream {
+                url,
+                title: format!("{} (YouTube)", title),
+                stream_type: MediaStreamType::Other,
+                quality: Some("YouTube".to_string()),
+                selected: true,
+            });
+        }
+    }
+
+    // Vimeo embeds
+    if let Some(video_id) = extract_vimeo_id(&lower) {
+        let url = format!("https://vimeo.com/{video_id}");
+        if seen.insert(url.clone()) {
+            found.push(MediaStream {
+                url,
+                title: format!("{} (Vimeo)", title),
+                stream_type: MediaStreamType::Other,
+                quality: Some("Vimeo".to_string()),
+                selected: true,
+            });
+        }
+    }
+
+    // Generic iframe embeds with video sources
+    for iframe in extract_iframe_srcs(&html) {
+        let abs = resolve_media_url(base, &iframe);
+        if let Some(url) = abs {
+            if seen.insert(url.clone()) {
+                found.push(MediaStream {
+                    url: url.clone(),
+                    title: format!("{} (Embed)", title),
+                    stream_type: MediaStreamType::Other,
+                    quality: Some("Embed".to_string()),
+                    selected: true,
+                });
+            }
+        }
+    }
+
+    found
+}
+
+fn extract_youtube_id(html: &str) -> Option<String> {
+    // youtube.com/embed/VIDEO_ID
+    // youtube.com/watch?v=VIDEO_ID
+    // youtu.be/VIDEO_ID
+    let patterns = [
+        "youtube.com/embed/",
+        "youtube.com/v/",
+        "youtu.be/",
+        "youtube.com/watch?v=",
+    ];
+    for pat in patterns {
+        if let Some(pos) = html.find(pat) {
+            let start = pos + pat.len();
+            let mut end = start;
+            while end < html.len() {
+                let c = html[end..].chars().next()?;
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    end += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let id = &html[start..end];
+            if id.len() >= 11 {
+                return Some(id[..11].to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_vimeo_id(html: &str) -> Option<String> {
+    // vimeo.com/VIDEO_ID
+    // player.vimeo.com/video/VIDEO_ID
+    let patterns = ["vimeo.com/", "player.vimeo.com/video/"];
+    for pat in patterns {
+        if let Some(pos) = html.find(pat) {
+            let start = pos + pat.len();
+            let mut end = start;
+            while end < html.len() {
+                let c = html[end..].chars().next()?;
+                if c.is_ascii_digit() {
+                    end += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let id = &html[start..end];
+            if !id.is_empty() {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_iframe_srcs(html: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let mut cursor = 0usize;
+    while let Some(pos) = lower[cursor..].find("<iframe") {
+        let abs_pos = cursor + pos;
+        cursor = abs_pos + 6;
+        if found.len() >= 20 {
+            break;
+        }
+        let end_tag = lower[abs_pos..].find("</iframe>").unwrap_or(lower.len() - abs_pos);
+        let iframe_html = &html[abs_pos..abs_pos + end_tag];
+
+        if let Some(src_pos) = iframe_html.to_ascii_lowercase().find("src=") {
+            let start = src_pos + 4;
+            let quote = iframe_html[start..].chars().next().unwrap_or('"');
+            if let Some(end) = iframe_html[start + 1..].find(quote) {
+                let src = &iframe_html[start + 1..start + 1 + end];
+                if src.contains("video") || src.contains("player") || src.contains("embed") {
+                    found.push(src.to_string());
+                }
+            }
+        }
+    }
+    found
+}
+
+fn extract_media_from_json_ld(
+    html: &str,
+    base: &str,
+    title: &str,
+    seen: &mut std::collections::HashSet<String>,
+) -> Vec<MediaStream> {
+    let mut found = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let mut cursor = 0usize;
+    while let Some(pos) = lower[cursor..].find("application/ld+json") {
+        let abs_pos = cursor + pos;
+        cursor = abs_pos + 20;
+        if let Some(script_start) = lower[abs_pos..].find("<script") {
+            let script_abs = abs_pos + script_start;
+            if let Some(script_end) = lower[script_abs..].find("</script>") {
+                let json_text = &html[script_abs..script_abs + script_end];
+                if let Some(content_start) = json_text.find('>') {
+                    let content = &json_text[content_start + 1..];
+                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(content) {
+                        found.extend(parse_json_ld_media(&json, base, title, seen));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+fn parse_json_ld_media(
+    json: &serde_json::Value,
+    base: &str,
+    title: &str,
+    seen: &mut std::collections::HashSet<String>,
+) -> Vec<MediaStream> {
+    let mut found = Vec::new();
+    // Look for VideoObject or AudioObject
+    if let Some(arr) = json.as_array() {
+        for item in arr {
+            found.extend(parse_json_ld_media(item, base, title, seen));
+        }
+    } else if let Some(obj) = json.as_object() {
+        let type_str = obj.get("@type").and_then(|v| v.as_str()).unwrap_or("");
+        if type_str.contains("VideoObject") || type_str.contains("AudioObject") || type_str.contains("MediaObject") {
+            if let Some(content_url) = obj.get("contentUrl").and_then(|v| v.as_str()) {
+                if let Some(url) = resolve_media_url(base, content_url) {
+                    if seen.insert(url.clone()) {
+                        found.push(MediaStream {
+                            url,
+                            title: title.to_string(),
+                            stream_type: if type_str.contains("Audio") { MediaStreamType::Mp3 } else { MediaStreamType::Mp4 },
+                            quality: None,
+                            selected: true,
+                        });
+                    }
+                }
+            }
+            if let Some(embed_url) = obj.get("embedUrl").and_then(|v| v.as_str()) {
+                if let Some(url) = resolve_media_url(base, embed_url) {
+                    if seen.insert(url.clone()) {
+                        found.push(MediaStream {
+                            url,
+                            title: format!("{} (Embed)", title),
+                            stream_type: MediaStreamType::Other,
+                            quality: Some("Embed".to_string()),
+                            selected: true,
+                        });
+                    }
+                }
+            }
+        }
+        // Recursively check nested objects
+        for v in obj.values() {
+            found.extend(parse_json_ld_media(v, base, title, seen));
+        }
+    }
+    found
+}
+
+fn extract_streams_from_scripts(
+    html: &str,
+    base: &str,
+    title: &str,
+    seen: &mut std::collections::HashSet<String>,
+) -> Vec<MediaStream> {
+    let mut found = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let mut cursor = 0usize;
+    while let Some(pos) = lower[cursor..].find("<script") {
+        let abs_pos = cursor + pos;
+        cursor = abs_pos + 7;
+        if found.len() >= 30 {
+            break;
+        }
+        if let Some(script_end) = lower[abs_pos..].find("</script>") {
+            let script_content = &html[abs_pos..abs_pos + script_end];
+            if let Some(content_start) = script_content.find('>') {
+                let js = &script_content[content_start + 1..];
+                // Look for common streaming patterns in JavaScript
+                found.extend(find_streams_in_js(js, base, title, seen));
+            }
+        }
+    }
+    found
+}
+
+fn find_streams_in_js(
+    js: &str,
+    base: &str,
+    title: &str,
+    seen: &mut std::collections::HashSet<String>,
+) -> Vec<MediaStream> {
+    let mut found = Vec::new();
+    let js_lower = js.to_ascii_lowercase();
+
+    // Look for m3u8, mpd, mp4, webm, mp3 in JS
+    let stream_patterns = [
+        (".m3u8", MediaStreamType::M3u8),
+        (".mpd", MediaStreamType::Mpd),
+        (".mp4", MediaStreamType::Mp4),
+        (".webm", MediaStreamType::Webm),
+        (".mp3", MediaStreamType::Mp3),
+        (".m4a", MediaStreamType::Mp3),
+        (".m4v", MediaStreamType::Mp4),
+    ];
+
+    for (ext, stream_type) in stream_patterns {
+        let mut cursor = 0usize;
+        while let Some(pos) = js_lower[cursor..].find(ext) {
+            let abs_pos = cursor + pos;
+            cursor = abs_pos + ext.len();
+            if found.len() >= 20 {
+                break;
+            }
+
+            // Extract quoted string around this position
+            if let Some(url) = extract_quoted_string_around(&js, abs_pos, ext, base) {
+                let url_lower = url.to_ascii_lowercase();
+                if !seen.insert(url_lower.clone()) {
+                    continue;
+                }
+                let quality = extract_quality(&url);
+                found.push(MediaStream {
+                    url,
+                    title: format!("{} ({})", title, quality.as_deref().unwrap_or(stream_type.label())),
+                    stream_type: stream_type.clone(),
+                    quality,
+                    selected: true,
+                });
+            }
+        }
+    }
+    found
+}
+
+fn extract_quoted_string_around(text: &str, pos: usize, ext: &str, base: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let ext_len = ext.len();
+    let search_end = pos + ext_len;
+
+    // Find the opening quote before the URL
+    let mut start = pos;
+    while start > 0 {
+        let c = bytes[start - 1];
+        if c == b'"' || c == b'\'' || c == b'`' {
+            start -= 1;
+            break;
+        }
+        if c == b' ' || c == b'\n' || c == b'\t' || c == b'{' || c == b'(' {
+            // Not a quoted string
+            return None;
+        }
+        start -= 1;
+    }
+
+    // Find the closing quote
+    let quote = bytes[start];
+    let mut end = search_end;
+    while end < bytes.len() {
+        if bytes[end] == quote {
+            end += 1;
+            break;
+        }
+        end += 1;
+    }
+
+    let raw = &text[start..end].trim();
+    if raw.is_empty() || raw.starts_with("javascript:") || raw.starts_with("data:") {
+        return None;
+    }
+
+    resolve_media_url(base, raw)
+}
+
+#[derive(Clone, Debug)]
+pub struct GrabLink {
+    pub url: String,
+    pub name: String,
+    pub category: Category,
+    pub selected: bool,
+}
+
+pub fn scan_links(page_url: &str, filter: GrabFilter) -> Result<Vec<GrabLink>, String> {
+    let agent = build_agent(NO_PROGRESS_TIMEOUT_SECS);
+    let response = agent.get(page_url).call().map_err(|e| match e {
+        ureq::Error::Status(code, _) => format!("The page answered with an error ({code})."),
+        ureq::Error::Transport(t) => {
+            format!("Could not open the page: {}", friendly_transport(&t.to_string()))
+        }
+    })?;
+
+    let mut html = String::new();
+    response
+        .into_reader()
+        .take(3 * 1024 * 1024)
+        .read_to_string(&mut html)
+        .map_err(|e| format!("Could not read the page: {e}"))?;
+
+    let base = origin_of(page_url);
+    let lower = html.to_ascii_lowercase();
+    let mut found: Vec<GrabLink> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for attribute in ["href=", "src=", "data-src="] {
+        let mut cursor = 0usize;
+        while let Some(rel) = lower[cursor..].find(attribute) {
+            let pos = cursor + rel + attribute.len();
+            cursor = pos;
+            if found.len() >= 300 {
+                break;
+            }
+            let bytes = html.as_bytes();
+            let mut i = pos;
+            while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t' || bytes[i] == b'\n')
+            {
+                i += 1;
+            }
+            let quote = if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                i += 1;
+                Some(q)
+            } else {
+                None
+            };
+            let start = i;
+            while i < bytes.len() {
+                if let Some(q) = quote {
+                    if bytes[i] == q {
+                        break;
+                    }
+                } else if bytes[i] == b' ' || bytes[i] == b'>' || bytes[i] == b'\t' {
+                    break;
+                }
+                i += 1;
+            }
+            let raw = html[start..i].trim();
+            if raw.is_empty() || raw.starts_with('#') || raw.starts_with("javascript:") {
+                continue;
+            }
+            let raw = decode_entities(raw);
+            let Some(absolute) = resolve_url(&base, page_url, &raw) else {
+                continue;
+            };
+            let name = filename_from_url(&absolute);
+            let category = Category::from_filename(&name);
+            if !filter.accepts(category) {
+                continue;
+            }
+            if !seen.insert(absolute.clone()) {
+                continue;
+            }
+            found.push(GrabLink {
+                url: absolute,
+                name,
+                category,
+                selected: true,
+            });
+        }
+    }
+
+    found.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    Ok(found)
+}
+
+fn decode_entities(input: &str) -> String {
+    input
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+pub(crate) fn origin_of(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else {
+        return url.to_string();
+    };
+    let after = &url[scheme_end + 3..];
+    let host_end = after.find('/').unwrap_or(after.len());
+    format!("{}{}", &url[..scheme_end + 3], &after[..host_end])
+}
+
+pub(crate) fn resolve_url(base_origin: &str, page_url: &str, link: &str) -> Option<String> {
+    let link = link.trim();
+    if link.is_empty() {
+        return None;
+    }
+    if link.starts_with("http://") || link.starts_with("https://") {
+        return Some(link.to_string());
+    }
+    if let Some(rest) = link.strip_prefix("//") {
+        let scheme = page_url.split("://").next().unwrap_or("https");
+        return Some(format!("{scheme}://{rest}"));
+    }
+    if link.starts_with('/') {
+        return Some(format!("{base_origin}{link}"));
+    }
+    if link.starts_with("mailto:") || link.starts_with("data:") || link.starts_with("tel:") {
+        return None;
+    }
+    let clean_page = page_url.split('#').next().unwrap_or(page_url);
+    let clean_page = clean_page.split('?').next().unwrap_or(clean_page);
+    let directory = match clean_page.rfind('/') {
+        Some(index) if index > clean_page.find("://").map(|p| p + 2).unwrap_or(0) => {
+            &clean_page[..=index]
+        }
+        _ => return Some(format!("{base_origin}/{link}")),
+    };
+    Some(format!("{directory}{link}"))
+}
+
+pub fn open_in_explorer(path: &Path, select: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut command = std::process::Command::new("explorer.exe");
+        if select {
+            let arg = format!("/select,{}", path.to_string_lossy());
+            command.arg(arg);
+        } else {
+            command.arg(path);
+        }
+        let _ = command.creation_flags(0x0800_0000).spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = select;
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+pub fn open_file(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err("The file is no longer at its saved location.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path.to_string_lossy()])
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+pub fn describe_size(downloaded: u64, total: u64) -> String {
+    if total == 0 {
+        format_bytes(downloaded)
+    } else if downloaded >= total {
+        format_bytes(total)
+    } else {
+        format!("{} of {}", format_bytes(downloaded), format_bytes(total))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segments_cover_the_whole_file() {
+        for total in [1u64, 100, 1024 * 1024, 10_000_001] {
+            for count in 1..=8usize {
+                let ranges = split_ranges(total, count);
+                assert_eq!(ranges.first().unwrap().start, 0);
+                assert_eq!(ranges.last().unwrap().end, total - 1);
+                let covered: u64 = ranges.iter().map(|r| r.len()).sum();
+                assert_eq!(covered, total);
+                for pair in ranges.windows(2) {
+                    assert_eq!(pair[0].end + 1, pair[1].start);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_mirrors_are_tried_after_the_main_address() {
+        // The file is looked for in the main address first, then in the
+        // mirrors.
+        let mut task = Download {
+            url: "https://a.test/file.zip".to_string(),
+            mirrors: vec![
+                "https://b.test/file.zip".to_string(),
+                "https://c.test/file.zip".to_string(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            address_list(&task),
+            vec![
+                "https://a.test/file.zip".to_string(),
+                "https://b.test/file.zip".to_string(),
+                "https://c.test/file.zip".to_string(),
+            ]
+        );
+
+        // The same address is never asked twice.
+        task.mirrors = vec![
+            "https://b.test/file.zip".to_string(),
+            "https://a.test/file.zip".to_string(),
+            "  ".to_string(),
+        ];
+        assert_eq!(
+            address_list(&task),
+            vec![
+                "https://a.test/file.zip".to_string(),
+                "https://b.test/file.zip".to_string(),
+            ]
+        );
+
+        // A download without mirrors has only one address.
+        task.mirrors.clear();
+        assert_eq!(address_list(&task).len(), 1);
+    }
+
+    #[test]
+    fn content_range_parsing() {        assert_eq!(parse_content_range_total("bytes 0-0/12345"), Some(12345));
+        assert_eq!(parse_content_range_total("bytes */999"), Some(999));
+        assert_eq!(parse_content_range_total("bytes 0-0/*"), None);
+    }
+
+    #[test]
+    fn disposition_names() {
+        assert_eq!(
+            filename_from_disposition("attachment; filename=\"report final.pdf\""),
+            Some("report final.pdf".to_string())
+        );
+        assert_eq!(
+            filename_from_disposition("attachment; filename*=UTF-8''movie%20night.mp4"),
+            Some("movie night.mp4".to_string())
+        );
+    }
+
+    #[test]
+    fn the_speed_limit_holds_the_download_back() {
+        // The bucket must wait, so the speed stays under the limit.
+        let throttle = Throttle::new(1024); // 1024 KB/s
+        let pause = AtomicBool::new(false);
+        let cancel = AtomicBool::new(false);
+        let start = Instant::now();
+        // 512 KB at 1024 KB/s needs half a second.
+        throttle.account(512 * 1024, &pause, &cancel);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(350),
+            "the bucket waited only {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "the bucket waited too long: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn a_download_without_a_limit_is_never_waited_for() {
+        // No limit: the counting does not stop the download.
+        let throttle = Throttle::new(0);
+        let pause = AtomicBool::new(false);
+        let cancel = AtomicBool::new(false);
+        let start = Instant::now();
+        throttle.account(8 * 1024 * 1024, &pause, &cancel);
+        assert!(start.elapsed() < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn the_limit_can_be_changed_while_the_download_runs() {
+        // The setting of the user is followed at once, without starting the
+        // download again.
+        let throttle = Throttle::new(0);
+        let pause = AtomicBool::new(false);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(throttle.limit_kbps(), 0);
+        throttle.set_rate(512);
+        assert_eq!(throttle.limit_kbps(), 512);
+        let start = Instant::now();
+        throttle.account(256 * 1024, &pause, &cancel);
+        assert!(start.elapsed() >= Duration::from_millis(300));
+    }
+}

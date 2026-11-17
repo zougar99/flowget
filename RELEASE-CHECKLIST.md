@@ -1,0 +1,80 @@
+# FlowGet release checklist (v0.2.0 / extension v1.3.0)
+
+Use this on a Windows machine with Chrome/Edge and optionally Firefox installed. Automated checks in this repo: `cargo build`, `cargo test` (58 passed), `node extension/test-background.mjs` (28 passed).
+
+## 1. Build and install
+
+- [ ] Build release binaries:
+  ```powershell
+  cd app
+  cargo build --release
+  ```
+- [ ] Install/register native host + manifests (or run portable exe):
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File app\install.ps1
+  ```
+- [ ] Start app: `%LOCALAPPDATA%\FlowGet\flowget.exe` (or `flowget.exe --portable` to keep runtime data beside the exe).
+- [ ] Reload extension:
+  - Chrome/Edge: `chrome://extensions` → Developer mode → Reload unpacked `app\extension\chrome` (ID must remain `lipnnafdccpiiccngcfnmcadeapcolah`).
+  - Firefox: `about:debugging` → This Firefox → Load Temporary Add-on `app\extension\firefox\manifest.json`.
+
+## 2. Bridge and capture validation
+
+- [ ] `powershell -File app\test-bridge.ps1 -Action ping` returns app running.
+- [ ] Extension popup shows connected/running state; "Open FlowGet" focuses app.
+- [ ] Normal file download is captured (per settings/file types) and appears in app.
+- [ ] YouTube: MP4/audio options/icon/panel appear as expected; chosen download starts and completes visibly.
+- [ ] **Alt+click** on a link takes it over when app is running (and respects capture rules).
+- [ ] "Download all images" in page panel collects large page images and sends them to app.
+- [ ] "Import Browser Downloads" in popup triggers browser history import flow and app shows selectable transfer/import entries.
+
+## 3. Download engine and UX
+
+- [ ] Segmented/resume download completes; speed/time-left/status update correctly.
+- [ ] File info dialog: add mirror URLs (one per line) and confirm fallback to mirrors on main URL failure.
+- [ ] Direct `http://`/`https://` URLs work (including direct IP URLs where reachable).
+- [ ] Proxy setting (`Prefs.proxy`) is applied for supported transfers.
+- [ ] Duplicate detection behaves as configured.
+- [ ] Windows toast appears on completed download when enabled.
+- [ ] Image thumbnails render in rows when enabled (and cache behaves reasonably).
+- [ ] Import/export download list (JSON) works from transfer UI.
+- [ ] Language switch (Preferences → General): EN/FR/Darija/AR; table headers translate and Arabic/Darija text is right-to-left.
+- [ ] DASH merge (Preferences → Downloads → Streams): with ffmpeg installed, join a video + audio file into one MP4; "Check ffmpeg" reports correctly.
+- [ ] Torrent handoff (Preferences → Network): a `magnet:` link opens the configured torrent handler and shows a clear message instead of an HTTP error.
+
+## 4. CLI and local HTTP API (app running)
+
+Ports: WebSocket `1002`, native IPC `1003`, HTTP API `1004` (`127.0.0.1`).
+
+- [ ] CLI:
+  ```powershell
+  flowget status
+  flowget list
+  flowget add "https://example.com/file.zip" --name file.zip --folder "C:\Downloads" --mirror "https://mirror.example/file.zip"
+  flowget pause <id>
+  flowget resume <id>
+  flowget open <id>
+  flowget remove <id>
+  ```
+- [ ] HTTP API (mutating commands require POST):
+  - `GET http://127.0.0.1:1004/status`
+  - `GET http://127.0.0.1:1004/list`
+  - `GET http://127.0.0.1:1004/help`
+  - `POST http://127.0.0.1:1004/add` with JSON body (e.g. `{"url":"...","mirrors":["..."]}`)
+  - `POST /pause`, `/resume`, `/remove`, `/open` with `{"id":...}`
+
+## 5. Packaging / release hygiene
+
+- [ ] `cargo build --release` produces `flowget.exe` and `flowget-host.exe` in `app\target\release`.
+- [ ] `install.ps1` copies binaries, writes/registers manifests, and prints correct extension IDs.
+- [ ] Portable package contains `flowget.exe`, `flowget-host.exe`, and usage notes; running with `--portable` keeps data beside exe.
+- [ ] Extension zips/folders for Chrome and Firefox are versioned `1.3.0` and scripts are in sync.
+- [ ] Update changelog/release notes and tag.
+
+## 6. Remaining roadmap (prioritized — completed items moved out)
+
+- **Release/ops:** CI release pipeline (build + tag + attach zip), auto-update strategy, VPS/RDP CLI/API cookbook. (Portable zip + CI checks are done.)
+- **Large-download workflows:** proxy profiles, per-mirror progress/status reporting, resilience tuning for unstable links.
+- **Media/advanced capture:** automatic DASH track pairing for YouTube (manual join is done), broader site/grabber support, mirror-site manager.
+- **Protocols/engines:** FTP/SFTP evaluation (torrent/magnet handoff is done — not a full P2P engine).
+- **QA:** automated real-browser E2E (Chrome CDP/Playwright) where environment permits.

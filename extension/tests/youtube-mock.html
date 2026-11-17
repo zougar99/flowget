@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Test Video - FlowGet</title>
+<style>
+  body { margin: 0; background: #0f0f0f; color: #fff; font-family: system-ui, sans-serif; }
+  .stage { position: relative; width: 1280px; height: 720px; margin: 0 auto; }
+  video { width: 1280px; height: 720px; background: #222; }
+  .hint { padding: 12px; color: #aaa; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <video id="player" poster="" src=""></video>
+</div>
+<p class="hint">FlowGet content-script test page (YouTube mock)</p>
+
+<!--
+  The inline player response is exactly what YouTube leaves in the page.
+  A content script cannot read window.ytInitialPlayerResponse (isolated
+  world), but it CAN read the text of this script from the DOM.
+-->
+<script type="text/javascript">
+var ytInitialPlayerResponse = {
+  "videoDetails": {
+    "videoId": "dQw4w9WgXcQ",
+    "title": "Never Gonna Give You Up / Live at 1080p",
+    "lengthSeconds": "213"
+  },
+  "streamingData": {
+    "expiresInSeconds": "21540",
+    "formats": [
+      {
+        "itag": 18,
+        "url": "https://rr3---sn-abc.googlevideo.com/videoplayback?expire=1&itag=18&mime=video%2Fmp4&source=youtube",
+        "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+        "bitrate": 498000,
+        "width": 640,
+        "height": 360,
+        "quality": "medium",
+        "qualityLabel": "360p",
+        "contentLength": "2345678"
+      },
+      {
+        "itag": 22,
+        "url": "https://rr3---sn-abc.googlevideo.com/videoplayback?expire=1&itag=22&mime=video%2Fmp4&source=youtube",
+        "mimeType": "video/mp4; codecs=\"avc1.64001F, mp4a.40.2\"",
+        "bitrate": 1280000,
+        "width": 1280,
+        "height": 720,
+        "quality": "hd720",
+        "qualityLabel": "720p",
+        "contentLength": "12000000"
+      },
+      {
+        "itag": 37,
+        "url": "https://rr3---sn-abc.googlevideo.com/videoplayback?expire=1&itag=37&mime=video%2Fmp4&source=youtube",
+        "mimeType": "video/mp4; codecs=\"avc1.64001F\"",
+        "bitrate": 2400000,
+        "width": 1920,
+        "height": 1080,
+        "quality": "hd1080",
+        "qualityLabel": "1080p",
+        "contentLength": "24000000"
+      }
+    ],
+    "adaptiveFormats": [
+      {
+        "itag": 140,
+        "url": "https://rr3---sn-abc.googlevideo.com/videoplayback?expire=1&itag=140&mime=audio%2Fmp4&source=youtube",
+        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+        "bitrate": 129000,
+        "quality": "tiny",
+        "audioQuality": "AUDIO_QUALITY_MEDIUM",
+        "contentLength": "3400000"
+      },
+      {
+        "itag": 251,
+        "url": "https://rr3---sn-abc.googlevideo.com/videoplayback?expire=1&itag=251&mime=audio%2Fwebm&source=youtube",
+        "mimeType": "audio/webm; codecs=\"opus\"",
+        "bitrate": 141000,
+        "quality": "tiny",
+        "audioQuality": "AUDIO_QUALITY_MEDIUM",
+        "contentLength": "3700000"
+      },
+      {
+        "itag": 137,
+        "url": "https://rr3---sn-abc.googlevideo.com/videoplayback?expire=1&itag=137&mime=video%2Fmp4&source=youtube",
+        "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+        "bitrate": 4000000,
+        "width": 1920,
+        "height": 1080,
+        "quality": "hd1080",
+        "qualityLabel": "1080p",
+        "contentLength": "40000000"
+      },
+      {
+        "itag": 140,
+        "signatureCipher": "s=DEADBEEF&sp=sig&url=https%3A%2F%2Frr3---sn-abc.googlevideo.com%2Fvideoplayback%3Fitag%3D140",
+        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+        "bitrate": 129000,
+        "quality": "tiny",
+        "contentLength": "3400000"
+      }
+    ]
+  }
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+//! FlowGet — shared library code for the desktop app and the native
+//! messaging host.
+//!
+//! * `flowget.exe` — the desktop application (egui window).
+//! * `flowget-host.exe` — the native messaging host the browser starts.
+
+pub mod api;
+pub mod app;
+pub mod cli;
+pub mod engine;
+pub mod hls;
+pub mod i18n;
+pub mod inbox;
+pub mod ipc;
+pub mod logo;
+pub mod media_merge;
+pub mod model;
+pub mod native_host;
+pub mod thumbs;
+pub mod toast;
+pub mod torrent;
+pub mod transfer;
+pub mod update;
+pub mod ws;

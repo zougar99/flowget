@@ -1,0 +1,9 @@
+﻿{
+    "name":  "com.flowget.host",
+    "description":  "FlowGet native messaging host for browser integration.",
+    "path":  "C:\\Users\\werlist99\\AppData\\Local\\FlowGet\\flowget-host.exe",
+    "type":  "stdio",
+    "allowed_origins":  [
+                            "chrome-extension://lipnnafdccpiiccngcfnmcadeapcolah/"
+                        ]
+}

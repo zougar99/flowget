@@ -1,0 +1,188 @@
+# FlowGet
+
+A download manager for Windows (Rust + egui) with a browser extension that hands
+links over to the app. Hosted as a private repository.
+
+## Updates
+
+The app checks for a new version when it opens (Preferences → General → Updates).
+The endpoint is the GitHub *latest release* of this repository. Because the repo
+is private, put a personal access token (with `repo` read access) in
+**Preferences → General → Updates → Access token**; it is stored locally and
+only sent to that endpoint. When a newer release is published, a banner appears
+at the top of the window with a **Download update** button. You can also press
+**Check now** at any time.
+
+- **Parallel segmented downloads** with resume, speed and time-left, duplicate detection, and scheduler/speed limits.
+- **Browser integration** — Chrome / Edge (Manifest V3) and Firefox (Manifest V2)
+  capture links via WebSocket (`ws://127.0.0.1:1002`, preferred) with native messaging fallback (`127.0.0.1:1003`). Supports Alt+click takeover, YouTube MP4/audio flow, media sniffing/HLS, and a page panel including **Download all images** and **Import Browser Downloads**.
+- **HLS streams** — a captured `.m3u8` playlist is downloaded segment by segment and joined into one `.ts` file.
+- **Mirrors and resilience** — downloads can store mirror URLs and the engine falls back across main/mirror URLs on failure. Direct `http://`/`https://` URLs (including direct IP URLs) are supported; proxy can be configured in preferences.
+- **Remote/control interfaces** — local HTTP API on `127.0.0.1:1004` (JSON) and CLI commands for script/VPS/RDP workflows.
+- **Portable and transfer** — `--portable` keeps runtime data beside the executable; import/export download list (JSON) and browser history import are supported.
+- **UX** — Windows toast notifications on completion (optional), image thumbnails in the download list (optional), categories/queue/scheduler/page grabber/media sniffer, and app-owned settings synced with the extension.
+- **Browser settings** — capture rules, context menu, Alt+click takeover, page panel size, completion notifications, referrer sending, local-link capture, WebSocket/native preference, socket wait, and "Download all images" size/extensions. They live in the app (*Browser* button) and are synced to the extension.
+- **Languages** — the window can be switched between English, Français, Darija and العربية (RTL text direction and localized table headers) in *Preferences → General → Language*.
+- **Streams** — the separate video + audio tracks of a stream can be joined into one MP4 with ffmpeg (*Preferences → Downloads → Streams*); stream copy is tried first, then a re-encode.
+- **Torrent links** — `magnet:` and `.torrent` links are handed to a real torrent client (configurable external handler in *Preferences → Network*) instead of failing in the HTTP engine.
+
+## The mark
+
+One drawing, used everywhere: the window of the app, the icon of the tray, the
+icons of the extension and the icon of the program file. It is drawn by the
+program itself (`src/logo.rs`), so it stays sharp at every size.
+
+```powershell
+cargo run --release --bin make-icons
+```
+
+writes:
+
+- `extension/chrome/icons/icon{16,32,48,64,128}.png` and the same for Firefox
+- `assets/flowget-{16,24,32,48,64,256}.png` and `assets/flowget.ico`
+- the icon inside `flowget.exe` (the taskbar and the Explorer show it)
+
+## Build
+
+```powershell
+cd app
+cargo build --release
+```
+
+Two binaries are produced:
+
+| Binary | Role |
+| --- | --- |
+| `flowget.exe` | the desktop application (the window, the download list) |
+| `flowget-host.exe` | the native messaging host the browser starts |
+
+They have to stay in the same folder: the host finds the app next to itself.
+
+## Install (app + browser bridge)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File app\install.ps1
+```
+
+The script builds the release binaries, copies them to
+`%LOCALAPPDATA%\FlowGet`, writes the native messaging manifests with the real
+paths and registers the host for Chrome, Edge and Firefox.
+
+Then load the extension:
+
+- **Chrome / Edge**: `chrome://extensions` → *Developer mode* → *Load unpacked* →
+  `app\extension\chrome`.
+  The id must be `lipnnafdccpiiccngcfnmcadeapcolah` — it is pinned by the
+  `key` field of the manifest, so it never changes.
+- **Firefox**: `about:debugging` → *This Firefox* → *Load Temporary Add-on* →
+  `app\extension\firefox\manifest.json`.
+
+Details and troubleshooting: [`extension/README.md`](extension/README.md).
+
+## Test the bridge without a browser
+
+```powershell
+powershell -File app\test-bridge.ps1 -Action ping
+powershell -File app\test-bridge.ps1 -Action download -Url "https://example.com/file.zip"
+```
+
+The script speaks the real native messaging protocol (4-byte little-endian
+length prefix + UTF-8 JSON).
+
+## How the browser talks to the app
+
+```
+Chrome / Edge / Firefox
+        │  chrome.runtime.sendNativeMessage("com.flowget.host", {...})
+        ▼
+flowget-host.exe        ← the browser starts this for every message
+        │  4-byte LE length + UTF-8 JSON over stdin/stdout
+        ▼
+127.0.0.1:1003         ← the fixed local port of the app
+        ▼
+flowget.exe             ← the running app adds the download and starts it
+```
+
+The extension also talks to the app **directly over a WebSocket**
+(`ws://127.0.0.1:1002`, the way the browser integration module uses port 1001) and
+falls back to the native messaging host (`127.0.0.1:1003`), which always
+works: Chrome only lets an extension reach the local network when the user
+allows it (the *Local Network Access* permission, new in Chrome 142).
+
+Both ports are on `127.0.0.1` only. The files the two sides share (the port
+file, the lock, the log and the inbox) live **next to the program**
+(`%LOCALAPPDATA%\FlowGet`): the browser starts the native messaging host in a
+sandbox where the files of the user are not visible, so nothing may depend on
+the environment.
+
+- The app is the **only** writer of `%APPDATA%\FlowGet\state.json`: it owns the
+  ids, the order and the status of every download.
+- If the app is closed, the host leaves the link in `%LOCALAPPDATA%\FlowGet\inbox\`
+  and starts the app, which picks it up.
+- Only one instance of the app runs; a second copy hands its request over and
+  quits. The lock is claimed **before** the ports are opened, and the ports
+  are opened without `SO_REUSEADDR` — on Windows a socket with that option
+  may take a port that is already in use, which would leave the browser
+  without a way to reach the app.
+
+## CLI and local HTTP API
+
+The app exposes control surfaces for local scripts and remote desktop/VPS-style workflows (loopback only):
+
+- **CLI** (sends commands to a running instance over IPC):
+  ```powershell
+  flowget status
+  flowget list
+  flowget add "https://example.com/file.zip" --name file.zip --folder "C:\Downloads" --mirror "https://mirror.example/file.zip"
+  flowget pause <id>
+  flowget resume <id>
+  flowget remove <id>
+  flowget open <id>
+  ```
+- **HTTP API** (`http://127.0.0.1:1004`, JSON): `GET /status`, `GET /list`, `GET /help`; mutating endpoints require `POST` (`/add`, `/pause`, `/resume`, `/remove`, `/open`). Example:
+  ```powershell
+  Invoke-RestMethod -Method Post -Uri http://127.0.0.1:1004/add -ContentType application/json -Body '{"url":"https://example.com/file.zip","mirrors":["https://mirror.example/file.zip"]}'
+  ```
+- **Portable mode**: run `flowget.exe --portable` to store runtime/app data beside the executable instead of `%LOCALAPPDATA%\FlowGet`. Use `--api-port <port>` if `1004` is already taken (e.g. on a shared VPS). Build a ready-to-ship portable zip with:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File app\package.ps1
+  ```
+  (binaries + extension + usage note, zipped as `app\target\package\flowget-portable-<version>.zip`).
+
+## Files
+
+| Path | What it is |
+| --- | --- |
+| `src/main.rs` | startup, args (`--portable`), single-instance guard, IPC/API/WS wiring |
+| `src/app.rs` | egui UI/state, command handling, download flow, transfer/import-export, prefs |
+| `src/engine.rs` | download engine (segments, resume, HLS/media, mirror fallback) |
+| `src/model.rs` | download/prefs model, paths, portable mode, state |
+| `src/api.rs` | local HTTP API server (`127.0.0.1:1004`) |
+| `src/cli.rs` | CLI command parsing and IPC client |
+| `src/ipc.rs` | local command channel between host/CLI/API and app |
+| `src/ws.rs` | WebSocket server for extension (`127.0.0.1:1002`) |
+| `src/inbox.rs` | queue for links arriving while app is closed |
+| `src/hls.rs` | `.m3u8` playlist parsing |
+| `src/native_host.rs` | native messaging protocol |
+| `src/bin/flowget-host.rs` | native messaging host binary |
+| `src/i18n.rs` | translations (EN/FR/Darija/AR) and RTL text direction |
+| `src/media_merge.rs` | joining DASH video + audio with ffmpeg |
+| `src/torrent.rs` | magnet/.torrent recognition and external handoff |
+| `src/transfer.rs` | list export/import and browser history mapping |
+| `src/toast.rs` | Windows toast notifications |
+| `src/thumbs.rs` | image thumbnail cache/render helpers |
+| `src/logo.rs` | programmatic app/extension branding assets |
+| `extension/` | Chrome/Edge and Firefox extensions |
+| `install.ps1` | installs the app and registers the browser bridge |
+| `package.ps1` | builds a portable release zip (binaries + extension + notes) |
+| `test-bridge.ps1` | sends a real native message to the host |
+| `test-websocket.mjs` | talks to the app over WebSocket |
+| `extension/test-background.mjs` | checks extension background/capture logic |
+| `RELEASE-CHECKLIST.md` | manual validation and release/roadmap checklist |
+
+## Other notes
+
+- `RELEASE-CHECKLIST.md` — user-side validation steps, packaging checks, and prioritized roadmap.
+- `ANALYSIS.md` — what the app does today and what could come next.
+- `MECHANICS.md` — the numbers and rules read out of the real Internet Download Manager, and how this app mirrors them.
+- `.github/workflows/ci.yml` (repo root) — CI for app build/tests and extension checks.

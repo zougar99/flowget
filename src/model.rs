@@ -1,0 +1,1496 @@
+use crate::i18n::Locale;
+use crate::update::UpdateSettings;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const APP_NAME: &str = "FlowGet";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Status {
+    #[default]
+    Queued,
+    Downloading,
+    Paused,
+    Complete,
+    Error,
+}
+
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Queued => "Queued",
+            Status::Downloading => "Downloading",
+            Status::Paused => "Paused",
+            Status::Complete => "Complete",
+            Status::Error => "Error",
+        }
+    }
+
+    pub fn is_unfinished(self) -> bool {
+        matches!(
+            self,
+            Status::Queued | Status::Downloading | Status::Paused | Status::Error
+        )
+    }
+
+    /// Sort order used by the download table: active work first, finished last.
+    pub fn rank(self) -> u8 {
+        match self {
+            Status::Downloading => 0,
+            Status::Queued => 1,
+            Status::Paused => 2,
+            Status::Error => 3,
+            Status::Complete => 4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Category {
+    Video,
+    Music,
+    Documents,
+    Programs,
+    Compressed,
+    #[default]
+    Other,
+}
+
+impl Category {
+    pub const ALL: [Category; 6] = [
+        Category::Video,
+        Category::Music,
+        Category::Documents,
+        Category::Programs,
+        Category::Compressed,
+        Category::Other,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Category::Video => "Video",
+            Category::Music => "Music",
+            Category::Documents => "Documents",
+            Category::Programs => "Programs",
+            Category::Compressed => "Compressed",
+            Category::Other => "Other",
+        }
+    }
+
+    pub fn folder_name(self) -> &'static str {
+        match self {
+            Category::Video => "Video",
+            Category::Music => "Music",
+            Category::Documents => "Documents",
+            Category::Programs => "Programs",
+            Category::Compressed => "Archives",
+            Category::Other => "Other",
+        }
+    }
+
+    pub fn color(self) -> eframe::egui::Color32 {
+        match self {
+            Category::Video => eframe::egui::Color32::from_rgb(0x5B, 0x6C, 0xD6),
+            Category::Music => eframe::egui::Color32::from_rgb(0x0E, 0x9A, 0x8A),
+            Category::Documents => eframe::egui::Color32::from_rgb(0xE0, 0x7A, 0x1B),
+            Category::Programs => eframe::egui::Color32::from_rgb(0x7A, 0x57, 0xC2),
+            Category::Compressed => eframe::egui::Color32::from_rgb(0x8A, 0x6D, 0x3B),
+            Category::Other => eframe::egui::Color32::from_rgb(0x64, 0x74, 0x8B),
+        }
+    }
+
+    pub fn from_filename(name: &str) -> Category {
+        let ext = extension_of(name);
+        // Extension groups are the ones Internet Download Manager ships in its own
+        // string table (read out of the original download manager), so a file lands in the same category.
+        match ext.as_str() {
+            // FlowGet Video list: avi mpg mpe mpeg asf wmv mov qt rm mp4 flv m4v webm ogv ogg mkv ts tsv
+            // (m3u8 / mpd are added: they are the stream playlists FlowGet downloads.)
+            "avi" | "mpg" | "mpe" | "mpeg" | "asf" | "wmv" | "mov" | "qt" | "rm" | "mp4"
+            | "flv" | "m4v" | "webm" | "ogv" | "ogg" | "mkv" | "ts" | "tsv" | "m3u8"
+            | "mpd" => Category::Video,
+            // FlowGet Music list: mp3 wav wma mpa ram ra aac aif m4a tsa
+            "mp3" | "wav" | "wma" | "mpa" | "ram" | "ra" | "aac" | "aif" | "aiff" | "m4a"
+            | "tsa" => Category::Music,
+            // FlowGet Documents list: doc pdf ppt pps docx pptx
+            "doc" | "pdf" | "ppt" | "pps" | "docx" | "pptx" => Category::Documents,
+            // FlowGet Programs list: exe msi (plus installer families)
+            "exe" | "msi" | "msu" | "apk" => Category::Programs,
+            // FlowGet Compressed list: zip rar r0* r1* arj gz sit sitx sea ace bz2 7z
+            "zip" | "rar" | "r0" | "r1" | "arj" | "gz" | "gzip" | "sit" | "sitx" | "sea"
+            | "ace" | "bz2" | "7z" => Category::Compressed,
+            _ => Category::Other,
+        }
+    }
+}
+
+pub fn extension_of(name: &str) -> String {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// A category the user defined themselves.
+///
+/// The built-in [`Category`] groups are the ones FlowGet ships. This one lets the
+/// user say "every .psd and .ai file goes into Design", which FlowGet does with its
+/// own editable category list.
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct CustomCategory {
+    pub name: String,
+    /// The extensions, separated by spaces or commas ("psd ai .sketch").
+    pub extensions: String,
+    /// The folder of the files. A plain name is created inside the download
+    /// folder, a full path is used as it is.
+    pub folder: String,
+}
+
+impl CustomCategory {
+    /// The extensions as a clean lowercase list.
+    pub fn extension_list(&self) -> Vec<String> {
+        self.extensions
+            .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+            .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+
+    /// True when the file name belongs to this category.
+    pub fn matches(&self, name: &str) -> bool {
+        let ext = extension_of(name);
+        !ext.is_empty() && self.extension_list().contains(&ext)
+    }
+
+    /// True when the category has enough settings to be used.
+    pub fn is_usable(&self) -> bool {
+        !self.name.trim().is_empty() && !self.extension_list().is_empty()
+    }
+}
+
+/// The order of a download: the important ones go first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Priority {
+    Low,
+    #[default]
+    Normal,
+    High,
+}
+
+impl Priority {
+    pub fn label(self) -> &'static str {
+        match self {
+            Priority::High => "High",
+            Priority::Normal => "Normal",
+            Priority::Low => "Low",
+        }
+    }
+
+    /// The order of the list: the high priority first.
+    pub fn rank(self) -> u8 {
+        match self {
+            Priority::High => 0,
+            Priority::Normal => 1,
+            Priority::Low => 2,
+        }
+    }
+}
+
+/// What happens when the file is already in the folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DuplicateAction {
+    /// The user is asked.
+    #[default]
+    Ask,
+    /// The old file is replaced.
+    Overwrite,
+    /// A new name is made (`file (2).zip`).
+    Rename,
+    /// The download is not started.
+    Skip,
+}
+
+impl DuplicateAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            DuplicateAction::Ask => "Ask every time",
+            DuplicateAction::Overwrite => "Overwrite",
+            DuplicateAction::Rename => "Make a new name",
+            DuplicateAction::Skip => "Do not download",
+        }
+    }
+}
+
+/// A list of downloads (a queue). FlowGet has several of them, one for each kind
+/// of file, and the user switches between them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Queue {
+    pub name: String,
+    /// The colour of the point in the list, as a name ("blue", "green", ...).
+    pub color: String,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self {
+            name: "Downloads".to_string(),
+            color: "accent".to_string(),
+        }
+    }
+}
+
+impl Queue {
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            color: "accent".to_string(),
+        }
+    }
+
+    pub fn is_usable(&self) -> bool {
+        !self.name.trim().is_empty()
+    }
+}
+
+/// Which columns the download table shows.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColumnSettings {
+    pub status: bool,
+    pub size: bool,
+    pub progress: bool,
+    pub speed: bool,
+    pub eta: bool,
+    /// The order of the download is shown as a small mark.
+    pub priority: bool,
+}
+
+impl Default for ColumnSettings {
+    fn default() -> Self {
+        Self {
+            status: true,
+            size: true,
+            progress: true,
+            speed: true,
+            eta: true,
+            priority: true,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Download {
+    pub id: u64,
+    pub url: String,
+    pub filename: String,
+    pub folder: String,
+    pub description: String,
+    pub category: Category,
+    pub status: Status,
+    pub total_bytes: u64,
+    pub downloaded_bytes: u64,
+    pub speed: f64,
+    pub error: Option<String>,
+    /// Id of the inbox entry this download came from. It keeps a capture that
+    /// arrives while the app is closed from being added twice.
+    #[serde(default)]
+    pub source_id: Option<String>,
+    /// The name of the user category the file was sorted into, if any.
+    #[serde(default)]
+    pub custom_category: Option<String>,
+    /// The order of the download: the important ones go first.
+    #[serde(default)]
+    pub priority: Priority,
+    /// The speed limit of this file alone, in KB/s. Zero means no limit.
+    #[serde(default)]
+    pub speed_limit_kbps: u32,
+    /// The download stops by itself when it reaches this size.
+    #[serde(default)]
+    pub stop_at_bytes: Option<u64>,
+    /// The download starts at this moment (seconds since 1970). It is the
+    /// "download later" of FlowGet, for one file only.
+    #[serde(default)]
+    pub scheduled_at: Option<i64>,
+    /// The cookies that are sent with the request. Some sites only give the
+    /// file to a browser that is already connected.
+    #[serde(default)]
+    pub cookies: String,
+    /// The name of the file is built from a template ("{name} - {date}.{ext}").
+    #[serde(default)]
+    pub name_template: String,
+    /// The list (queue) the download belongs to.
+    #[serde(default)]
+    pub queue: String,
+    /// When the download was added (seconds since 1970).
+    #[serde(default)]
+    pub added_at: i64,
+    /// How many times the download failed and was tried again.
+    #[serde(default)]
+    pub retries: u32,
+    /// When the next try happens (seconds since 1970).
+    #[serde(default)]
+    pub retry_at: Option<i64>,
+    /// The file is finished and is only kept in the history.
+    #[serde(default)]
+    pub archived: bool,
+    /// The fingerprint of the file (SHA-256), computed when it is finished.
+    #[serde(default)]
+    pub checksum: Option<String>,
+    /// The folder the archive was opened in.
+    #[serde(default)]
+    pub extracted_to: Option<String>,
+    /// The other addresses of the same file.
+    ///
+    /// When the main address fails, the next one is tried: a file that is
+    /// on a server that is down can still come from another one. The list
+    /// is also used to continue a download that was interrupted.
+    #[serde(default)]
+    pub mirrors: Vec<String>,
+}
+
+impl Download {
+    pub fn path(&self) -> PathBuf {
+        Path::new(&self.folder).join(&self.filename)
+    }
+
+    pub fn fraction(&self) -> f32 {
+        if self.status == Status::Complete {
+            return 1.0;
+        }
+        if self.total_bytes == 0 {
+            return 0.0;
+        }
+        (self.downloaded_bytes as f64 / self.total_bytes as f64).clamp(0.0, 1.0) as f32
+    }
+
+    pub fn eta_seconds(&self) -> Option<u64> {
+        if self.status == Status::Complete {
+            return Some(0);
+        }
+        if self.speed < 1.0 || self.total_bytes == 0 || self.downloaded_bytes >= self.total_bytes
+        {
+            return None;
+        }
+        Some(((self.total_bytes - self.downloaded_bytes) as f64 / self.speed).ceil() as u64)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Scheduler {
+    pub enabled: bool,
+    pub start_hour: u32,
+    pub start_minute: u32,
+    pub stop_hour: u32,
+    pub stop_minute: u32,
+}
+
+impl Default for Scheduler {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start_hour: 9,
+            start_minute: 0,
+            stop_hour: 18,
+            stop_minute: 0,
+        }
+    }
+}
+
+impl Scheduler {
+    pub fn start_minutes(&self) -> u32 {
+        self.start_hour * 60 + self.start_minute
+    }
+
+    pub fn stop_minutes(&self) -> u32 {
+        self.stop_hour * 60 + self.stop_minute
+    }
+
+    pub fn allows_now(&self, minutes_now: u32) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        let start = self.start_minutes();
+        let stop = self.stop_minutes();
+        if start == stop {
+            true
+        } else if start < stop {
+            minutes_now >= start && minutes_now < stop
+        } else {
+            minutes_now >= start || minutes_now < stop
+        }
+    }
+}
+
+/// The limit of the speed follows the clock.
+///
+/// The way FlowGet does it: the line is busy in the day, so the downloads are
+/// slow; at night the line is free, so they go fast.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpeedSchedule {
+    /// The schedule is on.
+    pub enabled: bool,
+    /// The window of the busy hours starts at this hour and minute.
+    pub start_hour: u32,
+    pub start_minute: u32,
+    /// The window of the busy hours ends at this hour and minute.
+    pub stop_hour: u32,
+    pub stop_minute: u32,
+    /// The limit inside the window, in KB/s. Zero means no limit.
+    pub limit_kbps: u32,
+    /// The limit outside the window, in KB/s. Zero means no limit.
+    pub free_kbps: u32,
+}
+
+impl Default for SpeedSchedule {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start_hour: 8,
+            start_minute: 0,
+            stop_hour: 23,
+            stop_minute: 0,
+            limit_kbps: 512,
+            free_kbps: 0,
+        }
+    }
+}
+
+impl SpeedSchedule {
+    fn minutes(hour: u32, minute: u32) -> u32 {
+        hour.min(23) * 60 + minute.min(59)
+    }
+
+    pub fn start_minutes(&self) -> u32 {
+        Self::minutes(self.start_hour, self.start_minute)
+    }
+
+    pub fn stop_minutes(&self) -> u32 {
+        Self::minutes(self.stop_hour, self.stop_minute)
+    }
+
+    /// True when the clock is inside the window of the busy hours.
+    pub fn is_busy_at(&self, minutes_now: u32) -> bool {
+        let start = self.start_minutes();
+        let stop = self.stop_minutes();
+        if start == stop {
+            false
+        } else if start < stop {
+            minutes_now >= start && minutes_now < stop
+        } else {
+            minutes_now >= start || minutes_now < stop
+        }
+    }
+
+    /// The limit of a download at this moment, in KB/s.
+    ///
+    /// Zero means "no limit".
+    pub fn limit_at(&self, minutes_now: u32) -> u32 {
+        if self.is_busy_at(minutes_now) {
+            self.limit_kbps
+        } else {
+            self.free_kbps
+        }
+    }
+
+    /// A short text of the window, for the settings.
+    pub fn window_text(&self) -> String {
+        format!(
+            "{}:{:02} - {}:{:02}",
+            self.start_hour, self.start_minute, self.stop_hour, self.stop_minute
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Theme {
+    #[default]
+    Light,
+    Dark,
+}
+
+/// The settings of the browser bridge.
+///
+/// They live in the app — the extension reads them from here — so there is one
+/// place where they are changed and one place where they are stored.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[serde(default)]
+pub struct BrowserSettings {
+    /// Intercept the downloads of the browser.
+    pub auto_capture: bool,
+    /// Show a notification in the browser when a link is captured.
+    pub notifications: bool,
+    /// Also capture the stream playlists (m3u8, mpd).
+    pub media: bool,
+    /// The file extensions that are captured, separated by spaces.
+    pub file_types: String,
+    /// The sites that are never captured, one pattern per line.
+    pub excluded_sites: String,
+    /// The three entries of the right-click menu of the extension.
+    pub menu_download: bool,
+    pub menu_sniff: bool,
+    pub menu_open: bool,
+    /// The floating "Download this video" button over the videos of a page.
+    pub video_button: bool,
+    /// Show the "Download file info" window for every link of the browser, so
+    /// the name and the folder can be chosen before the file is fetched.
+    pub ask_before_download: bool,
+    /// Take over a link with Alt+click when the app is running.
+    pub alt_click: bool,
+    /// Show the FlowGet panel of page links on pages.
+    pub panel: bool,
+    /// Notify in the browser when a download finishes.
+    pub notify_complete: bool,
+    /// How many links the page panel shows at most.
+    pub panel_max_links: u32,
+    /// Smallest image (in KB) collected by "Download all images".
+    pub min_image_kb: u32,
+    /// The image extensions collected by "Download all images".
+    pub image_exts: String,
+    /// Try the local WebSocket before native messaging.
+    pub prefer_websocket: bool,
+    /// Milliseconds to wait for the app's WebSocket before native fallback.
+    pub capture_delay_ms: u32,
+    /// Send the referrer of the page with a captured link.
+    pub send_referrer: bool,
+    /// Capture links that point at localhost or a private address.
+    pub capture_local: bool,
+}
+
+/// The default image extensions collected by "Download all images".
+pub const DEFAULT_IMAGE_EXTS: &str =
+    "jpg jpeg png gif webp bmp svg avif tif tiff ico";
+
+/// The file types FlowGet takes over (read out of its own string table).
+pub const DEFAULT_FILE_TYPES: &str = "3gp avi flv mkv mov mp4 m4v mpeg mpg mpe wmv webm ogv ts mts m2ts vob asf rm rmvb mp3 m4a aac ogg oga wav flac wma ape opus zip rar 7z tar gz gzip bz2 xz iso cab arj lzh ace sit sitx sea z zst exe msi msu apk app dmg pkg pdf doc docx ppt pptx xls xlsx odt ods img vhd vmdk bin dat torrent magnet";
+
+/// The sites FlowGet never captures.
+pub const DEFAULT_EXCLUDED_SITES: &str = "*.update.microsoft.com\n*.download.windowsupdate.com\n*.windowsupdate.com\n*.microsoft.com\n*.voice2page.com";
+
+impl Default for BrowserSettings {
+    fn default() -> Self {
+        Self {
+            auto_capture: true,
+            notifications: true,
+            media: true,
+            file_types: DEFAULT_FILE_TYPES.to_string(),
+            excluded_sites: DEFAULT_EXCLUDED_SITES.to_string(),
+            menu_download: true,
+            menu_sniff: true,
+            menu_open: true,
+            video_button: true,
+            // The way of FlowGet: the window with the details of the file opens
+            // before the file is fetched.
+            ask_before_download: true,
+            alt_click: true,
+            panel: true,
+            notify_complete: true,
+            panel_max_links: 50,
+            min_image_kb: 100,
+            image_exts: DEFAULT_IMAGE_EXTS.to_string(),
+            prefer_websocket: true,
+            capture_delay_ms: 700,
+            send_referrer: true,
+            capture_local: false,
+        }
+    }
+}
+
+impl BrowserSettings {
+    /// The file types as a list.
+    pub fn file_type_list(&self) -> Vec<String> {
+        self.file_types
+            .split_whitespace()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+
+    /// The excluded sites as a list.
+    pub fn excluded_site_list(&self) -> Vec<String> {
+        self.excluded_sites
+            .lines()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub default_folder: String,
+    pub max_concurrent: usize,
+    pub connections: usize,
+    /// The limit of every download alone, in KB/s.
+    pub speed_limit_kbps: u32,
+    /// The limit of all the downloads together, in KB/s. Zero means no
+    /// limit.
+    pub speed_limit_total_kbps: u32,
+    /// The limit of the speed follows the clock (slow in the day, fast at
+    /// night).
+    pub speed_schedule: SpeedSchedule,
+    /// The archives are opened when the download is finished.
+    pub auto_extract: bool,
+    /// The archive is removed once it is opened.
+    pub delete_archive_after_extract: bool,
+    /// The fingerprint (SHA-256) of the file is computed when it is
+    /// finished.
+    pub verify_checksum: bool,
+    /// A small picture of the image files is shown in the list.
+    pub show_thumbnails: bool,
+    pub auto_start: bool,
+    pub show_details: bool,
+    pub show_dashboard: bool,
+    pub auto_organize: bool,
+    pub dont_show_complete: bool,
+    pub scheduler: Scheduler,
+    pub theme: Theme,
+    /// The language of the window (French, Darija, Arabic, English).
+    pub locale: Locale,
+    pub clipboard_monitor: bool,
+    pub close_to_tray: bool,
+    /// The settings of the browser extension.
+    pub browser: BrowserSettings,
+    /// The categories the user defined themselves.
+    pub custom_categories: Vec<CustomCategory>,
+    /// Which columns the download table shows.
+    pub columns: ColumnSettings,
+    /// The folder that was remembered for a category. The key is the name of
+    /// the category, the value the folder of the last download of it.
+    pub category_folders: std::collections::BTreeMap<String, String>,
+    /// Ask for the name and the folder of a download before it starts.
+    pub ask_before_download: bool,
+    /// The lists of downloads. The first one is the list that is shown.
+    pub queues: Vec<Queue>,
+    /// The folders that are watched: every new file in them is added.
+    pub watch_folders: Vec<String>,
+    /// What happens when the file is already in the folder.
+    pub duplicate_action: DuplicateAction,
+    /// A sound when a download is finished.
+    pub sound_on_complete: bool,
+    /// A notification of Windows when a download is finished.
+    pub notify_on_complete: bool,
+    /// The toast of Windows (the little window of the notification) when a
+    /// download is finished.
+    pub windows_toast: bool,
+    /// The failed downloads are tried again.
+    pub auto_retry: bool,
+    /// How many times a failed download is tried again.
+    pub auto_retry_times: u32,
+    /// The name of a new file is built from this template.
+    pub name_template: String,
+    /// The name of the browser that is sent with the requests.
+    pub user_agent: String,
+    /// The proxy that is used for the downloads ("host:port").
+    pub proxy: String,
+    /// The path of ffmpeg, used to join DASH video + audio tracks. Empty means
+    /// "ffmpeg" from PATH.
+    pub ffmpeg_path: String,
+    /// Join the separate video and audio tracks of a stream automatically.
+    pub merge_dash: bool,
+    /// The program that opens magnet/.torrent links. Empty means the default
+    /// handler of Windows.
+    pub torrent_handler: String,
+    /// The keyboard shortcuts of the window are on.
+    pub shortcuts: bool,
+    /// The window is always on top of the others.
+    pub always_on_top: bool,
+    /// The finished downloads are kept in the history.
+    pub keep_history: bool,
+    /// How many days the history is kept.
+    pub history_days: u32,
+    /// The settings of the "check for updates" feature.
+    pub updates: UpdateSettings,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            default_folder: default_download_folder(),
+            max_concurrent: 3,
+            connections: 8,
+            speed_limit_kbps: 0,
+            speed_limit_total_kbps: 0,
+            speed_schedule: SpeedSchedule::default(),
+            auto_extract: false,
+            delete_archive_after_extract: false,
+            verify_checksum: true,
+            show_thumbnails: true,
+            auto_start: true,
+            show_details: true,
+            show_dashboard: true,
+            auto_organize: false,
+            dont_show_complete: false,
+            scheduler: Scheduler::default(),
+            theme: Theme::Light,
+            locale: Locale::En,
+            clipboard_monitor: true,
+            close_to_tray: true,
+            browser: BrowserSettings::default(),
+            custom_categories: Vec::new(),
+            columns: ColumnSettings::default(),
+            category_folders: std::collections::BTreeMap::new(),
+            ask_before_download: true,
+            queues: vec![Queue::new("Downloads")],
+            watch_folders: Vec::new(),
+            duplicate_action: DuplicateAction::Ask,
+            sound_on_complete: false,
+            notify_on_complete: true,
+            windows_toast: true,
+            auto_retry: true,
+            auto_retry_times: 3,
+            name_template: "{name}.{ext}".to_string(),
+            user_agent: String::new(),
+            proxy: String::new(),
+            ffmpeg_path: String::new(),
+            merge_dash: true,
+            torrent_handler: String::new(),
+            shortcuts: true,
+            always_on_top: false,
+            keep_history: true,
+            history_days: 30,
+            updates: UpdateSettings::default(),
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersistedState {
+    pub downloads: Vec<Download>,
+    pub prefs: Prefs,
+    pub next_id: u64,
+}
+
+pub fn default_download_folder() -> String {
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let downloads = Path::new(&profile).join("Downloads");
+        if downloads.is_dir() {
+            return downloads.to_string_lossy().to_string();
+        }
+    }
+    std::env::current_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| ".".to_string())
+}
+
+/// Splits a name into the name itself and its extension.
+pub fn split_extension(name: &str) -> (String, String) {
+    match name.rfind('.') {
+        // A dot at the start is not an extension (".gitignore").
+        Some(index) if index > 0 => (
+            name[..index].to_string(),
+            name[index + 1..].to_string(),
+        ),
+        _ => (name.to_string(), String::new()),
+    }
+}
+
+/// The quality of a file, read out of its name ("1080p", "720p", "HD").
+pub fn quality_of(name: &str) -> String {
+    let lowered = name.to_ascii_lowercase();
+    for tag in ["2160p", "1440p", "1080p", "720p", "480p", "360p", "4k", "hd"] {
+        if lowered.contains(tag) {
+            return tag.to_string();
+        }
+    }
+    String::new()
+}
+
+/// The name of the host of an address ("www.site.com").
+pub fn host_of(url: &str) -> String {
+    let text = url.trim();
+    let rest = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))
+        .unwrap_or(text);
+    let rest = rest.split('/').next().unwrap_or("");
+    let rest = rest.split('?').next().unwrap_or("");
+    let rest = rest.split('#').next().unwrap_or("");
+    // The part before the "@" is the password of the address.
+    rest.split('@').next_back().unwrap_or(rest).to_string()
+}
+
+/// Builds the name of a file from a template.
+///
+/// The words of the template are replaced: `{name}`, `{ext}`, `{date}`,
+/// `{time}`, `{category}`, `{size}`, `{host}` and `{quality}`. A template
+/// that is empty leaves the name alone.
+pub fn apply_name_template(
+    template: &str,
+    filename: &str,
+    category: &Category,
+    url: &str,
+    total_bytes: u64,
+) -> String {
+    let template = template.trim();
+    if template.is_empty() {
+        return filename.to_string();
+    }
+    let (stem, ext) = split_extension(filename);
+    let extension = ext.clone();
+    let now = chrono::Local::now();
+    let date = now.format("%Y-%m-%d").to_string();
+    let time = now.format("%H-%M-%S").to_string();
+    let mut out = template.to_string();
+    let replacements: [(&str, String); 8] = [
+        ("{name}", stem),
+        ("{ext}", ext),
+        ("{date}", date),
+        ("{time}", time),
+        ("{category}", category.label().to_string()),
+        ("{size}", format_bytes(total_bytes)),
+        ("{host}", host_of(url)),
+        ("{quality}", quality_of(filename)),
+    ];
+    for (word, value) in replacements {
+        out = out.replace(word, &value);
+    }
+    // A template without an extension gets the one of the file back.
+    if !out.contains('.') && !extension.is_empty() {
+        out.push('.');
+        out.push_str(&extension);
+    }
+    out
+}
+
+/// One of the folders of the user: "Desktop", "Documents", "Pictures", ...
+///
+/// The name is the English one, so the same list works on every system.
+pub fn known_folder(name: &str) -> String {
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let folder = Path::new(&profile).join(name);
+        if folder.is_dir() {
+            return folder.to_string_lossy().to_string();
+        }
+    }
+    default_download_folder()
+}
+
+/// The portable mode: the data stays beside the program.
+///
+/// It is the mode of a key or of a small server: the app can be copied
+/// somewhere else and it takes its settings and its list with it. Nothing
+/// is written in the profile of the user.
+static PORTABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Turns the portable mode on or off.
+///
+/// It is called before anything is written, so the state and the settings go
+/// to the right place from the very first moment.
+pub fn set_portable(on: bool) {
+    PORTABLE.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// True when the app runs in the portable mode.
+pub fn is_portable() -> bool {
+    PORTABLE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The folder of the program, when the app is portable.
+fn portable_folder() -> Option<PathBuf> {
+    if !is_portable() {
+        return None;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|folder| folder.to_path_buf()))
+}
+
+/// The folder where the app keeps its data.
+///
+/// The browser starts the native messaging host **without the environment of
+/// the user**, so `APPDATA` cannot be trusted there. The folder is asked from
+/// Windows itself (the known folder of the roaming application data).
+pub fn app_data_dir() -> PathBuf {    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        extern "system" {
+            fn SHGetKnownFolderPath(
+                folder: *const u8,
+                flags: u32,
+                token: *mut c_void,
+                out: *mut *mut u16,
+            ) -> i32;
+            fn CoTaskMemFree(ptr: *mut c_void);
+        }
+        // FOLDERID_RoamingAppData = {62AB5D82-FDC1-4DC3-A9DD-070D1D49DBC3}
+        const FOLDERID: [u8; 16] = [
+            0x82, 0x5D, 0xAB, 0x62, 0xC1, 0xFD, 0xC3, 0x4D, 0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0xDB,
+            0xC3,
+        ];
+        unsafe {
+            let mut out: *mut u16 = std::ptr::null_mut();
+            if SHGetKnownFolderPath(FOLDERID.as_ptr(), 0, std::ptr::null_mut(), &mut out) == 0
+                && !out.is_null()
+            {
+                let mut length = 0usize;
+                while *out.add(length) != 0 {
+                    length += 1;
+                }
+                let text = String::from_utf16_lossy(std::slice::from_raw_parts(out, length));
+                CoTaskMemFree(out as *mut c_void);
+                if !text.is_empty() {
+                    return PathBuf::from(text);
+                }
+            }
+        }
+    }
+    std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir())
+}
+
+/// The folder of the program: the app and the native messaging host live in
+/// the same one, so they always find each other — even when the browser
+/// starts the host without the environment of the user.
+pub fn app_folder() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(folder) = exe.parent() {
+            if folder.join("flowget.exe").is_file() || folder.join("flowget-host.exe").is_file() {
+                return folder.to_path_buf();
+            }
+        }
+    }
+    app_data_dir().join(APP_NAME)
+}
+
+pub fn state_path() -> PathBuf {
+    // In the portable mode the state stays beside the program.
+    if let Some(folder) = portable_folder() {
+        return folder.join("state.json");
+    }
+    app_data_dir().join(APP_NAME).join("state.json")
+}
+
+/// Log of the commands the browser sent through the native messaging host.
+pub fn browser_log_path() -> PathBuf {
+    app_folder().join("browser.log")
+}
+
+/// The settings of the browser bridge, next to the program, so the native
+/// messaging host can read them without knowing the user.
+pub fn browser_settings_path() -> PathBuf {
+    app_folder().join("browser-settings.json")
+}
+
+/// Writes the settings of the browser bridge next to the program.
+pub fn save_browser_settings(settings: &BrowserSettings) {
+    if let Ok(text) = serde_json::to_string_pretty(settings) {
+        let _ = std::fs::write(browser_settings_path(), text);
+    }
+}
+
+/// Reads the settings of the browser bridge from beside the program.
+pub fn load_browser_settings() -> Option<BrowserSettings> {
+    let text = std::fs::read_to_string(browser_settings_path()).ok()?;
+    serde_json::from_str::<BrowserSettings>(&text).ok()
+}
+
+/// Reads the persisted state exactly as it is on disk, without changing any
+/// status. Used to merge downloads that another process (the browser native
+/// messaging host) added while this app was running.
+pub fn load_state_raw() -> Option<PersistedState> {
+    let path = state_path();
+    let text = std::fs::read_to_string(&path).ok()?;
+    serde_json::from_str::<PersistedState>(&text).ok()
+}
+
+pub fn load_state() -> PersistedState {
+    let path = state_path();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(mut state) = serde_json::from_str::<PersistedState>(&text) {
+            // Nothing resumes silently at launch: put interrupted items on hold.
+            for d in &mut state.downloads {
+                if d.status == Status::Downloading || d.status == Status::Queued {
+                    d.status = Status::Paused;
+                }
+                d.speed = 0.0;
+            }
+            state.next_id = state
+                .downloads
+                .iter()
+                .map(|d| d.id.saturating_add(1))
+                .max()
+                .unwrap_or(1)
+                .max(state.next_id);
+            if state.prefs.default_folder.is_empty() {
+                state.prefs.default_folder = default_download_folder();
+            }
+            return state;
+        }
+    }
+    PersistedState {
+        downloads: Vec::new(),
+        prefs: Prefs::default(),
+        next_id: 1,
+    }
+}
+
+pub fn save_state(state: &PersistedState) {
+    let path = state_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(state) {
+        // A unique temp name, so two writers can never corrupt each other.
+        let tmp = path.with_extension(format!("json.tmp{}", std::process::id()));
+        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{} B", bytes)
+    }
+}
+
+pub fn format_speed(bytes_per_second: f64) -> String {
+    if bytes_per_second < 1.0 {
+        "-".to_string()
+    } else {
+        format!("{}/s", format_bytes(bytes_per_second as u64))
+    }
+}
+
+pub fn format_eta(seconds: u64) -> String {
+    if seconds == 0 {
+        return "-".to_string();
+    }
+    if seconds >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            (seconds % 3600) / 60,
+            seconds % 60
+        )
+    } else {
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+pub fn filename_from_url(url: &str) -> String {
+    let without_fragment = url.split('#').next().unwrap_or(url);
+    let without_query = without_fragment.split('?').next().unwrap_or(without_fragment);
+    let after_scheme = without_query
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(without_query);
+    let path = after_scheme
+        .split_once('/')
+        .map(|(_, rest)| rest)
+        .unwrap_or("");
+    let trimmed = path.trim_end_matches('/');
+    let raw = trimmed.rsplit('/').next().unwrap_or("");
+    let decoded = percent_decode(raw);
+    let cleaned: String = decoded
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if (c as u32) < 32 => '_',
+            c => c,
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches(['.', ' ']).to_string();
+    if cleaned.is_empty() {
+        "download.bin".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Makes a name that is safe to put in a folder: no path separators, no
+/// reserved characters, no `..`.
+pub fn sanitize_filename(name: &str) -> String {
+    let mapped: String = name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if (c as u32) < 32 => '_',
+            c => c,
+        })
+        .collect();
+    // A run of dots can never be a path, so keep only the first one.
+    let mut cleaned = String::with_capacity(mapped.len());
+    let mut previous_was_dot = false;
+    for c in mapped.chars() {
+        if c == '.' {
+            if previous_was_dot {
+                continue;
+            }
+            previous_was_dot = true;
+        } else {
+            previous_was_dot = false;
+        }
+        cleaned.push(c);
+    }
+    let cleaned = cleaned.trim().trim_matches(['.', ' ']).to_string();
+    if cleaned.is_empty() || cleaned == "_" {
+        String::new()
+    } else {
+        cleaned
+    }
+}
+
+/// Returns a filename that does not collide with a file on disk or a name already in use.
+pub fn unique_filename(folder: &str, wanted: &str, taken: &[String]) -> String {
+    let path = Path::new(folder);
+    let (stem, ext) = match wanted.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+        _ => (wanted.to_string(), String::new()),
+    };
+    let mut candidate = wanted.to_string();
+    let mut index = 1;
+    loop {
+        let exists = path.join(&candidate).exists();
+        let used = taken.iter().any(|t| t.eq_ignore_ascii_case(&candidate));
+        if !exists && !used {
+            return candidate;
+        }
+        candidate = format!("{} ({}){}", stem, index, ext);
+        index += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_browser_settings_have_all_the_capture_options() {
+        let settings = BrowserSettings::default();
+        assert!(settings.alt_click);
+        assert!(settings.panel);
+        assert!(settings.notify_complete);
+        assert!(settings.prefer_websocket);
+        assert!(settings.send_referrer);
+        assert!(!settings.capture_local);
+        assert_eq!(settings.panel_max_links, 50);
+        assert_eq!(settings.min_image_kb, 100);
+        assert_eq!(settings.capture_delay_ms, 700);
+        assert!(settings.image_exts.contains("png"));
+
+        // The JSON shape the extension reads must carry the new fields.
+        let value = serde_json::to_value(&settings).unwrap();
+        assert!(value.get("altClick").is_some());
+        assert!(value.get("panelMaxLinks").is_some());
+        assert!(value.get("imageExts").is_some());
+        assert!(value.get("notifyComplete").is_some());
+    }
+
+    #[test]
+    fn the_data_folder_is_the_real_one() {
+        let folder = app_data_dir();
+        println!("the data folder is: {}", folder.display());
+        assert!(folder.exists(), "the data folder must exist");
+        assert!(
+            folder.to_string_lossy().to_lowercase().contains("appdata")
+                || folder.to_string_lossy().to_lowercase().contains("roaming"),
+            "the data folder must be the roaming application data: {}",
+            folder.display()
+        );
+    }
+
+    #[test]
+    fn names_from_urls() {
+        assert_eq!(
+            filename_from_url("https://example.com/files/movie%20night.mp4?token=1"),
+            "movie night.mp4"
+        );
+        assert_eq!(filename_from_url("https://example.com/"), "download.bin");
+    }
+
+    #[test]
+    fn categories_by_extension() {
+        assert_eq!(Category::from_filename("a.MP4"), Category::Video);
+        assert_eq!(Category::from_filename("a.zip"), Category::Compressed);
+        assert_eq!(Category::from_filename("a.unknown"), Category::Other);
+    }
+
+    #[test]
+    fn a_user_category_matches_its_own_extensions() {
+        let category = CustomCategory {
+            name: "Design".to_string(),
+            // Spaces, commas, semicolons and dots are all separators.
+            extensions: "psd, ai .sketch; PSD".to_string(),
+            folder: "Design".to_string(),
+        };
+        assert!(category.is_usable());
+        assert_eq!(
+            category.extension_list(),
+            vec!["psd", "ai", "sketch", "psd"]
+        );
+        assert!(category.matches("mockup.PSD"));
+        assert!(category.matches("logo.ai"));
+        assert!(category.matches("board.sketch"));
+        assert!(!category.matches("photo.jpg"));
+        // A file without an extension must never match an empty extension.
+        assert!(!category.matches("README"));
+    }
+
+    #[test]
+    fn an_unfinished_user_category_is_not_used() {
+        assert!(!CustomCategory::default().is_usable());
+        let without_name = CustomCategory {
+            name: "   ".to_string(),
+            extensions: "psd".to_string(),
+            folder: String::new(),
+        };
+        assert!(!without_name.is_usable());
+        let without_extensions = CustomCategory {
+            name: "Design".to_string(),
+            extensions: " , ; ".to_string(),
+            folder: String::new(),
+        };
+        assert!(!without_extensions.is_usable());
+        assert!(!without_extensions.matches("a.psd"));
+    }
+
+    #[test]
+    fn every_column_is_on_by_default() {
+        let columns = ColumnSettings::default();
+        assert!(columns.status);
+        assert!(columns.size);
+        assert!(columns.progress);
+        assert!(columns.speed);
+        assert!(columns.eta);
+    }
+
+    #[test]
+    fn an_old_state_file_still_loads() {
+        // A state.json written before the user categories and the column
+        // settings existed must load with the defaults.
+        let prefs: Prefs = serde_json::from_str("{}").expect("empty prefs must load");
+        assert!(prefs.custom_categories.is_empty());
+        assert!(prefs.columns.status);
+        assert!(prefs.columns.eta);
+        assert!(prefs.category_folders.is_empty());
+        assert!(prefs.ask_before_download);
+    }
+
+    #[test]
+    fn the_folder_of_a_category_is_remembered() {
+        // The "Download file info" window can remember the folder of a
+        // category: the next file of that kind goes there.
+        let mut prefs = Prefs::default();
+        assert!(prefs.category_folders.is_empty());
+        prefs.category_folders
+            .insert("Video".to_string(), "C:\\Downloads\\Video".to_string());
+        assert_eq!(
+            prefs.category_folders.get("Video").map(String::as_str),
+            Some("C:\\Downloads\\Video")
+        );
+        assert!(!prefs.category_folders.contains_key("Music"));
+
+        // The map survives a round trip through the state file.
+        let text = serde_json::to_string(&prefs).expect("prefs must save");
+        let back: Prefs = serde_json::from_str(&text).expect("prefs must load");
+        assert_eq!(back.category_folders, prefs.category_folders);
+    }
+
+    #[test]
+    fn the_file_info_window_is_on_by_default() {
+        // The way of FlowGet: the window with the details of the file opens
+        // before the file is fetched.
+        let settings = BrowserSettings::default();
+        assert!(settings.ask_before_download);
+        assert!(settings.video_button);
+    }
+
+    #[test]
+    fn the_name_is_built_from_a_template() {
+        // The template of the name: {name}, {ext}, {category}, {quality}...
+        let name = apply_name_template(
+            "{category} - {name}.{ext}",
+            "Never Gonna Give You Up.mp4",
+            &Category::Video,
+            "https://www.youtube.com/watch?v=abc",
+            12_000_000,
+        );
+        assert_eq!(name, "Video - Never Gonna Give You Up.mp4");
+
+        // The quality is read out of the name of the file.
+        let name = apply_name_template(
+            "{quality}.{ext}",
+            "clip-1080p.mp4",
+            &Category::Video,
+            "https://site.com/a",
+            0,
+        );
+        assert_eq!(name, "1080p.mp4");
+
+        // The date and the host are there too.
+        let name = apply_name_template(
+            "{host}_{date}.{ext}",
+            "file.zip",
+            &Category::Other,
+            "https://www.site.com/a/b",
+            0,
+        );
+        assert!(name.starts_with("www.site.com_"));
+        assert!(name.ends_with(".zip"));
+
+        // A template without an extension gets the one of the file back.
+        let name = apply_name_template(
+            "{name}",
+            "file.zip",
+            &Category::Other,
+            "https://site.com",
+            0,
+        );
+        assert_eq!(name, "file.zip");
+    }
+
+    #[test]
+    fn the_extension_of_a_name_is_split() {
+        assert_eq!(split_extension("movie.mp4"), ("movie".to_string(), "mp4".to_string()));
+        assert_eq!(split_extension("a.b.c.tar.gz"), ("a.b.c.tar".to_string(), "gz".to_string()));
+        assert_eq!(split_extension("noextension"), ("noextension".to_string(), String::new()));
+        // A dot at the start is not an extension.
+        assert_eq!(split_extension(".gitignore"), (".gitignore".to_string(), String::new()));
+    }
+
+    #[test]
+    fn the_host_of_an_address_is_read() {
+        assert_eq!(host_of("https://www.youtube.com/watch?v=1"), "www.youtube.com");
+        assert_eq!(host_of("http://site.com/a/b?c=1"), "site.com");
+        assert_eq!(host_of("site.com"), "site.com");
+    }
+
+    #[test]
+    fn the_new_settings_have_their_defaults() {
+        // An old state file must still load.
+        let prefs: Prefs = serde_json::from_str("{}").expect("empty prefs must load");
+        assert_eq!(prefs.queues.len(), 1);
+        assert!(prefs.queues[0].is_usable());
+        assert!(prefs.watch_folders.is_empty());
+        assert_eq!(prefs.duplicate_action, DuplicateAction::Ask);
+        assert!(prefs.auto_retry);
+        assert_eq!(prefs.auto_retry_times, 3);
+        assert_eq!(prefs.name_template, "{name}.{ext}");
+        assert!(prefs.shortcuts);
+        assert!(prefs.keep_history);
+        assert!(!prefs.always_on_top);
+        assert!(!prefs.auto_extract);
+        assert!(!prefs.delete_archive_after_extract);
+        assert!(prefs.verify_checksum);
+        assert!(!prefs.speed_schedule.enabled);
+    }
+
+    #[test]
+    fn the_speed_schedule_knows_its_window() {
+        // The window of the busy hours, in minutes.
+        let schedule = SpeedSchedule {
+            enabled: true,
+            start_hour: 8,
+            start_minute: 0,
+            stop_hour: 23,
+            stop_minute: 0,
+            limit_kbps: 512,
+            free_kbps: 0,
+        };
+        // 07:30 -> free.
+        assert!(!schedule.is_busy_at(7 * 60 + 30));
+        // 08:00 -> busy.
+        assert!(schedule.is_busy_at(8 * 60));
+        // 22:59 -> busy, 23:00 -> free.
+        assert!(schedule.is_busy_at(22 * 60 + 59));
+        assert!(!schedule.is_busy_at(23 * 60));
+        // The limit of a download follows the clock.
+        assert_eq!(schedule.limit_at(7 * 60 + 30), 0);
+        assert_eq!(schedule.limit_at(8 * 60), 512);
+        // A second window (the night) is read the same way.
+        let night = SpeedSchedule {
+            enabled: true,
+            start_hour: 2,
+            start_minute: 0,
+            stop_hour: 6,
+            stop_minute: 0,
+            limit_kbps: 1024,
+            free_kbps: 2048,
+        };
+        assert!(night.is_busy_at(2 * 60));
+        assert!(night.is_busy_at(5 * 60 + 59));
+        assert!(!night.is_busy_at(23 * 60 + 30));
+        assert_eq!(night.limit_at(23 * 60 + 30), 2048);
+    }
+
+    #[test]
+    fn a_download_carries_its_own_rules() {
+        // Every download can have its own order, its own limit and its own
+        // time to start.
+        let d: Download = serde_json::from_str("{}").expect("an empty download must load");
+        assert_eq!(d.priority, Priority::Normal);
+        assert_eq!(d.speed_limit_kbps, 0);
+        assert!(d.stop_at_bytes.is_none());
+        assert!(d.scheduled_at.is_none());
+        assert!(d.cookies.is_empty());
+        assert!(!d.archived);
+    }
+
+    #[test]
+    fn the_known_folders_are_found() {
+        // The places of the "..." menu of the file info window.
+        let folder = known_folder("Downloads");
+        assert!(!folder.is_empty());
+        assert!(Path::new(&folder).is_dir());
+    }
+
+    #[test]
+    fn filenames_cannot_escape_the_folder() {
+        // The browser can send any name: it must never become a path.
+        let name = sanitize_filename("../../Windows/Temp/pwned.bat");
+        assert!(!name.contains('/'));
+        assert!(!name.contains('\\'));
+        assert!(!name.contains(".."));
+        assert!(name.ends_with("pwned.bat"));
+        assert_eq!(sanitize_filename("   "), "");
+        assert_eq!(sanitize_filename("normal name.zip"), "normal name.zip");
+    }
+}
