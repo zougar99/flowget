@@ -2508,6 +2508,56 @@ impl FlowGetApp {
                         serde_json::json!({ "status": "ok", "action": "sniff_media", "running": true })
                     }
                 }
+                "grab_page" => {
+                    // The extension asks the app to scan the page the user is
+                    // on: one tool, the page grabber of the app, driven from
+                    // the browser. The url is filled in and the scan starts.
+                    let url = request.str_field("url").unwrap_or("").trim().to_string();
+                    if !is_web_url(&url) {
+                        serde_json::json!({ "status": "error", "message": "missing web address" })
+                    } else {
+                        self.grabber.url = url.clone();
+                        self.grabber.items.clear();
+                        self.grabber.error = None;
+                        self.grabber.scanning = true;
+                        let (tx, rx) = mpsc::channel();
+                        self.grabber.rx = Some(rx);
+                        let filter = self.grabber.filter();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(engine::scan_links(&url, filter));
+                        });
+                        self.show_grabber = true;
+                        self.bring_to_front(ctx);
+                        serde_json::json!({ "status": "ok", "action": "grab_page", "running": true })
+                    }
+                }
+                "open_browser_settings" => {
+                    // The "Settings" button of the extension opens the one
+                    // place where the settings live: the app's Browser page.
+                    self.show_browser = true;
+                    self.bring_to_front(ctx);
+                    serde_json::json!({ "status": "ok", "action": "open_browser_settings", "running": true })
+                }
+                "get_categories" => {
+                    // The categories of the app, so the extension can file a
+                    // link in the same place the app would.
+                    let mut names: Vec<String> = Category::ALL
+                        .iter()
+                        .map(|c| c.label().to_string())
+                        .collect();
+                    for category in &self.prefs.custom_categories {
+                        let name = category.name.trim();
+                        if !name.is_empty() && !names.iter().any(|n| n == name) {
+                            names.push(name.to_string());
+                        }
+                    }
+                    serde_json::json!({
+                        "status": "ok",
+                        "action": "get_categories",
+                        "categories": names,
+                        "running": true
+                    })
+                }
                 "media_found" => {
                     // The browser found a media stream in a page (the answers
                     // of the browser and the media elements of the page).
@@ -2848,6 +2898,30 @@ impl FlowGetApp {
                     if !folder.is_empty() {
                         if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
                             row.d.folder = folder.to_string();
+                        }
+                    }
+                }
+                // The category the extension chose for this link. The same
+                // categories the app has, so the two sides file files alike.
+                if let Some(wanted) = request.str_field("category") {
+                    let wanted = wanted.trim();
+                    let custom = self
+                        .prefs
+                        .custom_categories
+                        .iter()
+                        .find(|c| c.name == wanted)
+                        .map(|c| c.name.clone());
+                    let builtin = Category::ALL
+                        .iter()
+                        .find(|c| c.label() == wanted)
+                        .copied();
+                    if custom.is_some() || builtin.is_some() {
+                        if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
+                            if let Some(name) = custom {
+                                row.d.custom_category = Some(name);
+                            } else if let Some(category) = builtin {
+                                row.d.category = category;
+                            }
                         }
                     }
                 }

@@ -3,36 +3,48 @@
 <head>
   <meta charset="utf-8">
   <style>
-    body { width: 320px; padding: 12px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 13px; }
-    .header { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
-    .logo { width: 32px; height: 32px; background: linear-gradient(135deg, #1f6fd0, #1756a5); border-radius: 8px; display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; font-size: 16px; }
-    .title { font-weight: 600; font-size: 15px; color: #1f2a3a; }
-    .subtitle { font-size: 11px; color: #6b7788; }
-    .status { padding: 10px; border-radius: 6px; margin-bottom: 12px; font-size: 12px; }
-    .status.connected { background: #e4f5ec; color: #2c8b5a; }
-    .status.disconnected { background: #fceeee; color: #c03a2e; }
-    .btn { width: 100%; padding: 10px 12px; border: none; border-radius: 6px; font-size: 13px; font-weight: 500; cursor: pointer; margin-bottom: 8px; transition: opacity 0.2s; }
-    .btn:hover { opacity: 0.9; }
-    .btn-primary { background: #1f6fd0; color: white; }
-    .btn-secondary { background: #f2f5f9; color: #1f2a3a; }
-    .btn-danger { background: #fee; color: #c03a2e; }
-    .divider { height: 1px; background: #d6dee9; margin: 12px 0; }
-    .shortcut { font-size: 11px; color: #6b7788; text-align: center; }
-    kbd { background: #f2f5f9; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 11px; }
-
-    /* Auto-capture toggle */
-    .setting-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; }
-    .setting-info { display: flex; flex-direction: column; gap: 2px; }
-    .setting-label { font-weight: 500; color: #1f2a3a; font-size: 13px; }
-    .setting-desc { font-size: 11px; color: #6b7788; }
-    .badge { padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: 600; }
-    .badge.on { background: #e4f5ec; color: #2c8b5a; }
-    .badge.off { background: #fceeee; color: #c03a2e; }
-    .toggle { position: relative; width: 44px; height: 24px; background: #d6dee9; border-radius: 12px; cursor: pointer; transition: background 0.2s; }
-    .toggle.active { background: #1f6fd0; }
-    .toggle::after { content: ''; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; background: white; border-radius: 50%; transition: transform 0.2s; box-shadow: 0 1px 3px rgba(0,0,0,0.2); }
-    .toggle.active::after { transform: translateX(20px); }
+    :root { --accent: #1f6fd0; --ink: #1f2a3a; --muted: #6b7788; --line: #d6dee9; --bg: #f7f9fc; }
+    * { box-sizing: border-box; }
+    body { width: 340px; margin: 0; padding: 14px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 13px; color: var(--ink); background: var(--bg); }
+    .header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .logo { width: 36px; height: 36px; border-radius: 9px; background: linear-gradient(135deg, #1f6fd0, #164a91); display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 15px; box-shadow: 0 3px 8px rgba(31,111,208,.28); }
+    .title { font-weight: 650; font-size: 15px; line-height: 1.1; }
+    .subtitle { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+    .status { padding: 8px 10px; border-radius: 7px; margin-bottom: 12px; font-size: 11.5px; line-height: 1.35; }
+    .status.connected { background: #e4f5ec; color: #247a4e; }
+    .status.disconnected { background: #fceeee; color: #b1362b; }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 10px; }
+    .card-title { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; margin-bottom: 7px; }
+    .quick { display: flex; gap: 6px; }
+    .quick input { flex: 1; min-width: 0; padding: 8px 9px; border: 1px solid var(--line); border-radius: 7px; font-size: 12px; outline: none; }
+    .quick input:focus { border-color: var(--accent); }
+    .btn { padding: 8px 12px; border: none; border-radius: 7px; font-size: 12px; font-weight: 600; cursor: pointer; background: #eef2f8; color: var(--ink); }
+    .btn:hover { opacity: .88; }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-wide { width: 100%; margin-bottom: 7px; padding: 9px 12px; text-align: left; }
+    .btn-wide:last-child { margin-bottom: 0; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; }
+    .label { font-size: 12px; font-weight: 600; }
+    .desc { font-size: 10px; color: var(--muted); margin-top: 1px; }
+    .toggle { position: relative; width: 38px; height: 21px; background: #cbd5e2; border-radius: 11px; cursor: pointer; flex-shrink: 0; transition: background .2s; }
+    .toggle.active { background: var(--accent); }
+    .toggle::after { content: ''; position: absolute; top: 2px; left: 2px; width: 17px; height: 17px; background: #fff; border-radius: 50%; transition: transform .2s; box-shadow: 0 1px 3px rgba(0,0,0,.2); }
+    .toggle.active::after { transform: translateX(17px); }
     input[type="checkbox"] { display: none; }
+    .badge { padding: 2px 7px; border-radius: 9px; font-size: 10px; font-weight: 700; }
+    .badge.on { background: #e4f5ec; color: #247a4e; }
+    .badge.off { background: #fceeee; color: #b1362b; }
+    .dl { padding: 7px 0; border-bottom: 1px solid #eef2f8; }
+    .dl:last-child { border-bottom: none; }
+    .dl-name { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dl-meta { font-size: 10px; color: var(--muted); margin-top: 2px; }
+    .bar { height: 4px; background: #eef2f8; border-radius: 2px; margin-top: 5px; overflow: hidden; }
+    .bar > span { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+    .empty { font-size: 11px; color: var(--muted); padding: 4px 0; }
+    .select { width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; font-size: 12px; background: #fff; }
+    .foot { font-size: 10px; color: var(--muted); text-align: center; margin-top: 10px; line-height: 1.5; }
+    kbd { background: #eef2f8; padding: 1px 5px; border-radius: 4px; font-family: monospace; font-size: 10px; }
   </style>
 </head>
 <body>
@@ -40,42 +52,57 @@
     <div class="logo">FG</div>
     <div>
       <div class="title">FlowGet</div>
-      <div class="subtitle">Download Manager</div>
+      <div class="subtitle">Browser companion · one tool with the app</div>
     </div>
   </div>
 
-  <div id="status" class="status disconnected">Checking connection...</div>
+  <div id="status" class="status disconnected">Checking connection…</div>
 
-  <!-- Auto-capture toggle -->
-  <div class="setting-row">
-    <div class="setting-info">
-      <div class="setting-label">Auto-capture downloads</div>
-      <div class="setting-desc">Intercept downloads automatically like FlowGet</div>
+  <div class="card">
+    <div class="card-title">Quick download</div>
+    <div class="quick">
+      <input id="urlInput" type="text" placeholder="Paste a file link…" />
+      <button id="addUrl" class="btn btn-primary">Add</button>
     </div>
-    <label class="toggle">
-      <input type="checkbox" id="autoCaptureToggle">
-      <span class="toggle-slider"></span>
-    </label>
-    <span id="autoCaptureStatus" class="badge off">OFF</span>
   </div>
 
-  <div class="divider"></div>
-
-  <button id="openApp" class="btn btn-primary">Open FlowGet Manager</button>
-  <button id="sniffMedia" class="btn btn-secondary">Sniff Media on This Page</button>
-  <button id="downloadLink" class="btn btn-secondary">Download Link Under Cursor</button>
-  <button id="browserHistory" class="btn btn-secondary">Import Browser Downloads</button>
-
-  <div class="divider"></div>
-
-  <button id="settings" class="btn btn-secondary">Settings</button>
-  <button id="about" class="btn btn-secondary">About</button>
-
-  <div class="divider"></div>
-
-  <div class="shortcut">
-    Shortcut: <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>D</kbd> to download link
+  <div class="card">
+    <div class="card-title">Active downloads</div>
+    <div id="downloads" class="empty">No active downloads.</div>
   </div>
+
+  <div class="card">
+    <div class="card-title">On this page</div>
+    <button id="grabPage" class="btn btn-wide">Grab all links with the app's page grabber</button>
+    <button id="sniffMedia" class="btn btn-wide">Find video / audio streams</button>
+    <button id="downloadLink" class="btn btn-wide">Download the link under the cursor</button>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <div class="label">Auto-capture downloads</div>
+        <div class="desc">Change it here — saved in the app</div>
+      </div>
+      <label class="toggle"><input type="checkbox" id="autoCaptureToggle"><span class="toggle-slider"></span></label>
+    </div>
+    <div class="row">
+      <div>
+        <div class="label">File into category</div>
+        <div class="desc">The categories of your app</div>
+      </div>
+    </div>
+    <select id="category" class="select"><option value="">Automatic (by file type)</option></select>
+  </div>
+
+  <div class="grid">
+    <button id="openApp" class="btn btn-primary">Open manager</button>
+    <button id="browserHistory" class="btn">Import browser files</button>
+    <button id="settings" class="btn">Settings (in app)</button>
+    <button id="about" class="btn">About</button>
+  </div>
+
+  <div class="foot"><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> downloads the link under the cursor</div>
 
   <script src="popup.js"></script>
 </body>

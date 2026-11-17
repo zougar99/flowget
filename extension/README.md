@@ -216,12 +216,24 @@ Other actions:
 | `get_settings` / `set_settings` | the settings live in the app |
 | `about` | the version of the app |
 
-## The settings page
+## One tool with the app
 
-The settings live in the **app** (toolbar button *Browser*, or *Options →
-Browser integration…*). The extension reads them from the app and writes every
-change back to it, so there is only one place where they are stored. When the
-app is closed, the extension shows the last known values.
+The extension is not a separate program: it drives the features of the app.
+The popup is a small control panel for it:
+
+- **Quick download** — paste a link and press *Add*; the app takes it over.
+- **Active downloads** — a live list with progress bars, read from the app.
+- **On this page** — *Grab all links* opens the **page grabber of the app** on
+  the current page, *Find video/audio streams* opens its media sniffer, and
+  *Download the link under the cursor* sends a link straight to the app.
+- **File into category** — pick one of the app's own categories; captured links
+  are filed there. New categories made in the app appear here too.
+- **Settings** — opens the app's Browser integration page. The extension has
+  no second settings UI; its options page only shows the current values and a
+  button to open the app. The app is the single source of truth.
+
+The extension reads the settings from the app and writes every change back to
+it. When the app is closed, it shows the last known values.
 
 | Setting | What it does now |
 | --- | --- |

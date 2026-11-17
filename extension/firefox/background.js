@@ -313,6 +313,26 @@ function getExtension(url) {
   }
 }
 
+// The category the user picked in the popup. It is not a setting of the app;
+// it is a choice for the links that are captured from the browser.
+let selectedCategory = "";
+
+async function getSelectedCategory() {
+  if (selectedCategory) return selectedCategory;
+  try {
+    const items = await chrome.storage.sync.get("flowget_selected_category");
+    selectedCategory = items.flowget_selected_category || "";
+  } catch (e) { /* not important */ }
+  return selectedCategory;
+}
+
+async function setSelectedCategory(name) {
+  selectedCategory = name || "";
+  try {
+    await chrome.storage.sync.set({ flowget_selected_category: selectedCategory });
+  } catch (e) { /* not important */ }
+}
+
 /// The referrer is optional: the user can turn it off in the settings.
 function applyReferrer(ref) {
   const s = settingsCache;
@@ -713,6 +733,9 @@ async function capture(candidate, noteText, quiet) {
       // When this is on, the app opens the "Download file info" window, so
       // the name and the folder of the file are chosen before it is fetched.
       ask: settings.askBeforeDownload === true,
+      // File the link in the category the user picked in the popup — the
+      // same categories the app itself uses.
+      category: await getSelectedCategory(),
       capture_id: captureIdFor(candidate.url)
     });
 
@@ -1155,6 +1178,76 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       (count) => sendResponse({ success: true, count: count }),
       (error) => sendResponse({ success: false, error: error.message })
     );
+    return true;
+  }
+
+  if (message.action === "openSettings") {
+    // The settings live in the app: the extension only asks the app to open
+    // the page where they are changed. No second settings UI to keep in step.
+    sendToFlowGet({ action: "open_browser_settings" })
+      .then((response) =>
+        sendResponse({ success: !!response && response.status === "ok" })
+      )
+      .catch((error) => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+
+  if (message.action === "grabPage") {
+    // Hand the page the user is on to the app's page grabber: one tool.
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      const tab = tabs && tabs[0];
+      if (!tab || !tab.url || !/^https?:\/\//.test(tab.url)) {
+        sendResponse({ success: false, error: "no web page is open" });
+        return;
+      }
+      sendToFlowGet({ action: "grab_page", url: tab.url })
+        .then((response) =>
+          sendResponse({ success: !!response && response.status === "ok" })
+        )
+        .catch((error) => sendResponse({ success: false, error: error.message }));
+    });
+    return true;
+  }
+
+  if (message.action === "getCategories") {
+    sendToFlowGet({ action: "get_categories" })
+      .then((response) =>
+        sendResponse({
+          success: !!response && response.status === "ok",
+          categories: (response && response.categories) || []
+        })
+      )
+      .catch((error) =>
+        sendResponse({ success: false, categories: [], error: error.message })
+      );
+    return true;
+  }
+
+  if (message.action === "setCategory") {
+    setSelectedCategory(message.category || "").then(() =>
+      sendResponse({ success: true, category: selectedCategory })
+    );
+    return true;
+  }
+
+  if (message.action === "getCategory") {
+    getSelectedCategory().then((category) =>
+      sendResponse({ success: true, category: category })
+    );
+    return true;
+  }
+
+  if (message.action === "getDownloads") {
+    sendToFlowGet({ action: "list" })
+      .then((response) =>
+        sendResponse({
+          success: !!response,
+          downloads: (response && response.downloads) || []
+        })
+      )
+      .catch((error) =>
+        sendResponse({ success: false, downloads: [], error: error.message })
+      );
     return true;
   }
 

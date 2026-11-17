@@ -569,6 +569,63 @@ check(
   JSON.stringify(rulesAnswer && rulesAnswer.rules)
 );
 
+// 23. the "Settings" button opens the one settings page — in the app
+captured.length = 0;
+let settingsAnswer = null;
+for (const listener of listeners.runtime) {
+  settingsAnswer = await new Promise((resolve) => {
+    const kept = listener({ action: "openSettings" }, {}, resolve);
+    if (kept !== true) resolve(null);
+  });
+}
+await new Promise((resolve) => setTimeout(resolve, 40));
+check(
+  "the extension opens the settings in the app",
+  settingsAnswer && settingsAnswer.success === true &&
+    captured.some((m) => m.action === "open_browser_settings"),
+  JSON.stringify({ answer: settingsAnswer, captured })
+);
+
+// 24. the "Grab this page" button drives the app's page grabber
+tabsQueryResult = [{ id: 7, url: "https://gallery.test/album" }];
+captured.length = 0;
+let grabAnswer = null;
+for (const listener of listeners.runtime) {
+  grabAnswer = await new Promise((resolve) => {
+    const kept = listener({ action: "grabPage" }, {}, resolve);
+    if (kept !== true) resolve(null);
+  });
+}
+await new Promise((resolve) => setTimeout(resolve, 40));
+const grabMessage = captured.find((m) => m.action === "grab_page");
+check(
+  "the extension sends the page to the app's grabber",
+  grabAnswer && grabAnswer.success === true && !!grabMessage &&
+    grabMessage.url === "https://gallery.test/album",
+  JSON.stringify({ answer: grabAnswer, grabMessage })
+);
+tabsQueryResult = [];
+
+// 25. the category of the app is used for captures
+captured.length = 0;
+await new Promise((resolve) => {
+  const listener = listeners.runtime[0];
+  listener({ action: "setCategory", category: "Video" }, {}, resolve);
+});
+for (const listener of listeners.runtime) {
+  await new Promise((resolve) => {
+    const kept = listener({ action: "downloadLink", url: "https://site.test/clip.mp4", filename: "clip.mp4" }, {}, resolve);
+    if (kept !== true) resolve(null);
+  });
+}
+await new Promise((resolve) => setTimeout(resolve, 50));
+const categorized = captured.find((m) => m.action === "download" && m.url === "https://site.test/clip.mp4");
+check(
+  "the chosen category is sent with the download",
+  !!categorized && categorized.category === "Video",
+  JSON.stringify(categorized)
+);
+
 // --- the report ------------------------------------------------------------
 
 let failed = 0;
