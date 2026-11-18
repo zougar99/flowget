@@ -85,13 +85,18 @@ Write-Host "Extension id: $extensionId" -ForegroundColor Cyan
 if (-not $SkipBuild) {
     Write-Host "`nBuilding release..." -ForegroundColor Yellow
     Push-Location $AppDir
-    $buildResult = & "$env:USERPROFILE\.cargo\bin\cargo.exe" build --release 2>&1
+    # Native tools write progress to stderr; with ErrorActionPreference=Stop
+    # PowerShell turns that into an error. Temporarily relax it and rely on
+    # the real exit code instead.
+    $oldPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & "$env:USERPROFILE\.cargo\bin\cargo.exe" build --release
     $exitCode = $LASTEXITCODE
+    $ErrorActionPreference = $oldPref
     Pop-Location
 
     if ($exitCode -ne 0) {
-        Write-Host "Build failed:" -ForegroundColor Red
-        Write-Host $buildResult -ForegroundColor Red
+        Write-Host "Build failed (exit $exitCode)." -ForegroundColor Red
         exit 1
     }
     Write-Host "Build successful!" -ForegroundColor Green
@@ -99,11 +104,20 @@ if (-not $SkipBuild) {
     # The mark of the app and the icons of the extension.
     Write-Host "Drawing the icons..." -ForegroundColor Yellow
     Push-Location $AppDir
-    & "$env:USERPROFILE\.cargo\bin\cargo.exe" run --release --bin make-icons 2>&1 | Out-Null
+    $oldPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & "$env:USERPROFILE\.cargo\bin\cargo.exe" run --release --bin make-icons | Out-Null
+    $ErrorActionPreference = $oldPref
     Pop-Location
 }
 
 # --- Install the binaries ---------------------------------------------------
+# The app or the browser host may be running and holding the exe files: stop
+# them first so the new binaries can be copied over.
+Get-Process -Name flowget, flowget-host -ErrorAction SilentlyContinue |
+    Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 700
+
 if (-not (Test-Path $TargetDir)) {
     New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
 }
