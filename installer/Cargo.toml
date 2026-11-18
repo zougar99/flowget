@@ -1,0 +1,12 @@
+[package]
+name = "flowget-setup"
+version = "0.1.0"
+edition = "2021"
+description = "FlowGet setup wizard (single self-contained installer)"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = 2

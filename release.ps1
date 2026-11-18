@@ -62,6 +62,12 @@ if (Test-Path $zip) { Remove-Item $zip -Force }
 if (-not (Test-Path $zip)) { throw "package was not created" }
 Write-Host "Packaged: $zip" -ForegroundColor Green
 
+# Build the single self-contained installer too.
+& powershell -ExecutionPolicy Bypass -File (Join-Path $AppDir "build-setup.ps1")
+$setupExe = Join-Path $AppDir "FlowGet-Setup.exe"
+if (-not (Test-Path $setupExe)) { throw "FlowGet-Setup.exe was not created" }
+Write-Host "Installer: $setupExe" -ForegroundColor Green
+
 # 4. Commit, tag and push.
 Write-Host "`nPushing to GitHub..." -ForegroundColor Yellow
 git add -A
@@ -73,7 +79,7 @@ git push origin "v$Version"
 # 5. Create the GitHub release with the zip attached.
 if (-not $Title) { $Title = "FlowGet v$Version" }
 if (-not $Notes) { $Notes = "FlowGet v$Version - download manager + browser companion." }
-gh release create "v$Version" --title $Title --notes $Notes $zip
+gh release create "v$Version" --title $Title --notes $Notes $zip $setupExe
 
 Write-Host "`n=== Release v$Version published ===" -ForegroundColor Cyan
 Write-Host "Installed FlowGet apps will now show the update banner." -ForegroundColor Gray

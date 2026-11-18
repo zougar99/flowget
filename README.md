@@ -43,7 +43,23 @@ writes:
 - `assets/flowget-{16,24,32,48,64,256}.png` and `assets/flowget.ico`
 - the icon inside `flowget.exe` (the taskbar and the Explorer show it)
 
-## Install on this PC (one command)
+## Install like any other application (setup.exe)
+
+Build the single self-contained installer:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build-setup.ps1
+```
+
+That produces **`FlowGet-Setup.exe`** (~10 MB) with the app, the browser bridge
+and the extension inside. Double-click it and follow the wizard:
+**Welcome → folder → options → Install → Finish**. It registers the browser
+host, adds Start-menu/Desktop shortcuts, lists FlowGet in *Add or Remove
+Programs*, and saves the GitHub token so updates work. To remove the app, run
+`FlowGet-Setup.exe --uninstall` (or use *Add or Remove Programs*). For scripted
+installs: `FlowGet-Setup.exe --silent --dir "C:\Path"`.
+
+## Install on this PC with PowerShell (one command)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install.ps1
