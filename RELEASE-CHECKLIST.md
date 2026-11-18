@@ -1,4 +1,4 @@
-# FlowGet release checklist (v0.2.0 / extension v1.3.0)
+﻿# FlowGet release checklist (v0.2.0 / extension v1.3.0)
 
 Use this on a Windows machine with Chrome/Edge and optionally Firefox installed. Automated checks in this repo: `cargo build`, `cargo test` (58 passed), `node extension/test-background.mjs` (28 passed).
 
@@ -15,8 +15,8 @@ Use this on a Windows machine with Chrome/Edge and optionally Firefox installed.
   ```
 - [ ] Start app: `%LOCALAPPDATA%\FlowGet\flowget.exe` (or `flowget.exe --portable` to keep runtime data beside the exe).
 - [ ] Reload extension:
-  - Chrome/Edge: `chrome://extensions` → Developer mode → Reload unpacked `app\extension\chrome` (ID must remain `lipnnafdccpiiccngcfnmcadeapcolah`).
-  - Firefox: `about:debugging` → This Firefox → Load Temporary Add-on `app\extension\firefox\manifest.json`.
+  - Chrome/Edge: `chrome://extensions` → Developer mode → Reload unpacked `extension\chrome` (ID must remain `lipnnafdccpiiccngcfnmcadeapcolah`).
+  - Firefox: `about:debugging` → This Firefox → Load Temporary Add-on `extension\firefox\manifest.json`.
 
 ## 2. Bridge and capture validation
 

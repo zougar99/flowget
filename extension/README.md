@@ -1,4 +1,4 @@
-# FlowGet browser integration
+﻿# FlowGet browser integration
 
 L'extension hiya capture les liens li katclicki f chi browser (Chrome / Edge / Firefox)
 w kats3thom l'application **FlowGet** (desktop Rust) — b nafs la methoud dyal
@@ -147,7 +147,7 @@ WebSocket is never blocked as mixed content.
    - Open `chrome://extensions` (or `edge://extensions`)
    - Enable **Developer mode**
    - **Load unpacked** → select
-     `C:\Users\werlist99\Documents\Craft Anything\flowget\app\extension\chrome`
+     `C:\Users\werlist99\Documents\Craft Anything\flowget\extension\chrome`
    - The id in the corner must be `lipnnafdccpiiccngcfnmcadeapcolah`
      (it is pinned by the `key` field of the manifest, so it never changes)
 
@@ -157,7 +157,7 @@ WebSocket is never blocked as mixed content.
 
 1. `powershell -ExecutionPolicy Bypass -File app\install.ps1`
 2. Open `about:debugging#/runtime/this-firefox`
-3. **Load Temporary Add-on…** → `app/extension/firefox/manifest.json`
+3. **Load Temporary Add-on…** → `extension/firefox/manifest.json`
    (the add-on id `flowget@flowget.app` is what the host manifest allows)
 4. Start the app: `%LOCALAPPDATA%\FlowGet\flowget.exe`
 
@@ -177,7 +177,7 @@ The other checks (the app must be running):
 node app\test-websocket.mjs        # the WebSocket of the extension
 node app\test-browser-messages.mjs # the messages the browser sends
 node app\test-single-instance.mjs  # a second copy must not take the port
-node app\extension\test-background.mjs  # the rules of the capture
+node extension\test-background.mjs  # the rules of the capture
 ```
 
 ## Protocol

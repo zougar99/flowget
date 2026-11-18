@@ -8,9 +8,6 @@ on:
 jobs:
   app:
     runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: app
     steps:
       - uses: actions/checkout@v4
       - name: Rust toolchain
@@ -18,11 +15,13 @@ jobs:
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: app -> target
+          workspaces: . -> target
       - name: Build
         run: cargo build --verbose
       - name: Test
         run: cargo test --verbose
+      - name: Build installer
+        run: cargo build --release --manifest-path installer/Cargo.toml
 
   extension:
     runs-on: ubuntu-latest
@@ -34,10 +33,14 @@ jobs:
           node-version: "20"
       - name: Syntax check extension scripts
         run: |
-          node --check app/extension/chrome/background.js
-          node --check app/extension/chrome/content.js
-          node --check app/extension/firefox/background.js
-          node --check app/extension/firefox/content.js
+          node --check extension/chrome/background.js
+          node --check extension/chrome/content.js
+          node --check extension/chrome/options.js
+          node --check extension/chrome/popup.js
+          node --check extension/firefox/background.js
+          node --check extension/firefox/content.js
+          node --check extension/firefox/options.js
+          node --check extension/firefox/popup.js
       - name: Background tests
-        working-directory: app/extension
+        working-directory: extension
         run: node test-background.mjs
