@@ -626,6 +626,23 @@ check(
   JSON.stringify(categorized)
 );
 
+// 26. the popup can control a download of the app
+captured.length = 0;
+let actionAnswer = null;
+for (const listener of listeners.runtime) {
+  actionAnswer = await new Promise((resolve) => {
+    const kept = listener({ action: "downloadAction", downloadAction: "pause", id: 12 }, {}, resolve);
+    if (kept !== true) resolve(null);
+  });
+}
+await new Promise((resolve) => setTimeout(resolve, 40));
+check(
+  "the popup pauses a download in the app",
+  actionAnswer && actionAnswer.success === true &&
+    captured.some((m) => m.action === "pause" && m.id === 12),
+  JSON.stringify({ answer: actionAnswer, captured })
+);
+
 // --- the report ------------------------------------------------------------
 
 let failed = 0;

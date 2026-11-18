@@ -1604,6 +1604,33 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ success: true });
     return true;
   }
+
+  // The user selected text on the page: take every link out of it. This is
+  // the way a page full of links is grabbed in one move.
+  if (message.action === "getSelectionLinks") {
+    const text = String(window.getSelection() ? window.getSelection().toString() : "");
+    const found = text.match(/https?:\/\/[^\s<>"']+/gi) || [];
+    const links = [];
+    const seen = new Set();
+    for (const raw of found) {
+      const url = raw.replace(/[.,;:!?)\]]+$/, "");
+      if (seen.has(url) || !isCapturable(url)) continue;
+      seen.add(url);
+      links.push({ url: url, filename: filenameOf(url) });
+    }
+    sendResponse({ success: true, links: links });
+    return true;
+  }
+
+  // The links of the whole page, for the popup's quick list.
+  if (message.action === "getPageLinks") {
+    const items = panelItems().slice(0, 200);
+    sendResponse({
+      success: true,
+      links: items.map((item) => ({ url: item.url, filename: item.title || filenameOf(item.url) }))
+    });
+    return true;
+  }
 });
 
 // --- start -----------------------------------------------------------------

@@ -38,7 +38,8 @@ Use this on a Windows machine with Chrome/Edge and optionally Firefox installed.
 - [ ] Windows toast appears on completed download when enabled.
 - [ ] Image thumbnails render in rows when enabled (and cache behaves reasonably).
 - [ ] Import/export download list (JSON) works from transfer UI.
-- [ ] Extension popup (v1.5.0): quick-add a link; live downloads with progress; "Grab all links" opens the app's page grabber on the current page; "Settings" opens the app's Browser integration (not a separate page); category picker lists the app's categories and new captures are filed there.
+- [ ] Extension popup: quick-add; live downloads with Pause/Resume/Folder/Remove; "Grab all links" opens the app's page grabber; "Download links in selected text"; checkable page-link list; settings open in the app; category picker.
+- [ ] Background: app starts with Windows (Run key) and stays in the tray; closing the window hides it, tray "Quit" exits; extension still captures downloads while the window is hidden.
 - [ ] Language switch (Preferences → General): EN/FR/Darija/AR; table headers translate and Arabic/Darija text is right-to-left.
 - [ ] DASH merge (Preferences → Downloads → Streams): with ffmpeg installed, join a video + audio file into one MP4; "Check ffmpeg" reports correctly.
 - [ ] Torrent handoff (Preferences → Network): a `magnet:` link opens the configured torrent handler and shows a clear message instead of an HTTP error.

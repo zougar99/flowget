@@ -108,9 +108,72 @@ async function loadDownloads() {
     div.innerHTML =
       '<div class="dl-name" title="' + (d.filename || "") + '">' + (d.filename || "download") + '</div>' +
       '<div class="dl-meta">' + (d.status || "") + " · " + pct + "%" + speed + '</div>' +
-      '<div class="bar"><span style="width:' + pct + '%"></span></div>';
+      '<div class="bar"><span style="width:' + pct + '%"></span></div>' +
+      '<div class="dl-actions" data-id="' + d.id + '">' +
+        (d.status === "Downloading" || d.status === "Queued"
+          ? '<button data-do="pause">Pause</button>' : '') +
+        (d.status === "Paused"
+          ? '<button data-do="resume">Resume</button>' : '') +
+        '<button data-do="open">Folder</button>' +
+        '<button data-do="remove">Remove</button>' +
+      '</div>';
     box.appendChild(div);
   }
+  box.querySelectorAll(".dl-actions button").forEach((btn) => {
+    btn.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      const id = btn.parentElement.getAttribute("data-id");
+      await toBackground({ action: "downloadAction", downloadAction: btn.getAttribute("data-do"), id: id });
+      loadDownloads();
+    });
+  });
+}
+
+async function downloadSelected() {
+  const result = await toBackground({ action: "downloadSelected" });
+  if (result && result.success) {
+    alert((result.added || 0) + " link(s) sent to FlowGet.");
+    loadDownloads();
+  } else alert((result && result.error) || "No links were selected.");
+}
+
+async function showPageLinks() {
+  const card = el("pageLinksCard");
+  const box = el("pageLinks");
+  card.style.display = "block";
+  box.className = "empty";
+  box.textContent = "Looking for links…";
+  const result = await toBackground({ action: "getPageLinks" });
+  const links = (result && result.links) || [];
+  box.innerHTML = "";
+  if (!links.length) {
+    box.textContent = "No downloadable links were found on this page.";
+    return;
+  }
+  for (const link of links) {
+    const row = document.createElement("label");
+    row.className = "link-row";
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = true;
+    check.value = link.url;
+    const text = document.createElement("span");
+    text.textContent = link.filename || link.url;
+    text.title = link.url;
+    row.appendChild(check);
+    row.appendChild(text);
+    box.appendChild(row);
+  }
+}
+
+async function downloadChecked() {
+  const box = el("pageLinks");
+  const urls = Array.from(box.querySelectorAll("input:checked")).map((i) => i.value);
+  if (!urls.length) { alert("Check at least one link."); return; }
+  const links = urls.map((url) => ({ url: url, filename: url.split("/").pop().split("?")[0] || "download" }));
+  const result = await toBackground({ action: "downloadLinks", links: links });
+  if (result && result.success) { loadDownloads(); }
+  else alert((result && result.error) || "The links were not accepted.");
 }
 
 async function quickAdd() {
@@ -167,6 +230,9 @@ el("addUrl").addEventListener("click", quickAdd);
 el("urlInput").addEventListener("keydown", (e) => { if (e.key === "Enter") quickAdd(); });
 el("openApp").addEventListener("click", openApp);
 el("grabPage").addEventListener("click", grabPage);
+el("downloadSelected").addEventListener("click", downloadSelected);
+el("showPageLinks").addEventListener("click", showPageLinks);
+el("downloadChecked").addEventListener("click", downloadChecked);
 el("sniffMedia").addEventListener("click", sniffMedia);
 el("downloadLink").addEventListener("click", downloadCursor);
 el("browserHistory").addEventListener("click", importHistory);
