@@ -69,6 +69,8 @@ if ($Uninstall) {
     }
     $tokenFile = Join-Path $DataDir "update-token.txt"
     if (Test-Path $tokenFile) { Remove-Item $tokenFile -Force }
+    Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" `
+        -Name "FlowGet" -ErrorAction SilentlyContinue
 
     Write-Host "`nUninstall complete! (your download list was kept)" -ForegroundColor Cyan
     exit 0
@@ -128,7 +130,24 @@ foreach ($exe in @("flowget.exe", "flowget-host.exe")) {
         Write-Host "Error: $exe not found at $source" -ForegroundColor Red
         exit 1
     }
-    Copy-Item $source (Join-Path $TargetDir $exe) -Force
+    # The browser can respawn the native host while we copy. Kill it and
+    # retry a few times before giving up.
+    $copied = $false
+    for ($attempt = 1; $attempt -le 8; $attempt++) {
+        Get-Process -Name flowget, flowget-host -ErrorAction SilentlyContinue |
+            Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 300
+        try {
+            Copy-Item $source (Join-Path $TargetDir $exe) -Force -ErrorAction Stop
+            $copied = $true
+            break
+        } catch {
+            if ($attempt -eq 8) {
+                Write-Host "Error: could not replace $exe (it is locked)." -ForegroundColor Red
+                exit 1
+            }
+        }
+    }
     Write-Host "Installed: $(Join-Path $TargetDir $exe)" -ForegroundColor Green
 }
 
@@ -191,6 +210,14 @@ if (-not (Test-Path $firefoxDir)) {
 }
 Copy-Item $FirefoxManifest (Join-Path $firefoxDir "$HostName.json") -Force
 Write-Host "Registered Firefox manifest: $firefoxDir\$HostName.json" -ForegroundColor Green
+
+# --- Start with Windows (the app stays available in the background) ---------
+$runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+if (-not (Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+New-ItemProperty -Path $runKey -Name "FlowGet" `
+    -Value "$(Join-Path $TargetDir 'flowget.exe') --minimized" `
+    -PropertyType String -Force | Out-Null
+Write-Host "Start with Windows enabled (tray only)." -ForegroundColor Green
 
 # --- Update token (private GitHub repo) -------------------------------------
 # The app checks GitHub for new releases. A private repo needs a token; get it

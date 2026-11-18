@@ -149,6 +149,14 @@ impl Setup {
         )?;
         reg_set(arp, "InstallLocation", &dir.to_string_lossy())?;
 
+        // Start with Windows, hidden in the tray, so the browser bridge is
+        // always reachable.
+        reg_set(
+            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            "FlowGet",
+            &format!("\"{}\" --minimized", dir.join("flowget.exe").display()),
+        )?;
+
         // Firefox also reads the manifest from its own folder.
         if let Ok(appdata) = std::env::var("APPDATA") {
             let ff_dir = Path::new(&appdata).join("Mozilla\\NativeMessagingHosts");
@@ -215,6 +223,18 @@ impl Setup {
             "HKCU\\Software\\Mozilla\\NativeMessagingHosts\\{HOST_NAME}"
         ));
         reg_delete("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FlowGet");
+        // Remove the "Run at logon" command (reg delete with /v).
+        let _ = hidden_command(
+            "reg",
+            &[
+                "delete",
+                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                "/v",
+                "FlowGet",
+                "/f",
+            ],
+        )
+        .status();
 
         if let Ok(appdata) = std::env::var("APPDATA") {
             let ff = Path::new(&appdata)
