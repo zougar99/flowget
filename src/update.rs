@@ -104,14 +104,39 @@ pub fn parse_release(body: &str) -> Result<Release, String> {
     Ok(Release { version, url })
 }
 
+/// The token a private repository needs. It is read in this order:
+/// the one typed in Preferences, a file written by `install.ps1`, then the
+/// environment. This way the user installs once and updates just work.
+pub fn resolve_token(pref_token: &str) -> String {
+    let pref_token = pref_token.trim();
+    if !pref_token.is_empty() {
+        return pref_token.to_string();
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let path = std::path::Path::new(&appdata)
+            .join("FlowGet")
+            .join("update-token.txt");
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let token = text.trim();
+            if !token.is_empty() {
+                return token.to_string();
+            }
+        }
+    }
+    std::env::var("FLOWGET_UPDATE_TOKEN")
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default()
+}
+
 /// Asks the endpoint for the latest release.
 pub fn check(url: &str, token: &str) -> Result<Release, String> {
     if url.trim().is_empty() {
         return Err("no update URL is set".to_string());
     }
+    let token = resolve_token(token);
     let mut request = ureq::get(url.trim()).set("Accept", "application/vnd.github+json");
-    if !token.trim().is_empty() {
-        request = request.set("Authorization", &format!("Bearer {}", token.trim()));
+    if !token.is_empty() {
+        request = request.set("Authorization", &format!("Bearer {token}"));
     }
     let body = match request.call() {
         Ok(response) => response.into_string().map_err(|e| e.to_string())?,
@@ -194,6 +219,12 @@ mod tests {
         assert!(is_newer("0.2.0", "v0.3.0"));
         assert!(!is_newer("0.2.0", "0.2.0"));
         assert!(!is_newer("0.3.0", "0.2.9"));
+    }
+
+    #[test]
+    fn a_token_from_preferences_wins() {
+        // The explicit value is returned before any file/environment lookup.
+        assert_eq!(resolve_token("  my-token  "), "my-token");
     }
 
     #[test]

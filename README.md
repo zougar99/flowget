@@ -1,4 +1,4 @@
-# FlowGet
+﻿# FlowGet
 
 A download manager for Windows (Rust + egui) with a browser extension that hands
 links over to the app. Hosted as a private repository.
@@ -43,10 +43,43 @@ writes:
 - `assets/flowget-{16,24,32,48,64,256}.png` and `assets/flowget.ico`
 - the icon inside `flowget.exe` (the taskbar and the Explorer show it)
 
+## Install on this PC (one command)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+The installer builds the app, copies `flowget.exe` + `flowget-host.exe` to
+`%LOCALAPPDATA%\FlowGet`, registers the browser host for Chrome/Edge/Firefox,
+creates Start-menu and Desktop shortcuts, writes the installed version, and
+saves your GitHub token (from `gh auth login`) so **updates work automatically**
+even though this is a private repo. Your download list in `%APPDATA%\FlowGet`
+is never touched. Use `-Uninstall` to remove everything except your list.
+
+## Update cycle
+
+When you publish a new version, every installed app shows a banner:
+*A new version is available* with a **Download update** button.
+
+1. Publish (one command — bumps the version everywhere, builds, packages,
+   commits, tags and creates the GitHub release with the zip attached):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File release.ps1 -Version 0.4.0
+   ```
+2. On each PC, when the banner appears:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File update.ps1
+   ```
+   It downloads the new zip, replaces the binaries, re-registers the bridge and
+   keeps your list and settings.
+
+The check endpoint and token can be changed in *Preferences → General → Updates*.
+The token is read from the preference, then `%APPDATA%\FlowGet\update-token.txt`,
+then `FLOWGET_UPDATE_TOKEN`.
+
 ## Build
 
 ```powershell
-cd app
 cargo build --release
 ```
 
@@ -62,7 +95,7 @@ They have to stay in the same folder: the host finds the app next to itself.
 ## Install (app + browser bridge)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File app\install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
 The script builds the release binaries, copies them to
@@ -72,19 +105,19 @@ paths and registers the host for Chrome, Edge and Firefox.
 Then load the extension:
 
 - **Chrome / Edge**: `chrome://extensions` → *Developer mode* → *Load unpacked* →
-  `app\extension\chrome`.
+  `extension\chrome`.
   The id must be `lipnnafdccpiiccngcfnmcadeapcolah` — it is pinned by the
   `key` field of the manifest, so it never changes.
 - **Firefox**: `about:debugging` → *This Firefox* → *Load Temporary Add-on* →
-  `app\extension\firefox\manifest.json`.
+  `extension\firefox\manifest.json`.
 
 Details and troubleshooting: [`extension/README.md`](extension/README.md).
 
 ## Test the bridge without a browser
 
 ```powershell
-powershell -File app\test-bridge.ps1 -Action ping
-powershell -File app\test-bridge.ps1 -Action download -Url "https://example.com/file.zip"
+powershell -File test-bridge.ps1 -Action ping
+powershell -File test-bridge.ps1 -Action download -Url "https://example.com/file.zip"
 ```
 
 The script speaks the real native messaging protocol (4-byte little-endian
@@ -146,9 +179,9 @@ The app exposes control surfaces for local scripts and remote desktop/VPS-style 
   ```
 - **Portable mode**: run `flowget.exe --portable` to store runtime/app data beside the executable instead of `%LOCALAPPDATA%\FlowGet`. Use `--api-port <port>` if `1004` is already taken (e.g. on a shared VPS). Build a ready-to-ship portable zip with:
   ```powershell
-  powershell -ExecutionPolicy Bypass -File app\package.ps1
+  powershell -ExecutionPolicy Bypass -File package.ps1
   ```
-  (binaries + extension + usage note, zipped as `app\target\package\flowget-portable-<version>.zip`).
+  (binaries + extension + usage note, zipped as `target\package\flowget-portable-<version>.zip`).
 
 ## Files
 

@@ -13,16 +13,17 @@
 
 param(
     [switch]$Uninstall,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$NoToken
 )
 
 $ErrorActionPreference = "Stop"
 
-# Configuration
-$ProjectRoot = Split-Path $PSScriptRoot -Parent
-$AppDir = Join-Path $ProjectRoot "app"
-$ExtensionDir = Join-Path $ProjectRoot "app\extension"
+# Configuration  the repository root IS the app folder (Cargo.toml lives here).
+$AppDir = $PSScriptRoot
+$ExtensionDir = Join-Path $AppDir "extension"
 $TargetDir = Join-Path $env:LOCALAPPDATA "FlowGet"
+$DataDir = Join-Path $env:APPDATA "FlowGet"
 $HostName = "com.flowget.host"
 $FirefoxAddonId = "flowget@flowget.app"
 
@@ -30,8 +31,8 @@ $ChromeManifest = Join-Path $TargetDir "flowget-host-manifest.json"
 $FirefoxManifest = Join-Path $TargetDir "flowget-host-manifest-firefox.json"
 
 Write-Host "=== FlowGet Installer ===" -ForegroundColor Cyan
-Write-Host "Project: $ProjectRoot" -ForegroundColor Gray
-Write-Host "Target:  $TargetDir" -ForegroundColor Gray
+Write-Host "Source: $AppDir" -ForegroundColor Gray
+Write-Host "Target: $TargetDir" -ForegroundColor Gray
 
 if ($Uninstall) {
     Write-Host "`nUninstalling FlowGet..." -ForegroundColor Yellow
@@ -59,7 +60,17 @@ if ($Uninstall) {
         Write-Host "Removed app directory: $TargetDir" -ForegroundColor Green
     }
 
-    Write-Host "`nUninstall complete!" -ForegroundColor Cyan
+    # Shortcuts and the update token (state.json is kept: the user's list matters).
+    foreach ($lnk in @(
+        (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\FlowGet.lnk"),
+        (Join-Path $env:USERPROFILE "Desktop\FlowGet.lnk")
+    )) {
+        if (Test-Path $lnk) { Remove-Item $lnk -Force }
+    }
+    $tokenFile = Join-Path $DataDir "update-token.txt"
+    if (Test-Path $tokenFile) { Remove-Item $tokenFile -Force }
+
+    Write-Host "`nUninstall complete! (your download list was kept)" -ForegroundColor Cyan
     exit 0
 }
 
@@ -166,6 +177,51 @@ if (-not (Test-Path $firefoxDir)) {
 }
 Copy-Item $FirefoxManifest (Join-Path $firefoxDir "$HostName.json") -Force
 Write-Host "Registered Firefox manifest: $firefoxDir\$HostName.json" -ForegroundColor Green
+
+# --- Update token (private GitHub repo) -------------------------------------
+# The app checks GitHub for new releases. A private repo needs a token; get it
+# from the GitHub CLI the user is already logged into, and store it beside the
+# state file. No manual step, no token in the source code.
+if (-not $NoToken) {
+    try {
+        $ghToken = & gh auth token 2>$null
+        if ($LASTEXITCODE -eq 0 -and $ghToken) {
+            if (-not (Test-Path $DataDir)) { New-Item -ItemType Directory -Path $DataDir -Force | Out-Null }
+            $tokenFile = Join-Path $DataDir "update-token.txt"
+            $ghToken.Trim() | Out-File -FilePath $tokenFile -Encoding utf8 -NoNewline
+            Write-Host "Update token saved (private repo updates will work)." -ForegroundColor Green
+        } else {
+            Write-Host "gh not logged in  you can paste a token in Preferences > Updates." -ForegroundColor Yellow
+        }
+    } catch {
+        Write-Host "Could not read the GitHub token (set one in Preferences > Updates)." -ForegroundColor Yellow
+    }
+}
+
+# --- Start menu / desktop shortcut ------------------------------------------
+try {
+    $exePath = Join-Path $TargetDir "flowget.exe"
+    $WshShell = New-Object -ComObject WScript.Shell
+    $startMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\FlowGet.lnk"
+    $desktop = Join-Path $env:USERPROFILE "Desktop\FlowGet.lnk"
+    foreach ($lnk in @($startMenu, $desktop)) {
+        $shortcut = $WshShell.CreateShortcut($lnk)
+        $shortcut.TargetPath = $exePath
+        $shortcut.WorkingDirectory = $TargetDir
+        $shortcut.Description = "FlowGet Download Manager"
+        $shortcut.Save()
+    }
+    Write-Host "Shortcuts created (Start menu + Desktop)." -ForegroundColor Green
+} catch {
+    Write-Host "Shortcuts could not be created: $_" -ForegroundColor Yellow
+}
+
+# --- Installed version -------------------------------------------------------
+$version = (Select-String -Path (Join-Path $AppDir "Cargo.toml") -Pattern '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
+if ($version) {
+    $version | Out-File -FilePath (Join-Path $TargetDir "version.txt") -Encoding ascii -NoNewline
+    Write-Host "Installed version: $version" -ForegroundColor Green
+}
 
 # --- Next steps -------------------------------------------------------------
 Write-Host "`n=== Installation complete! ===" -ForegroundColor Cyan
