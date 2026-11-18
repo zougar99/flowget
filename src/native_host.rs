@@ -365,7 +365,23 @@ pub fn run_native_host() -> io::Result<()> {
         "about" => handle_about(&msg),
         "get_settings" => handle_get_settings(&msg),
         "set_settings" => handle_set_settings(&msg),
-        _ => json!({ "status": "error", "message": "unknown action" })
+        // Every other command of the extension (list, get_categories,
+        // grab_page, open_browser_settings, pause/resume/remove/open,
+        // browser_history, ...) belongs to the app. Forward it instead of
+        // answering "unknown action" — the host is a bridge, not a gate.
+        _ => match ipc::send_to_app(&msg) {
+            Ok(Some(response)) => response,
+            Ok(None) => json!({
+                "status": "error",
+                "message": "the FlowGet app is not running",
+                "action": action
+            }),
+            Err(error) => json!({
+                "status": "error",
+                "message": format!("the app did not answer: {error}"),
+                "action": action
+            }),
+        }
     };
     log_command(&format!(
         "{action} -> {}",

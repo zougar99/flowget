@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FlowGet",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Send downloads from your browser to the FlowGet desktop download manager. Supports media sniffing, clipboard monitoring, and batch downloads.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArdce+s6CsL4uBzACbG+PhNAfEfYsUF/5k73uk0DtjknxPgwyX3P48ZT7sEr2xpUuL6+yNFmA+6OxsEbyXyFQnopo9pIJNVm0u/vh8wi8X2JfjvNopVDnB6UytVPHR18tKPvJcvC9liXD7PWlnU0Y/gxQYkCKCNHIYAlScTEk8IAOqo12QlGW+MDO8UVDEFVAaS4EPSJ6+WeQxzEzUSlBQT5Fx/A1bhqAonTlf4etFqOl7DDLoKOhkIpkm7XJIm1Vir0qg8cenoSHEK6P+B2eXYKRpYikLh6HH+vnVol0LHuxbBNLmz/E88OOpfQqI6bEYJoyc/UEuvrXb0NYgcKhAQIDAQAB",
   "icons": {

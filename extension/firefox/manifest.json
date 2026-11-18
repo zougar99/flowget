@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "FlowGet",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Send downloads from your browser to the FlowGet desktop download manager. Supports media sniffing, clipboard monitoring, and batch downloads.",
   "icons": {
     "16": "icons/icon16.png",

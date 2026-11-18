@@ -12,7 +12,7 @@
 #>
 
 param(
-    [ValidateSet("ping", "status", "show", "download", "sniff_media", "get_settings", "set_settings")]
+    [ValidateSet("ping", "status", "show", "download", "sniff_media", "get_settings", "set_settings", "list", "get_categories", "grab_page", "open_browser_settings", "browser_history", "pause", "resume", "remove", "open")]
     [string]$Action = "ping",
     [string]$Url = "https://example.com/sample-file.zip",
     [string]$Filename = "",
@@ -40,6 +40,11 @@ switch ($Action) {
         $payload.referrer = "https://example.com/"
     }
     "sniff_media" { $payload.url = $Url }
+    "grab_page" { $payload.url = $Url }
+    "pause" { $payload.id = [uint64]($Url -as [long]) }
+    "resume" { $payload.id = [uint64]($Url -as [long]) }
+    "remove" { $payload.id = [uint64]($Url -as [long]) }
+    "open" { $payload.id = [uint64]($Url -as [long]) }
     "set_settings" {
         $payload.settings = @{
             autoCapture   = $true
