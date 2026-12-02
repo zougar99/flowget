@@ -890,6 +890,8 @@ pub struct FlowGetApp {
     tray_icon: Option<TrayIcon>,
     /// The menu items of the tray that are wired up ("Show" and "Quit").
     tray_show_id: Option<tray_icon::menu::MenuId>,
+    tray_show: Option<MenuItem>,
+    tray_quit: Option<MenuItem>,
     tray_quit_id: Option<tray_icon::menu::MenuId>,
     /// The clicks of the tray, read on a thread of its own (see `new`).
     tray_rx: Option<Receiver<tray_icon::menu::MenuId>>,
@@ -929,7 +931,7 @@ pub struct FlowGetApp {
     /// Number of update() frames, for measuring the event loop.
     frames: Arc<AtomicU64>,
     /// Background ticker that keeps the event loop awake.
-    ticker: Option<Ticker>,
+    _ticker: Option<Ticker>,
     /// A row to start once its previous worker has fully stopped (PROMPT 3).
     pending_start: Option<u64>,
     /// When the text of the icon of the tray was written the last time.
@@ -1159,6 +1161,8 @@ impl FlowGetApp {
             last_browser_contact: None,
             tray_icon: None,
             tray_show_id: None,
+            tray_show: None,
+            tray_quit: None,
             tray_quit_id: None,
             tray_rx: Some(tray_rx),
             quitting: false,
@@ -1181,7 +1185,7 @@ impl FlowGetApp {
             last_segments: Instant::now() - Duration::from_secs(1),
             reap: Vec::new(),
             frames: frames.clone(),
-            ticker: Some(Ticker::start(cc.egui_ctx.clone(), frames.clone())),
+            _ticker: Some(Ticker::start(cc.egui_ctx.clone(), frames.clone())),
             pending_start: None,
             last_tray: Instant::now() - Duration::from_secs(3),
         };
@@ -1234,6 +1238,8 @@ impl FlowGetApp {
             self.tray_icon = Some(tray);
             self.tray_show_id = Some(show_item.id().clone());
             self.tray_quit_id = Some(quit_item.id().clone());
+            self.tray_show = Some(show_item);
+            self.tray_quit = Some(quit_item);
         }
     }
 
@@ -1259,9 +1265,7 @@ impl FlowGetApp {
             if self.tray_show_id.as_ref() == Some(&id) {
                 self.bring_to_front(ctx);
             } else if self.tray_quit_id.as_ref() == Some(&id) {
-                self.quitting = true;
-                self.persist();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.quit(ctx);
             }
         }
     }
@@ -3480,6 +3484,15 @@ impl FlowGetApp {
         }
     }
 
+    /// Really quit: set quitting, persist, close (close-to-tray must not block).
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        if !self.persist() {
+            eprintln!("flowget: could not save state on quit");
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     /// Puts the window back in front of the user.
     fn bring_to_front(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -3529,14 +3542,7 @@ impl FlowGetApp {
                 self.open_file_info(d.id);
             }
             Action::About => self.show_about = true,
-            Action::Quit => {
-                self.quitting = true;
-                // Always write on quit; never block exit on a save error.
-                if !self.persist() {
-                    eprintln!("flowget: could not save state on quit");
-                }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+            Action::Quit => self.quit(ctx),
             Action::SetFilter(filter) => {
                 self.filter = filter;
                 if let Some(d) = self.selected_download() {
@@ -8534,13 +8540,15 @@ impl eframe::App for FlowGetApp {
 
         // The close button of the window: when the user asked for it, the app
         // hides in the tray and keeps downloading; otherwise it really quits.
-        if !self.quitting
-            && ctx.input(|i| i.viewport().close_requested())
+        if self.quitting {
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested())
             && self.close_to_tray
             && self.tray_icon.is_some()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             // Hiding in the tray does not persist anything.
             self.hidden_to_tray = true;
         }
