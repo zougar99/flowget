@@ -2736,8 +2736,14 @@ impl FlowGetApp {
             // The browser is talking to the app.
             self.last_browser_contact = Some(Instant::now());
             let action = request.action().to_string();
+            let started = Instant::now();
             let response = self.handle_command(&action, &request, ctx);
-            let _ = request.reply.send(response);
+            // Stable, greppable diagnostic; does not change the JSON answer.
+            let status = response.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            eprintln!("flowget ipc: action={action} in={}ms status={status}", started.elapsed().as_millis());
+            if request.reply.send(response).is_err() {
+                eprintln!("flowget ipc: {action} answered after the caller gave up");
+            }
         }
     }
 
@@ -2897,7 +2903,12 @@ impl FlowGetApp {
                     "error": format!("unknown command: {action}"),
                 }),
             };
-            let _ = request.reply.send(answer);
+            // Stable, greppable diagnostic; does not change the JSON answer.
+            let status = answer.get("ok").and_then(|v| v.as_bool()).map(|b| if b { "ok".to_string() } else { "error".to_string() }).unwrap_or_else(|| answer.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string());
+            eprintln!("flowget api: action={action} status={status}");
+            if request.reply.send(answer).is_err() {
+                eprintln!("flowget api: {action} answered after the caller gave up");
+            }
         }
     }
 
@@ -3099,6 +3110,8 @@ impl FlowGetApp {
                     self.prefs.browser = settings;
                     self.dirty = true;
                     self.persist();
+                    // Keep browser-settings.json in sync for the native host.
+                    save_browser_settings(&self.prefs.browser);
                     serde_json::json!({
                         "status": "ok",
                         "action": "set_settings",
@@ -3217,7 +3230,10 @@ impl FlowGetApp {
                         "running": true
                     })
                 }
-                _ => serde_json::json!({ "status": "error", "message": "unknown action" }),
+                _ => {
+                    eprintln!("flowget ipc: unknown action {action}");
+                    serde_json::json!({ "status": "error", "message": format!("unknown action: {action}") })
+                }
             }
         }
     }
