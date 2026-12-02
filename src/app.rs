@@ -10,7 +10,7 @@ use eframe::egui::{
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -18,6 +18,48 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     Icon, TrayIcon, TrayIconBuilder,
 };
+
+/// Background thread that wakes the event loop so orchestration runs even
+/// when no input/redraw is delivered (e.g. minimized or hidden).
+struct Ticker {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Ticker {
+    fn start(ctx: egui::Context, frames: Arc<AtomicU64>) -> Ticker {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        let handle = std::thread::Builder::new()
+            .name("flowget-ticker".to_string())
+            .spawn(move || {
+                let mut last_frames = 0u64;
+                let mut since_report = std::time::Instant::now();
+                while !stop_thread.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    // The window must be repainted so the download orchestrator
+                    // runs; the ticker wakes the event loop when no input arrives.
+                    ctx.request_repaint();
+                    if since_report.elapsed() >= std::time::Duration::from_secs(5) {
+                        let now_frames = frames.load(Ordering::Relaxed);
+                        #[cfg(debug_assertions)]
+                        eprintln!("flowget: {} frames in the last 5s", now_frames - last_frames);
+                        last_frames = now_frames;
+                        since_report = std::time::Instant::now();
+                    }
+                }
+            })
+            .ok();
+        Ticker { stop, handle }
+    }
+}
+
+impl Drop for Ticker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.handle.take();
+    }
+}
 
 struct ClipboardMonitor {
     last_content: String,
@@ -884,6 +926,10 @@ pub struct FlowGetApp {
     last_segments: Instant,
     /// Join handles of finished workers, reaped off the UI thread once per frame.
     reap: Vec<JoinHandle<()>>,
+    /// Number of update() frames, for measuring the event loop.
+    frames: Arc<AtomicU64>,
+    /// Background ticker that keeps the event loop awake.
+    ticker: Option<Ticker>,
     /// A row to start once its previous worker has fully stopped (PROMPT 3).
     pending_start: Option<u64>,
     /// When the text of the icon of the tray was written the last time.
@@ -1042,6 +1088,7 @@ impl FlowGetApp {
         // The jobs of the background (the fingerprint, the archives) give
         // their result back through this channel.
         let (jobs_tx, jobs_rx) = std::sync::mpsc::channel::<Job>();
+        let frames = Arc::new(AtomicU64::new(0));
         let mut app = Self {
             rows,
             prefs,
@@ -1133,6 +1180,8 @@ impl FlowGetApp {
             jobs_rx,
             last_segments: Instant::now() - Duration::from_secs(1),
             reap: Vec::new(),
+            frames: frames.clone(),
+            ticker: Some(Ticker::start(cc.egui_ctx.clone(), frames.clone())),
             pending_start: None,
             last_tray: Instant::now() - Duration::from_secs(3),
         };
@@ -8403,17 +8452,12 @@ impl FlowGetApp {
     }
 }
 
-impl eframe::App for FlowGetApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Initialize tray on first run
-        if self.tray_icon.is_none() {
-            self.init_tray();
-        }
-
-        // Keep the runtime close-to-tray flag in sync with the preference.
-        if self.prefs.close_to_tray != self.close_to_tray {
-            self.close_to_tray = self.prefs.close_to_tray;
-        }
+impl FlowGetApp {
+    /// Non-drawing per-frame orchestration, separated from drawing so it can
+    /// run even when no redraw is delivered. Called once per frame from update().
+    fn tick(&mut self, ctx: &egui::Context) {
+        // Count frames so we can measure the event loop from outside.
+        self.frames.fetch_add(1, Ordering::Relaxed);
 
         // Reap finished worker threads once per frame, before drawing; never block.
         self.reap_threads();
@@ -8427,10 +8471,6 @@ impl eframe::App for FlowGetApp {
         self.sample_speed();
         self.handle_ipc(ctx);
         self.handle_api(ctx);
-        if self.bring_front {
-            self.bring_to_front(ctx);
-            self.bring_front = false;
-        }
         if !self.demo {
             self.apply_history_pass();
             self.check_schedule();
@@ -8438,10 +8478,33 @@ impl eframe::App for FlowGetApp {
             self.pump();
             self.autosave();
         }
-        self.handle_shortcuts(ctx);
         self.apply_speed_limits();
-
         self.poll_refresh_probe();
+        // The extension gets the state of the downloads pushed to it.
+        self.push_status_to_extension();
+    }
+}
+
+impl eframe::App for FlowGetApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Initialize tray on first run
+        if self.tray_icon.is_none() {
+            self.init_tray();
+        }
+
+        // Keep the runtime close-to-tray flag in sync with the preference.
+        if self.prefs.close_to_tray != self.close_to_tray {
+            self.close_to_tray = self.prefs.close_to_tray;
+        }
+
+        // Non-drawing orchestration runs in tick(), separate from drawing.
+        self.tick(ctx);
+
+        if self.bring_front {
+            self.bring_to_front(ctx);
+            self.bring_front = false;
+        }
+        self.handle_shortcuts(ctx);
 
         // The window can stay on top of the others.
         if self.prefs.always_on_top != self.always_on_top_applied {
@@ -8456,10 +8519,6 @@ impl eframe::App for FlowGetApp {
         // Keep the UI (and the browser command channel) alive even when the
         // window is idle, so the extension is answered right away.
         ctx.request_repaint_after(Duration::from_millis(250));
-
-        // The extension gets the state of the downloads pushed to it, the way
-        // the browser integration module does.
-        self.push_status_to_extension();
 
         // Clipboard monitoring: a copied link waits for a decision in the
         // corner of the window, the way FlowGet asks.
