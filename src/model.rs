@@ -231,6 +231,16 @@ pub struct Queue {
     pub name: String,
     /// The colour of the point in the list, as a name ("blue", "green", ...).
     pub color: String,
+    /// Per-list concurrent limit; 0 = app-wide default.
+    #[serde(default)]
+    pub max_concurrent: usize,
+    /// A disabled list does not start anything (first list always stays on).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Queue {
@@ -238,6 +248,8 @@ impl Default for Queue {
         Self {
             name: "Downloads".to_string(),
             color: "accent".to_string(),
+            max_concurrent: 0,
+            enabled: true,
         }
     }
 }
@@ -247,6 +259,8 @@ impl Queue {
         Self {
             name: name.to_string(),
             color: "accent".to_string(),
+            max_concurrent: 0,
+            enabled: true,
         }
     }
 
@@ -568,7 +582,9 @@ pub const DEFAULT_IMAGE_EXTS: &str =
     "jpg jpeg png gif webp bmp svg avif tif tiff ico";
 
 /// The file types FlowGet takes over (read out of its own string table).
-pub const DEFAULT_FILE_TYPES: &str = "3gp avi flv mkv mov mp4 m4v mpeg mpg mpe wmv webm ogv ts mts m2ts vob asf rm rmvb mp3 m4a aac ogg oga wav flac wma ape opus zip rar 7z tar gz gzip bz2 xz iso cab arj lzh ace sit sitx sea z zst exe msi msu apk app dmg pkg pdf doc docx ppt pptx xls xlsx odt ods img vhd vmdk bin dat torrent magnet";
+/// The fragments of a stream (`ts`, `mts`, `m2ts`) are left out: they are
+/// pieces of a video, not files the user wants on their own.
+pub const DEFAULT_FILE_TYPES: &str = "3gp avi flv mkv mov mp4 m4v mpeg mpg mpe wmv webm ogv vob asf rm rmvb mp3 m4a aac ogg oga wav flac wma ape opus zip rar 7z tar gz gzip bz2 xz iso cab arj lzh ace sit sitx sea z zst exe msi msu apk app dmg pkg pdf doc docx ppt pptx xls xlsx odt ods img vhd vmdk bin dat torrent magnet";
 
 /// The sites FlowGet never captures.
 pub const DEFAULT_EXCLUDED_SITES: &str = "*.update.microsoft.com\n*.download.windowsupdate.com\n*.windowsupdate.com\n*.microsoft.com\n*.voice2page.com";
@@ -665,8 +681,6 @@ pub struct Prefs {
     /// The folder that was remembered for a category. The key is the name of
     /// the category, the value the folder of the last download of it.
     pub category_folders: std::collections::BTreeMap<String, String>,
-    /// Ask for the name and the folder of a download before it starts.
-    pub ask_before_download: bool,
     /// The lists of downloads. The first one is the list that is shown.
     pub queues: Vec<Queue>,
     /// The folders that are watched: every new file in them is added.
@@ -737,7 +751,6 @@ impl Default for Prefs {
             custom_categories: Vec::new(),
             columns: ColumnSettings::default(),
             category_folders: std::collections::BTreeMap::new(),
-            ask_before_download: true,
             queues: vec![Queue::new("Downloads")],
             watch_folders: Vec::new(),
             duplicate_action: DuplicateAction::Ask,
@@ -1034,18 +1047,26 @@ pub fn load_state() -> PersistedState {
     }
 }
 
-pub fn save_state(state: &PersistedState) {
+/// Serializes and writes the state atomically; returns a readable message on failure.
+pub fn save_state(state: &PersistedState) -> Result<(), String> {
     let path = state_path();
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("could not create the data folder {}: {e}", parent.display()))?;
     }
-    if let Ok(text) = serde_json::to_string_pretty(state) {
-        // A unique temp name, so two writers can never corrupt each other.
-        let tmp = path.with_extension(format!("json.tmp{}", std::process::id()));
-        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
+    let text = serde_json::to_string_pretty(state)
+        .map_err(|e| format!("could not serialize the state: {e}"))?;
+    // A unique temp name, so two writers can never corrupt each other.
+    let tmp = path.with_extension(format!("json.tmp{}", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, &text) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("could not write {}: {e}", tmp.display()));
     }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("could not replace {}: {e}", path.display()));
+    }
+    Ok(())
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -1311,7 +1332,6 @@ mod tests {
         assert!(prefs.columns.status);
         assert!(prefs.columns.eta);
         assert!(prefs.category_folders.is_empty());
-        assert!(prefs.ask_before_download);
     }
 
     #[test]
@@ -1332,6 +1352,20 @@ mod tests {
         let text = serde_json::to_string(&prefs).expect("prefs must save");
         let back: Prefs = serde_json::from_str(&text).expect("prefs must load");
         assert_eq!(back.category_folders, prefs.category_folders);
+    }
+
+    #[test]
+    fn save_state_returns_err_for_an_unwritable_path() {
+        // Portable mode puts state.json beside the test binary; make
+        // `state.json` a directory so the atomic rename cannot succeed.
+        set_portable(true);
+        let path = state_path();
+        let _ = std::fs::create_dir_all(&path);
+        let state = PersistedState::default();
+        let result = save_state(&state);
+        assert!(result.is_err(), "saving onto a directory must fail");
+        let _ = std::fs::remove_dir_all(&path);
+        set_portable(false);
     }
 
     #[test]

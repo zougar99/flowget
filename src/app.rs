@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tray_icon::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     Icon, TrayIcon, TrayIconBuilder,
 };
 
@@ -319,6 +319,8 @@ enum Filter {
     Today,
     /// The downloads of a given order (high, normal, low).
     Priority(Priority),
+    /// Finished downloads moved to history (archived).
+    Archived,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -360,6 +362,7 @@ impl Filter {
             Filter::Big => "Big files",
             Filter::Today => "Today",
             Filter::Priority(_) => "Priority",
+            Filter::Archived => "History",
         }
     }
 
@@ -380,6 +383,7 @@ impl Filter {
                 added == day
             }
             Filter::Priority(p) => d.priority == p,
+            Filter::Archived => d.archived,
         }
     }
 }
@@ -428,6 +432,8 @@ enum RowMenu {
     MoveDown,
     MoveTop,
     Remove,
+    /// Re-probe the address and re-queue a failed/paused download.
+    RefreshAddress,
 }
 
 /// The pages of the preferences window.
@@ -594,6 +600,7 @@ impl FileInfoForm {
             stop_at_bytes: d.stop_at_bytes,
             scheduled_at: d.scheduled_at,
             cookies: d.cookies.clone(),
+
             name_template: d.name_template.clone(),
             mirrors: d.mirrors.join("\n"),
             tab: FileInfoTab::File,
@@ -639,6 +646,8 @@ struct Row {
     /// The pieces of the file and how much of them is there. It is the map
     /// that is drawn under the progress bar.
     segments: Vec<engine::SegmentState>,
+    /// The user asked to pause; keep it Paused until the worker confirms.
+    pause_requested: bool,
 }
 
 #[derive(Default, Clone)]
@@ -667,6 +676,8 @@ struct ProbeState {
 enum AddIntent {
     Single(bool),
     Batch,
+    /// Cancel closes the window without adding anything.
+    Cancel,
 }
 
 #[derive(Default)]
@@ -790,6 +801,10 @@ pub struct FlowGetApp {
     /// is asked for it in the background, the way FlowGet does, so the size shows
     /// up in the window before the file is fetched.
     file_info_probe: Option<(u64, std::sync::mpsc::Receiver<Result<u64, String>>)>,
+    /// Background re-probe for "refresh download address".
+    refresh_probe: Option<(u64, std::sync::mpsc::Receiver<Result<engine::Probe, String>>)>,
+    /// Last message from a refresh-address probe, shown in the File Info dialog.
+    refresh_message: Option<String>,
     /// Bring the window to the front on the next frame (the browser asked for
     /// the "Download file info" window, and it must be seen).
     bring_front: bool,
@@ -819,6 +834,7 @@ pub struct FlowGetApp {
     last_save: Instant,
     last_inbox_check: Instant,
     last_cleanup: Instant,
+    last_history_pass: Instant,
     speed_history: VecDeque<f32>,
     last_sample: Instant,
     demo: bool,
@@ -830,8 +846,19 @@ pub struct FlowGetApp {
     /// When the browser talked to the app the last time.
     last_browser_contact: Option<Instant>,
     tray_icon: Option<TrayIcon>,
+    /// The menu items of the tray that are wired up ("Show" and "Quit").
+    tray_show_id: Option<tray_icon::menu::MenuId>,
+    tray_quit_id: Option<tray_icon::menu::MenuId>,
+    /// The clicks of the tray, read on a thread of its own (see `new`).
+    tray_rx: Option<Receiver<tray_icon::menu::MenuId>>,
+    /// Set to true when the app is really quitting, so the close of the window
+    /// is not turned into "hide in the tray".
+    quitting: bool,
     _minimized_to_tray: bool,
-    _close_to_tray: bool,
+    /// Hide to the tray on window close instead of quitting.
+    close_to_tray: bool,
+    /// The window is currently hidden in the tray (not persisted).
+    hidden_to_tray: bool,
     /// Commands coming from the browser extension over the local IPC
     /// channel.
     ipc_rx: Receiver<crate::ipc::IpcRequest>,
@@ -842,8 +869,9 @@ pub struct FlowGetApp {
     ws_hub: Option<crate::ws::Hub>,
     /// When the status was pushed to the extension the last time.
     last_status_push: Instant,
-    /// The downloads that were already announced to the extension.
-    announced: std::collections::HashSet<String>,
+    /// The downloads (by id) that were already announced to the extension.
+    /// Bounded by the list size: ids are dropped when rows are removed.
+    announced: std::collections::HashSet<u64>,
     /// The mark of the app, drawn once and used in the window.
     logo: egui::TextureHandle,
     /// The small pictures of the image files.
@@ -854,6 +882,10 @@ pub struct FlowGetApp {
     jobs_rx: Receiver<Job>,
     /// When the map of the pieces of the files was read the last time.
     last_segments: Instant,
+    /// Join handles of finished workers, reaped off the UI thread once per frame.
+    reap: Vec<JoinHandle<()>>,
+    /// A row to start once its previous worker has fully stopped (PROMPT 3).
+    pending_start: Option<u64>,
     /// When the text of the icon of the tray was written the last time.
     last_tray: Instant,
     /// The state of the window that imports and exports the list.
@@ -902,6 +934,20 @@ struct NewDownload {
     quiet: bool,
 }
 
+/// Changes applied to a new download before it is created and (maybe) started.
+///
+/// Everything here is applied before the folder is created and the name is
+/// made unique, so an override cannot be undone by a post-hoc patch after the
+/// engine already started.
+#[derive(Default)]
+struct AddOverrides {
+    folder: Option<String>,
+    mirrors: Vec<String>,
+    category: Option<Category>,
+    custom_category: Option<String>,
+    queue: Option<String>,
+}
+
 impl FlowGetApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -928,6 +974,7 @@ impl FlowGetApp {
                         rt: None,
                         handle: None,
                         segments: Vec::new(),
+                pause_requested: false,
                     })
                     .collect(),
                 state.prefs,
@@ -941,6 +988,26 @@ impl FlowGetApp {
         // beside the program.
         save_browser_settings(&prefs.browser);
         apply_style(&cc.egui_ctx, theme);
+        // The clicks on the menu of the tray icon are read on their own
+        // thread. When the window is hidden in the tray, the system may stop
+        // waking the update loop, so the thread wakes it back with a repaint.
+        let (tray_tx, tray_rx) = std::sync::mpsc::channel::<tray_icon::menu::MenuId>();
+        {
+            let ctx = cc.egui_ctx.clone();
+            std::thread::Builder::new()
+                .name("flowget-tray".to_string())
+                .spawn(move || {
+                    let receiver = MenuEvent::receiver();
+                    while let Ok(event) = receiver.recv() {
+                        if tray_tx.send(event.id.clone()).is_err() {
+                            break;
+                        }
+                        // Wake the app even when its window is hidden.
+                        ctx.request_repaint();
+                    }
+                })
+                .ok();
+        }
         let selected = rows.first().map(|r| r.d.id);
         let mut speed_history = VecDeque::new();
         if demo {
@@ -1009,6 +1076,8 @@ impl FlowGetApp {
             new_category_name: String::new(),
             folder_pick: None,
             file_info_probe: None,
+            refresh_probe: None,
+            refresh_message: None,
             bring_front: false,
             last_watch: Instant::now() - Duration::from_secs(10),
             finished_count: 0,
@@ -1028,6 +1097,7 @@ impl FlowGetApp {
             last_save: Instant::now(),
             last_inbox_check: Instant::now(),
             last_cleanup: Instant::now(),
+            last_history_pass: Instant::now() - Duration::from_secs(3600),
             speed_history,
             last_sample: Instant::now(),
             demo,
@@ -1041,8 +1111,13 @@ impl FlowGetApp {
             link_prompt: None,
             last_browser_contact: None,
             tray_icon: None,
+            tray_show_id: None,
+            tray_quit_id: None,
+            tray_rx: Some(tray_rx),
+            quitting: false,
             _minimized_to_tray: false,
-            _close_to_tray: close_to_tray,
+            close_to_tray,
+            hidden_to_tray: false,
             ipc_rx,
             api_rx,
             ws_hub,
@@ -1057,6 +1132,8 @@ impl FlowGetApp {
             jobs_tx,
             jobs_rx,
             last_segments: Instant::now() - Duration::from_secs(1),
+            reap: Vec::new(),
+            pending_start: None,
             last_tray: Instant::now() - Duration::from_secs(3),
         };
         // Check for a new version when the window opens. A screenshot / demo
@@ -1088,10 +1165,13 @@ impl FlowGetApp {
             return;
         }
 
-        let icon = self.create_tray_icon();
+        // The tray is optional: skip it entirely when no icon can be built.
+        let Some(icon) = self.create_tray_icon() else {
+            return;
+        };
         let menu = Menu::new();
-        let show_item = MenuItem::new("Show FlowGet", true, None);
-        let quit_item = MenuItem::new("Quit", true, None);
+        let show_item = MenuItem::with_id("flowget-show", "Show FlowGet", true, None);
+        let quit_item = MenuItem::with_id("flowget-quit", "Quit", true, None);
         menu.append(&show_item).ok();
         menu.append(&PredefinedMenuItem::separator()).ok();
         menu.append(&quit_item).ok();
@@ -1103,20 +1183,37 @@ impl FlowGetApp {
             .build()
         {
             self.tray_icon = Some(tray);
+            self.tray_show_id = Some(show_item.id().clone());
+            self.tray_quit_id = Some(quit_item.id().clone());
         }
     }
 
-    fn create_tray_icon(&self) -> Icon {
+    fn create_tray_icon(&self) -> Option<Icon> {
         // The mark of the app, the same one the extension uses.
         let rgba = crate::logo::logo_rgba(32);
-        Icon::from_rgba(rgba, 32, 32).unwrap()
+        // The tray is optional: a broken icon must not crash the app.
+        Icon::from_rgba(rgba, 32, 32).ok()
     }
 
-    fn handle_tray_events(&mut self) {
-        // Handle tray icon menu events
-        if let Some(tray) = &self.tray_icon {
-            // Tray icon handles its own events; we just need to keep it alive
-            let _ = tray;
+    /// Reads the clicks on the menu of the tray icon and acts on them.
+    fn handle_tray_events(&mut self, ctx: &egui::Context) {
+        // The clicks arrive on the channel filled by the tray thread, so they
+        // are seen even when the window was hidden and the update loop was
+        // asleep.
+        let mut clicks = Vec::new();
+        if let Some(rx) = &self.tray_rx {
+            while let Ok(id) = rx.try_recv() {
+                clicks.push(id);
+            }
+        }
+        for id in clicks {
+            if self.tray_show_id.as_ref() == Some(&id) {
+                self.bring_to_front(ctx);
+            } else if self.tray_quit_id.as_ref() == Some(&id) {
+                self.quitting = true;
+                self.persist();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
     }
 
@@ -1133,6 +1230,10 @@ impl FlowGetApp {
             .enumerate()
             .filter(|(_, row)| {
                 if !self.filter.matches(&row.d) {
+                    return false;
+                }
+                // Archived history rows are hidden unless the History filter is selected.
+                if row.d.archived && self.filter != Filter::Archived {
                     return false;
                 }
                 // The list that is open shows only its own downloads.
@@ -1249,6 +1350,16 @@ impl FlowGetApp {
             .count()
     }
 
+    /// Like count_for, but only counts downloads in the open list (queue).
+    fn count_for_queue(&self, filter: Filter) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| filter.matches(&r.d))
+            // With no list open, count everything; otherwise only this list.
+            .filter(|r| self.active_queue.trim().is_empty() || r.d.queue == self.active_queue)
+            .count()
+    }
+
     fn active_count(&self) -> usize {
         self.rows
             .iter()
@@ -1266,6 +1377,18 @@ impl FlowGetApp {
     }
 
     fn launch_row(&mut self, index: usize) {
+        // The scheduler window gates every start path; refusing changes nothing.
+        let now = chrono::Local::now();
+        let minutes = now.hour() * 60 + now.minute();
+        if !self.prefs.scheduler.allows_now(minutes) {
+            // Row stays Queued; note why it cannot start right now.
+            self.set_note("outside the schedule");
+            return;
+        }
+        // One place checks the app-wide concurrent limit; a refused row stays Queued.
+        if self.active_count() >= self.prefs.max_concurrent.max(1) {
+            return;
+        }
         let Some(task) = self.rows.get(index).map(|r| r.d.clone()) else {
             return;
         };
@@ -1293,13 +1416,16 @@ impl FlowGetApp {
             return;
         }
         row.rt = None;
+        // Never join a worker on the UI thread; reap it off-thread later.
         if let Some(handle) = row.handle.take() {
-            let _ = handle.join();
+            self.reap.push(handle);
         }
         let task = row.d.clone();
         let (rt, handle) = engine::spawn(task, options);
         row.rt = Some(rt);
         row.handle = Some(handle);
+        // A fresh start clears any pending pause request.
+        row.pause_requested = false;
         row.d.status = Status::Downloading;
         row.d.speed = 0.0;
         row.d.error = None;
@@ -1307,35 +1433,23 @@ impl FlowGetApp {
     }
 
     fn pump(&mut self) {
-        if !self.prefs.auto_start {
-            return;
-        }
-        let now = chrono::Local::now();
-        let minutes = now.hour() * 60 + now.minute();
-        if !self.prefs.scheduler.allows_now(minutes) {
-            return;
-        }
+        // auto_start only decides whether a NEW download starts at once; it
+        // does not gate draining the queue of downloads the user started.
         let max = self.prefs.max_concurrent.max(1);
+        let now = now_seconds();
         loop {
             if self.active_count() >= max {
                 break;
             }
-            // The downloads that wait for their time go first, then the
-            // others: the important ones are before the ones that can wait.
-            let next = self
-                .rows
-                .iter()
-                .position(|r| r.d.status == Status::Queued)
-                .or_else(|| {
-                    self.rows
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, r)| r.d.status == Status::Queued)
-                        .min_by_key(|(_, r)| r.d.priority.rank())
-                        .map(|(i, _)| i)
-                });
-            match next {
-                Some(index) => self.launch_row(index),
+            match next_queued_q(&self.rows, now, &self.prefs.queues.clone()) {
+                Some(index) => {
+                    let before = self.active_count();
+                    self.launch_row(index);
+                    // launch_row may refuse (scheduler/limit); don't spin.
+                    if self.active_count() <= before {
+                        break;
+                    }
+                }
                 None => break,
             }
         }
@@ -1343,10 +1457,69 @@ impl FlowGetApp {
 
     /// Starts the downloads whose time has come and tries again the ones that
     /// failed.
+    /// Once per hour: archive or drop old finished downloads per the history prefs.
+    fn apply_history_pass(&mut self) {
+        if self.last_history_pass.elapsed() < Duration::from_secs(3600) {
+            return;
+        }
+        self.last_history_pass = Instant::now();
+        let cutoff = now_seconds() - (self.prefs.history_days as i64) * 86400;
+        let keep = self.prefs.keep_history;
+        let mut changed = false;
+        let mut removed: Vec<u64> = Vec::new();
+        self.rows.retain(|row| {
+            let old_finished = row.d.status == Status::Complete
+                && !row.d.archived
+                && row.d.added_at <= cutoff;
+            if !old_finished {
+                return true;
+            }
+            changed = true;
+            if keep {
+                // Moved to history; the file on disk is untouched.
+                // (archived flag is set in a second pass to keep this closure simple)
+                true
+            } else {
+                removed.push(row.d.id);
+                false
+            }
+        });
+        if keep {
+            for row in self.rows.iter_mut() {
+                if row.d.status == Status::Complete
+                    && !row.d.archived
+                    && row.d.added_at <= cutoff
+                {
+                    row.d.archived = true;
+                }
+            }
+        }
+        for id in removed {
+            self.announced.remove(&id);
+        }
+        if changed {
+            self.dirty = true;
+        }
+    }
+
     fn check_schedule(&mut self) {
         let now = now_seconds();
         let mut start: Vec<u64> = Vec::new();
         let mut retry: Vec<u64> = Vec::new();
+        // The daily window gates everything: outside it, ask running downloads
+        // to pause (poll_tasks updates the status; we do not set it by hand).
+        let clock = chrono::Local::now();
+        let minutes = clock.hour() * 60 + clock.minute();
+        let inside_window = self.prefs.scheduler.allows_now(minutes);
+        if !inside_window {
+            for row in &self.rows {
+                if row.d.status == Status::Downloading {
+                    if let Some(rt) = &row.rt {
+                        rt.request_pause();
+                    }
+                }
+            }
+        }
         for row in &self.rows {
             if row.d.status == Status::Paused {
                 if let Some(at) = row.d.scheduled_at {
@@ -1384,7 +1557,7 @@ impl FlowGetApp {
         }
     }
 
-    fn start_specific(&mut self, id: u64) {
+    fn start_specific(&mut self, id: u64, force_overwrite: bool) {
         let Some(index) = self.index_of(id) else {
             return;
         };
@@ -1393,7 +1566,7 @@ impl FlowGetApp {
         }
         // The file may already be in the folder: the user is asked before
         // the old one is replaced.
-        match self.duplicate_outcome(id) {
+        match self.duplicate_outcome(id, force_overwrite) {
             DuplicateOutcome::Ask => {
                 self.duplicate_dialog = Some(id);
                 return;
@@ -1407,15 +1580,20 @@ impl FlowGetApp {
             }
             DuplicateOutcome::Continue => {}
         }
+        // Leave the row Queued; launch_row decides (scheduler, max concurrent)
+        // and leaves it Queued when it cannot start now.
         self.rows[index].d.status = Status::Queued;
-        if self.active_count() < self.prefs.max_concurrent.max(1) {
-            self.launch_row(index);
-        }
+        self.launch_row(index);
         self.dirty = true;
     }
 
     /// What to do with a file that is already in the folder.
-    fn duplicate_outcome(&mut self, id: u64) -> DuplicateOutcome {
+    fn duplicate_outcome(&mut self, id: u64, force_overwrite: bool) -> DuplicateOutcome {
+        // Overwrite was already chosen by the user: never ask again, the
+        // download must start instead of re-opening the dialog.
+        if force_overwrite {
+            return DuplicateOutcome::Continue;
+        }
         let Some(index) = self.index_of(id) else {
             return DuplicateOutcome::Continue;
         };
@@ -1469,6 +1647,9 @@ impl FlowGetApp {
                 if let Some(rt) = &row.rt {
                     rt.request_pause();
                 }
+                // Show Paused at once at 0 B/s; the worker confirms later.
+                row.pause_requested = true;
+                row.d.status = Status::Paused;
                 row.d.speed = 0.0;
             }
             Status::Queued => {
@@ -1492,7 +1673,7 @@ impl FlowGetApp {
                     self.set_note(message);
                 }
             }
-            _ => self.start_specific(id),
+            _ => self.start_specific(id, false),
         }
     }
 
@@ -1520,6 +1701,79 @@ impl FlowGetApp {
             });
         } else {
             self.file_info_probe = None;
+        }
+    }
+
+    /// Re-probes a download's address in a background thread; on success the
+    /// row is re-queued with its error cleared. Never blocks the UI thread.
+    fn refresh_address(&mut self, id: u64) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        let d = self.rows[index].d.clone();
+        if d.url.trim().is_empty() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.refresh_probe = Some((id, rx));
+        let profile = self.request_profile(&d);
+        let url = d.url.clone();
+        let referrer = d.description.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(engine::probe(&url, &referrer, &profile));
+        });
+        self.dirty = true;
+    }
+
+    /// Applies the background refresh-address result, if it arrived.
+    fn poll_refresh_probe(&mut self) {
+        let Some((id, receiver)) = self.refresh_probe.as_ref() else {
+            return;
+        };
+        let id = *id;
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(_) => return,
+        };
+        self.refresh_probe = None;
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        match result {
+            Ok(probe) => {
+                // A redirect to a different name must not silently overwrite:
+                // re-run unique_filename only if the filename changes.
+                if let Some(new_name) = probe.filename.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                    let new_name = sanitize_filename(new_name);
+                    let current = self.rows[index].d.filename.clone();
+                    if new_name != current {
+                        let folder = self.rows[index].d.folder.clone();
+                        let taken: Vec<String> = self
+                            .rows
+                            .iter()
+                            .filter(|r| r.d.folder.eq_ignore_ascii_case(&folder) && r.d.id != id)
+                            .map(|r| r.d.filename.clone())
+                            .collect();
+                        self.rows[index].d.filename = unique_filename(&folder, &new_name, &taken);
+                    }
+                }
+                let row = &mut self.rows[index];
+                // The URL was probed successfully again; clear error and re-queue.
+                row.d.error = None;
+                row.d.retries = 0;
+                row.d.retry_at = None;
+                row.d.status = Status::Queued;
+                row.d.speed = 0.0;
+                if probe.total > 0 {
+                    row.d.total_bytes = probe.total;
+                }
+                self.refresh_message = Some("The address answers; the download is queued.".to_string());
+                self.dirty = true;
+            }
+            Err(message) => {
+                // Keep the row exactly as it was; show why.
+                self.refresh_message = Some(message);
+            }
         }
     }
 
@@ -1652,7 +1906,17 @@ impl FlowGetApp {
 
     fn remove_finished(&mut self) {
         let before = self.rows.len();
+        // Forget announcement bookkeeping for the removed ids.
+        let removed: Vec<u64> = self
+            .rows
+            .iter()
+            .filter(|r| r.d.status == Status::Complete)
+            .map(|r| r.d.id)
+            .collect();
         self.rows.retain(|r| r.d.status != Status::Complete);
+        for id in removed {
+            self.announced.remove(&id);
+        }
         if self.selected.map(|id| self.index_of(id).is_none()).unwrap_or(false) {
             self.selected = self.rows.first().map(|r| r.d.id);
         }
@@ -1660,7 +1924,7 @@ impl FlowGetApp {
         self.set_note(format!("Removed {} finished items from the list.", before - self.rows.len()));
     }
 
-    fn insert_download(&mut self, request: NewDownload) -> Result<u64, String> {
+    fn insert_download(&mut self, request: NewDownload, overrides: AddOverrides) -> Result<u64, String> {
         let NewDownload {
             url,
             folder,
@@ -1684,6 +1948,8 @@ impl FlowGetApp {
         if name.is_empty() {
             name = filename_from_url(&url);
         }
+        // An explicit category (CLI/API) wins over the guess from the name.
+        let category = overrides.category.unwrap_or(category);
         // A user category is checked first: it is more specific than the
         // built-in groups (and FlowGet does the same with its own category list).
         let custom = self
@@ -1721,6 +1987,12 @@ impl FlowGetApp {
         } else {
             folder
         };
+        // A folder asked for explicitly (CLI/API) wins, applied before the
+        // folder is created and before the name is made unique in it.
+        let folder = match overrides.folder {
+            Some(wanted) if !wanted.trim().is_empty() => wanted.trim().to_string(),
+            _ => folder,
+        };
         if !Path::new(&folder).is_dir() {
             std::fs::create_dir_all(&folder)
                 .map_err(|e| format!("The save folder could not be created: {e}"))?;
@@ -1731,6 +2003,11 @@ impl FlowGetApp {
             .filter(|r| r.d.folder.eq_ignore_ascii_case(&folder))
             .map(|r| r.d.filename.clone())
             .collect();
+        // The global name template builds the name before uniqueness.
+        let name = apply_name_template(&self.prefs.name_template, &name, &category, &url, 0);
+        let name = sanitize_filename(&name);
+        // Only fall back to the address name if the template left nothing.
+        let name = if name.is_empty() { filename_from_url(&url) } else { name };
         let name = unique_filename(&folder, &name, &taken);
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
@@ -1747,9 +2024,24 @@ impl FlowGetApp {
             speed: 0.0,
             error: None,
             source_id: None,
-            custom_category: custom.as_ref().map(|c| c.name.trim().to_string()),
+            // An explicit custom category (CLI/API) wins over auto-detection.
+            custom_category: overrides
+                .custom_category
+                .clone()
+                .or_else(|| custom.as_ref().map(|c| c.name.trim().to_string())),
             added_at: now_seconds(),
-            queue: self.prefs.queues.first().map(|q| q.name.clone()).unwrap_or_default(),
+            // An explicit list (queue) wins over the default first list.
+            queue: overrides
+                .queue
+                .clone()
+                .filter(|q| !q.trim().is_empty())
+                .or_else(|| self.prefs.queues.first().map(|q| q.name.clone()))
+                .unwrap_or_default(),
+            // Mirrors are applied before the download is built so the engine
+            // receives them (no post-spawn patch can help).
+            mirrors: overrides.mirrors.clone(),
+            // Remember which name template was used for this download.
+            name_template: self.prefs.name_template.clone(),
             ..Default::default()
         };
         self.rows.insert(
@@ -1759,6 +2051,7 @@ impl FlowGetApp {
                 rt: None,
                 handle: None,
                 segments: Vec::new(),
+                pause_requested: false,
             },
         );
         if !quiet {
@@ -1770,7 +2063,7 @@ impl FlowGetApp {
         }
         self.dirty = true;
         if start_now {
-            self.start_specific(id);
+            self.start_specific(id, false);
         }
         Ok(id)
     }
@@ -1820,6 +2113,27 @@ impl FlowGetApp {
         self.prefs.speed_schedule.is_busy_at(minutes)
     }
 
+    /// Reaps worker threads that already finished; never blocks the UI thread.
+    fn reap_threads(&mut self) {
+        const MAX_REAP: usize = 32;
+        // Join only what is already done; never wait on a running worker.
+        let mut index = 0;
+        while index < self.reap.len() {
+            if self.reap[index].is_finished() {
+                let handle = self.reap.swap_remove(index);
+                let _ = handle.join();
+            } else {
+                index += 1;
+            }
+        }
+        // Cap the list so it can never grow unbounded: drop the oldest.
+        while self.reap.len() > MAX_REAP {
+            eprintln!("reap list over {MAX_REAP}; dropping a worker handle without joining it");
+            let dropped = self.reap.remove(0);
+            drop(dropped);
+        }
+    }
+
     fn poll_tasks(&mut self) {
         let mut terminal = Vec::new();
         let mut finished: Option<String> = None;
@@ -1845,17 +2159,26 @@ impl FlowGetApp {
             row.d.speed = live.speed;
             match live.status {
                 LiveStatus::Running => {
-                    row.d.status = Status::Downloading;
+                    // A pause request or a "download later" is not overwritten
+                    // by the still-running worker; keep it Paused.
+                    if row.pause_requested || row.d.scheduled_at.is_some() {
+                        row.d.status = Status::Paused;
+                        row.d.speed = 0.0;
+                    } else {
+                        row.d.status = Status::Downloading;
+                    }
                 }
                 LiveStatus::Paused => {
                     row.d.status = Status::Paused;
                     row.d.speed = 0.0;
+                    row.pause_requested = false;
                     terminal.push(index);
                 }
                 LiveStatus::Complete => {
                     row.d.status = Status::Complete;
                     row.d.speed = 0.0;
                     row.d.error = None;
+                    row.pause_requested = false;
                     if row.d.total_bytes > 0 {
                         row.d.downloaded_bytes = row.d.total_bytes;
                     } else {
@@ -1865,6 +2188,16 @@ impl FlowGetApp {
                     // archive start now.
                     if !was_complete {
                         just_finished.push(row.d.id);
+                        // Count + tray once per download, independent of the
+                        // notification preference.
+                        self.finished_count += 1;
+                        if let Some(tray) = &self.tray_icon {
+                            let _ = tray.set_title(Some(self.finished_count.to_string()));
+                            let _ = tray.set_tooltip(Some(format!(
+                                "FlowGet - {} finished",
+                                self.finished_count
+                            )));
+                        }
                     }
                     if !self.prefs.dont_show_complete {
                         self.complete_dialog = Some(row.d.id);
@@ -1874,6 +2207,7 @@ impl FlowGetApp {
                     if self.prefs.sound_on_complete {
                         beep_done();
                     }
+                    // The notification note stays inside its own preference.
                     if self.prefs.notify_on_complete {
                         finished = Some(row.d.filename.clone());
                     }
@@ -1894,6 +2228,7 @@ impl FlowGetApp {
                     row.d.status = Status::Error;
                     row.d.speed = 0.0;
                     row.d.error = live.error.clone();
+                    row.pause_requested = false;
                     // The download is tried again a little later, when the
                     // user asked for it.
                     if self.prefs.auto_retry && row.d.retries < self.prefs.auto_retry_times {
@@ -1906,6 +2241,7 @@ impl FlowGetApp {
                 LiveStatus::Cancelled => {
                     row.d.status = Status::Paused;
                     row.d.speed = 0.0;
+                    row.pause_requested = false;
                     terminal.push(index);
                 }
             }
@@ -1913,9 +2249,23 @@ impl FlowGetApp {
         for index in terminal {
             if let Some(row) = self.rows.get_mut(index) {
                 row.rt = None;
+                // Never join a worker on the UI thread; reap it off-thread later.
                 if let Some(handle) = row.handle.take() {
-                    let _ = handle.join();
+                    self.reap.push(handle);
                 }
+            }
+        }
+        // A restart that was waiting for the previous worker to stop runs now.
+        if let Some(id) = self.pending_start.take() {
+            let ready = self
+                .index_of(id)
+                .map(|i| self.rows[i].rt.is_none() && self.rows[i].d.status != Status::Downloading)
+                .unwrap_or(false);
+            if ready {
+                self.start_specific(id, false);
+            } else {
+                // The worker has not stopped yet; try again next frame.
+                self.pending_start = Some(id);
             }
         }
         if read_segments {
@@ -1930,14 +2280,6 @@ impl FlowGetApp {
         // finished, so the list is not borrowed twice.
         if let Some(name) = finished {
             self.set_note(format!("{name} is finished."));
-            self.finished_count += 1;
-            if let Some(tray) = &self.tray_icon {
-                let _ = tray.set_title(Some(self.finished_count.to_string()));
-                let _ = tray.set_tooltip(Some(format!(
-                    "FlowGet - {} finished",
-                    self.finished_count
-                )));
-            }
         }
     }
 
@@ -2024,6 +2366,10 @@ impl FlowGetApp {
         if !self.prefs.shortcuts {
             return;
         }
+        // A text field being typed in takes the keys for itself.
+        if ctx.wants_keyboard_input() {
+            return;
+        }
         // A window that is open takes the keys for itself.
         if self.show_add
             || self.show_options
@@ -2084,6 +2430,14 @@ impl FlowGetApp {
         copy.retry_at = None;
         copy.scheduled_at = None;
         copy.added_at = now_seconds();
+        // The copy must not collide with the original file: give it a unique name.
+        let taken: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|r| r.d.folder.eq_ignore_ascii_case(&copy.folder))
+            .map(|r| r.d.filename.clone())
+            .collect();
+        copy.filename = unique_filename(&copy.folder, &copy.filename, &taken);
         self.rows.insert(
             0,
             Row {
@@ -2091,6 +2445,7 @@ impl FlowGetApp {
                 rt: None,
                 handle: None,
                 segments: Vec::new(),
+                pause_requested: false,
             },
         );
         self.dirty = true;
@@ -2208,22 +2563,36 @@ impl FlowGetApp {
             self.thumbs.forget_missing();
         }
         if self.last_save.elapsed() >= Duration::from_secs(2) {
-            self.persist();
+            // Only rewrite when something changed; a failed save stays dirty.
+            if self.dirty {
+                self.persist();
+            }
             self.last_save = Instant::now();
         }
     }
 
-    fn persist(&mut self) {
+    /// Writes the state; returns true on success. A failure keeps dirty=true.
+    fn persist(&mut self) -> bool {
         if self.demo {
-            return;
+            return true;
         }
         let state = PersistedState {
             downloads: self.rows.iter().map(|r| r.d.clone()).collect(),
             prefs: self.prefs.clone(),
             next_id: self.next_id,
         };
-        save_state(&state);
-        self.dirty = false;
+        match save_state(&state) {
+            Ok(()) => {
+                self.dirty = false;
+                true
+            }
+            Err(err) => {
+                // Nothing is silently lost; keep dirty so it retries.
+                self.set_note(format!("The list could not be saved: {err}"));
+                self.dirty = true;
+                false
+            }
+        }
     }
 
     /// Takes over the downloads that the browser left in the inbox (the app
@@ -2276,7 +2645,7 @@ impl FlowGetApp {
                 category,
                 start_now,
                 quiet: true,
-            }) {
+            }, AddOverrides::default()) {
                 Ok(download_id) => {
                     if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == download_id) {
                         row.d.source_id = Some(id.clone());
@@ -2753,7 +3122,7 @@ impl FlowGetApp {
                             serde_json::json!({ "status": "ok", "action": "pause", "id": id, "running": true })
                         }
                         "resume" => {
-                            self.start_specific(id);
+                            self.start_specific(id, false);
                             serde_json::json!({ "status": "ok", "action": "resume", "id": id, "running": true })
                         }
                         "remove" => {
@@ -2868,9 +3237,12 @@ impl FlowGetApp {
             });
         }
         // The user can ask for the "Download file info" window: the name and
-        // the folder are chosen before the file is fetched.
-        let ask = request.bool_field("ask").unwrap_or(false)
-            || self.prefs.browser.ask_before_download;
+        // the folder are chosen before the file is fetched. An explicit field
+        // wins; a request without one follows the preference (the extension
+        // sends no field and keeps following it, the API sends false).
+        let ask = request
+            .bool_field("ask")
+            .unwrap_or(self.prefs.browser.ask_before_download);
         // The other addresses of the same file (the mirrors).
         let mirrors: Vec<String> = request
             .payload
@@ -2885,46 +3257,43 @@ impl FlowGetApp {
                     .collect()
             })
             .unwrap_or_default();
-        match self.add_link(&url, &filename, &referrer, &capture_id, ask) {
+        // The folder the user asked for (the command line): applied before the
+        // folder is created and before the name is made unique in it.
+        let folder = request
+            .str_field("folder")
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .map(str::to_string);
+        // The category the extension chose for this link. The same
+        // categories the app has, so the two sides file files alike.
+        let mut category = None;
+        let mut custom_category = None;
+        if let Some(wanted) = request.str_field("category") {
+            let wanted = wanted.trim();
+            let custom = self
+                .prefs
+                .custom_categories
+                .iter()
+                .find(|c| c.name == wanted)
+                .map(|c| c.name.clone());
+            let builtin = Category::ALL
+                .iter()
+                .find(|c| c.label() == wanted)
+                .copied();
+            if let Some(name) = custom {
+                custom_category = Some(name);
+            } else if let Some(builtin) = builtin {
+                category = Some(builtin);
+            }
+        }
+        let queue = request
+            .str_field("queue")
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(str::to_string);
+        let overrides = AddOverrides { folder, mirrors, category, custom_category, queue };
+        match self.add_link(&url, &filename, &referrer, &capture_id, ask, overrides) {
             Ok(id) => {
-                if !mirrors.is_empty() {
-                    if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
-                        row.d.mirrors = mirrors;
-                    }
-                }
-                // The folder the user asked for (the command line).
-                if let Some(folder) = request.str_field("folder") {
-                    let folder = folder.trim();
-                    if !folder.is_empty() {
-                        if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
-                            row.d.folder = folder.to_string();
-                        }
-                    }
-                }
-                // The category the extension chose for this link. The same
-                // categories the app has, so the two sides file files alike.
-                if let Some(wanted) = request.str_field("category") {
-                    let wanted = wanted.trim();
-                    let custom = self
-                        .prefs
-                        .custom_categories
-                        .iter()
-                        .find(|c| c.name == wanted)
-                        .map(|c| c.name.clone());
-                    let builtin = Category::ALL
-                        .iter()
-                        .find(|c| c.label() == wanted)
-                        .copied();
-                    if custom.is_some() || builtin.is_some() {
-                        if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
-                            if let Some(name) = custom {
-                                row.d.custom_category = Some(name);
-                            } else if let Some(category) = builtin {
-                                row.d.category = category;
-                            }
-                        }
-                    }
-                }
                 let name = self
                     .rows
                     .iter()
@@ -2958,6 +3327,7 @@ impl FlowGetApp {
         referrer: &str,
         capture_id: &str,
         ask: bool,
+        overrides: AddOverrides,
     ) -> Result<u64, String> {
         let url = url.trim().to_string();
         let filename = filename.trim().to_string();
@@ -2977,7 +3347,7 @@ impl FlowGetApp {
             category,
             start_now: self.prefs.auto_start && !ask,
             quiet: true,
-        })?;
+        }, overrides)?;
         // The id of the capture is kept, so a capture that arrives twice is
         // only added once.
         if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
@@ -3050,7 +3420,7 @@ impl FlowGetApp {
                 for link in links {
                     let name = filename_from_url(&link);
                     let capture_id = crate::inbox::new_capture_id();
-                    if let Err(message) = self.add_link(&link, &name, "", &capture_id, false) {
+                    if let Err(message) = self.add_link(&link, &name, "", &capture_id, false, AddOverrides::default()) {
                         self.set_note(message);
                     }
                 }
@@ -3074,7 +3444,7 @@ impl FlowGetApp {
             Action::AddUrl => self.open_add(),
             Action::StartSelected => {
                 if let Some(d) = self.selected_download() {
-                    self.start_specific(d.id);
+                    self.start_specific(d.id, false);
                 } else {
                     self.set_note("Select a download first.");
                 }
@@ -3111,7 +3481,11 @@ impl FlowGetApp {
             }
             Action::About => self.show_about = true,
             Action::Quit => {
-                self.persist();
+                self.quitting = true;
+                // Always write on quit; never block exit on a save error.
+                if !self.persist() {
+                    eprintln!("flowget: could not save state on quit");
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Action::SetFilter(filter) => {
@@ -3642,7 +4016,7 @@ impl FlowGetApp {
                     Stroke::new(1.0_f32, card_border(self.prefs.theme)),
                 );
                 let active = self.active_count();
-                let queued = self.count_for(Filter::Queued);
+                let queued = self.count_for_queue(Filter::Queued);
                 let note = if self
                     .note_until
                     .map(|until| until > Instant::now())
@@ -3923,7 +4297,7 @@ impl FlowGetApp {
                         .color(Color32::from_rgb(0x7C, 0x89, 0x9C)),
                 );
                 ui.add_space(6.0);
-                let all = self.count_for(Filter::All);
+                let all = self.count_for_queue(Filter::All);
                 if category_row(
                     ui,
                     "All Downloads",
@@ -3934,7 +4308,7 @@ impl FlowGetApp {
                 ) {
                     chosen = Some(Filter::All);
                 }
-                let unfinished = self.count_for(Filter::Unfinished);
+                let unfinished = self.count_for_queue(Filter::Unfinished);
                 if category_row(
                     ui,
                     "Unfinished",
@@ -3945,7 +4319,7 @@ impl FlowGetApp {
                 ) {
                     chosen = Some(Filter::Unfinished);
                 }
-                let finished = self.count_for(Filter::Finished);
+                let finished = self.count_for_queue(Filter::Finished);
                 if category_row(
                     ui,
                     "Finished",
@@ -3956,7 +4330,7 @@ impl FlowGetApp {
                 ) {
                     chosen = Some(Filter::Finished);
                 }
-                let queued = self.count_for(Filter::Queued);
+                let queued = self.count_for_queue(Filter::Queued);
                 if category_row(
                     ui,
                     "Queued",
@@ -3967,7 +4341,7 @@ impl FlowGetApp {
                 ) {
                     chosen = Some(Filter::Queued);
                 }
-                let failed = self.count_for(Filter::Failed);
+                let failed = self.count_for_queue(Filter::Failed);
                 if category_row(
                     ui,
                     "Failed",
@@ -3978,7 +4352,7 @@ impl FlowGetApp {
                 ) {
                     chosen = Some(Filter::Failed);
                 }
-                let big = self.count_for(Filter::Big);
+                let big = self.count_for_queue(Filter::Big);
                 if category_row(
                     ui,
                     "Big files",
@@ -3989,7 +4363,7 @@ impl FlowGetApp {
                 ) {
                     chosen = Some(Filter::Big);
                 }
-                let today = self.count_for(Filter::Today);
+                let today = self.count_for_queue(Filter::Today);
                 if category_row(
                     ui,
                     "Today",
@@ -4000,7 +4374,7 @@ impl FlowGetApp {
                 ) {
                     chosen = Some(Filter::Today);
                 }
-                let important = self.count_for(Filter::Priority(Priority::High));
+                let important = self.count_for_queue(Filter::Priority(Priority::High));
                 if category_row(
                     ui,
                     "Important",
@@ -4010,6 +4384,17 @@ impl FlowGetApp {
                     self.prefs.theme,
                 ) {
                     chosen = Some(Filter::Priority(Priority::High));
+                }
+                let history = self.count_for_queue(Filter::Archived);
+                if category_row(
+                    ui,
+                    "History",
+                    history,
+                    self.filter == Filter::Archived,
+                    None,
+                    self.prefs.theme,
+                ) {
+                    chosen = Some(Filter::Archived);
                 }
 
                 // --- the lists (the queues) ---------------------------------
@@ -4053,29 +4438,41 @@ impl FlowGetApp {
                         }
                     });
                 }
-                for queue in self.prefs.queues.clone() {
+                for (qindex, queue) in self.prefs.queues.clone().into_iter().enumerate() {
                     let count = self
                         .rows
                         .iter()
                         .filter(|r| r.d.queue == queue.name)
                         .count();
                     let selected = self.active_queue == queue.name;
-                    if category_row(
-                        ui,
-                        &queue.name,
-                        count,
-                        selected,
-                        Some(ACCENT),
-                        self.prefs.theme,
-                    ) {
-                        // The same list is closed when it is clicked again.
-                        self.active_queue = if selected {
-                            String::new()
-                        } else {
-                            queue.name.clone()
-                        };
-                        self.filter = Filter::All;
-                    }
+                    ui.horizontal(|ui| {
+                        // A play/pause glyph toggles whether this list starts downloads.
+                        // The first list (default) always stays enabled.
+                        let can_toggle = qindex != 0;
+                        let glyph = if queue.enabled { "\u{25B6}" } else { "\u{23F8}" };
+                        if ui.add_enabled(can_toggle, egui::Button::new(glyph).small()).clicked() {
+                            if let Some(q) = self.prefs.queues.get_mut(qindex) {
+                                q.enabled = !q.enabled;
+                                if qindex == 0 { q.enabled = true; }
+                                self.dirty = true;
+                            }
+                        }
+                        if category_row(
+                            ui,
+                            &queue.name,
+                            count,
+                            selected,
+                            Some(ACCENT),
+                            self.prefs.theme,
+                        ) {
+                            self.active_queue = if selected {
+                                String::new()
+                            } else {
+                                queue.name.clone()
+                            };
+                            self.filter = Filter::All;
+                        }
+                    });
                 }
 
                 ui.add_space(14.0);
@@ -4362,9 +4759,15 @@ impl FlowGetApp {
                     }
                 }
                 RowMenu::ScheduleLater => {
+                    // Stop the live worker first, then schedule; the poll loop
+                    // must not flip it back to Downloading while scheduled.
+                    // (File Info > Options has the precise start time; this is a
+                    // one-hour shortcut. +3600 seconds.)
+                    self.pause_specific(id);
                     if let Some(index) = self.index_of(id) {
                         self.rows[index].d.scheduled_at = Some(now_seconds() + 3600);
                         self.rows[index].d.status = Status::Paused;
+                        self.rows[index].d.speed = 0.0;
                         self.dirty = true;
                         self.set_note("The download starts in one hour.");
                     }
@@ -4374,6 +4777,7 @@ impl FlowGetApp {
                 RowMenu::MoveDown => self.move_row(id, 1),
                 RowMenu::MoveTop => self.move_to_top(id),
                 RowMenu::Remove => self.confirm_remove = Some(id),
+                RowMenu::RefreshAddress => self.refresh_address(id),
             }
         }
         if let Some(id) = clicked {
@@ -4455,7 +4859,7 @@ impl FlowGetApp {
                 category,
                 start_now: true,
                 quiet: true,
-            }) {
+            }, AddOverrides::default()) {
                 Ok(_) => self.set_note("Download started from the clipboard link."),
                 Err(message) => self.set_note(message),
             }
@@ -4485,14 +4889,13 @@ impl FlowGetApp {
             .iter()
             .filter(|r| r.d.status == Status::Queued)
             .count();
-        // The last download that finished since the last push.
+        // The last download that finished since the last push (keyed by id).
         let completed = self
             .rows
             .iter()
             .filter(|r| r.d.status == Status::Complete)
             .max_by_key(|r| r.d.id)
-            .map(|r| r.d.filename.clone())
-            .filter(|name| !self.announced.contains(name));
+            .filter(|row| !self.announced.contains(&row.d.id));
 
         let mut message = serde_json::json!({
             "type": "status",
@@ -4500,10 +4903,11 @@ impl FlowGetApp {
             "queued": queued,
             "total": self.rows.len(),
         });
-        if let Some(name) = completed {
-            message["completed"] = serde_json::json!(name);
-            self.announced.insert(name);
+        if let Some(row) = completed {
+            message["completed"] = serde_json::json!(row.d.filename);
+            self.announced.insert(row.d.id);
         }
+        debug_assert!(self.announced.len() <= self.rows.len());
         hub.broadcast(&message);
     }
 
@@ -5042,6 +5446,7 @@ impl FlowGetApp {
         let mut start_now = false;
         let mut later = false;
         let mut cancel = false;
+        let mut refresh = false;
         let mut add_category = false;
         let mut browse = false;
         let mut new_category_name = self.new_category_name.clone();
@@ -5108,7 +5513,20 @@ impl FlowGetApp {
                                     .desired_width(330.0)
                                     .interactive(false),
                             );
+                            // Re-probe a failed/expired address and re-queue, off the UI thread.
+                            let can_refresh = self
+                                .index_of(form.id)
+                                .map(|i| matches!(self.rows[i].d.status, Status::Error | Status::Paused))
+                                .unwrap_or(false);
+                            if ui.add_enabled(can_refresh, egui::Button::new("Refresh address...")).clicked() {
+                                refresh = true;
+                            }
                             ui.end_row();
+                            // The probe message on failure; the row is kept as it was.
+                            if let Some(message) = self.refresh_message.clone() {
+                                ui.label(RichText::new(message).size(10.5).color(muted_color()));
+                                ui.end_row();
+                            }
 
                             // --- category --------------------------------------
                             ui.label(
@@ -5512,6 +5930,11 @@ impl FlowGetApp {
         // apart, so the name and the folder are known.
         form.sync_from_path();
 
+        // Refresh-address probe message is shown via refresh_message next frame.
+        if refresh {
+            self.refresh_address(form.id);
+        }
+
         if browse {
             // The box of Windows is shown in a thread of its own: the window
             // of the app keeps answering the browser while it is open.
@@ -5528,7 +5951,20 @@ impl FlowGetApp {
             self.apply_file_info(form, start_now);
             self.file_info = None;
             self.file_info_form = None;
-        } else if cancel || !open {
+        } else if cancel {
+            // Cancel discards the download added before asking; nothing is
+            // written to disk. Capture id first, then drop the inbox entry so
+            // it is not re-added on the next drain_inbox.
+            let id = form.id;
+            let source_id = self.index_of(id).and_then(|i| self.rows[i].d.source_id.clone());
+            self.file_info = None;
+            self.file_info_form = None;
+            self.remove_row(id);
+            if let Some(source_id) = source_id {
+                crate::inbox::remove_entry(&source_id);
+            }
+            self.set_note("The download was discarded.");
+        } else if !open {
             self.file_info = None;
             self.file_info_form = None;
         } else {
@@ -5599,11 +6035,10 @@ impl FlowGetApp {
                     self.dirty = true;
                 }
             } else {
-                // The old file is replaced: the download starts.
-                if let Some(index) = self.index_of(id) {
-                    self.rows[index].d.status = Status::Paused;
-                }
-                self.start_specific(id);
+                // The old file is replaced: the download starts. force=true
+                // skips the duplicate check, or the dialog would re-open forever.
+                // No manual Paused: the row was never started in this branch.
+                self.start_specific(id, true);
             }
         } else if !open {
             self.duplicate_dialog = None;
@@ -5667,12 +6102,13 @@ impl FlowGetApp {
                 row.d.filename = sanitize_filename(&built);
             }
             // A file that was already started keeps its bytes only when it
-            // stays in the same place.
+            // stays in the same place. We do not set Paused here and restart
+            // in the same frame; poll_tasks transitions it once the worker
+            // has stopped, then a pending start runs.
             if row.d.status == Status::Downloading {
                 if let Some(rt) = &row.rt {
                     rt.request_pause();
                 }
-                row.d.status = Status::Paused;
             }
         }
 
@@ -5685,7 +6121,9 @@ impl FlowGetApp {
         }
 
         if start_now {
-            self.start_specific(form.id);
+            // Restart only after the previous worker has fully stopped.
+            self.pending_start = Some(form.id);
+            self.dirty = true;
         } else {
             self.dirty = true;
         }
@@ -5917,7 +6355,7 @@ impl FlowGetApp {
                         });
                     }
                     if action_button(ui, "Cancel", false, 80.0) {
-                        outcome = Some(AddIntent::Single(false));
+                        outcome = Some(AddIntent::Cancel);
                     }
                 });
             });
@@ -5960,7 +6398,7 @@ impl FlowGetApp {
                     category: form.category,
                     start_now: true,
                     quiet: false,
-                }) {
+                }, AddOverrides::default()) {
                     Ok(_) => {
                         self.show_add = false;
                         self.probe = ProbeState::default();
@@ -5982,7 +6420,7 @@ impl FlowGetApp {
                     category: form.category,
                     start_now: false,
                     quiet: false,
-                }) {
+                }, AddOverrides::default()) {
                     Ok(_) => {
                         self.show_add = false;
                         self.probe = ProbeState::default();
@@ -6027,7 +6465,7 @@ impl FlowGetApp {
                             category,
                             start_now,
                             quiet: false,
-                        }) {
+                        }, AddOverrides::default()) {
                             Ok(_) => added += 1,
                             Err(message) => {
                                 if first_error.is_none() {
@@ -6048,10 +6486,18 @@ impl FlowGetApp {
                     }
                 }
             }
+            // Cancel: close, reset, add nothing.
+            Some(AddIntent::Cancel) => {
+                self.show_add = false;
+                self.probe = ProbeState::default();
+                self.add = AddForm::default();
+            }
+            // The window's own X keeps doing the same as Cancel.
             None => {
                 if !open {
                     self.show_add = false;
                     self.probe = ProbeState::default();
+                    self.add = AddForm::default();
                 }
             }
         }
@@ -6437,10 +6883,6 @@ impl FlowGetApp {
                         );
                         ui.add_space(6.0);
                         ui.checkbox(&mut prefs.auto_start, "Start queued downloads automatically");
-                        ui.checkbox(
-                            &mut prefs.ask_before_download,
-                            "Open the \"Download file info\" window before a download starts",
-                        );
                         ui.add_space(4.0);
                         ui.checkbox(
                             &mut prefs.verify_checksum,
@@ -6720,7 +7162,7 @@ impl FlowGetApp {
                         );
                         ui.add_space(6.0);
                         egui::Grid::new("queues_grid")
-                            .num_columns(3)
+                            .num_columns(4)
                             .spacing([8.0, 6.0])
                             .show(ui, |ui| {
                                 ui.label(
@@ -6747,6 +7189,8 @@ impl FlowGetApp {
                                         .desired_width(160.0),
                                     );
                                     ui.label(RichText::new(count.to_string()).size(11.0));
+                                    // Per-list concurrent limit (0 = app default).
+                                    ui.add(egui::DragValue::new(&mut prefs.queues[index].max_concurrent).range(0..=99));
                                     if ui.small_button("Remove").clicked() {
                                         remove_queue = Some(index);
                                     }
@@ -7233,7 +7677,7 @@ impl FlowGetApp {
                         category: item.category,
                         start_now: true,
                         quiet: false,
-                    })
+                    }, AddOverrides::default())
                     .is_ok()
                 {
                     added += 1;
@@ -7488,7 +7932,7 @@ impl FlowGetApp {
                         category: stream_type.category(),
                         start_now: true,
                         quiet: false,
-                    })
+                    }, AddOverrides::default())
                     .is_ok()
                 {
                     added += 1;
@@ -7514,7 +7958,7 @@ impl FlowGetApp {
                         category: stream.stream_type.category(),
                         start_now: true,
                         quiet: false,
-                    })
+                    }, AddOverrides::default())
                     .is_ok()
                 {
                     added += 1;
@@ -7747,6 +8191,7 @@ impl FlowGetApp {
                 rt: None,
                 handle: None,
                 segments: Vec::new(),
+                pause_requested: false,
             });
             added += 1;
         }
@@ -7783,6 +8228,7 @@ impl FlowGetApp {
                 rt: None,
                 handle: None,
                 segments: Vec::new(),
+                pause_requested: false,
             });
         }
         self.dirty = true;
@@ -7964,6 +8410,14 @@ impl eframe::App for FlowGetApp {
             self.init_tray();
         }
 
+        // Keep the runtime close-to-tray flag in sync with the preference.
+        if self.prefs.close_to_tray != self.close_to_tray {
+            self.close_to_tray = self.prefs.close_to_tray;
+        }
+
+        // Reap finished worker threads once per frame, before drawing; never block.
+        self.reap_threads();
+
         self.poll_tasks();
         self.poll_probe();
         self.poll_grabber();
@@ -7978,6 +8432,7 @@ impl eframe::App for FlowGetApp {
             self.bring_front = false;
         }
         if !self.demo {
+            self.apply_history_pass();
             self.check_schedule();
             self.check_watch_folders();
             self.pump();
@@ -7985,6 +8440,8 @@ impl eframe::App for FlowGetApp {
         }
         self.handle_shortcuts(ctx);
         self.apply_speed_limits();
+
+        self.poll_refresh_probe();
 
         // The window can stay on top of the others.
         if self.prefs.always_on_top != self.always_on_top_applied {
@@ -8014,7 +8471,20 @@ impl eframe::App for FlowGetApp {
         }
 
         // Handle tray icon events
-        self.handle_tray_events();
+        self.handle_tray_events(ctx);
+
+        // The close button of the window: when the user asked for it, the app
+        // hides in the tray and keeps downloading; otherwise it really quits.
+        if !self.quitting
+            && ctx.input(|i| i.viewport().close_requested())
+            && self.close_to_tray
+            && self.tray_icon.is_some()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            // Hiding in the tray does not persist anything.
+            self.hidden_to_tray = true;
+        }
 
         self.draw_update_banner(ctx);
         let mut action = self.draw_menu(ctx);
@@ -8053,7 +8523,10 @@ impl eframe::App for FlowGetApp {
 
 impl Drop for FlowGetApp {
     fn drop(&mut self) {
-        self.persist();
+        // A forced final save; never block exit, but report a failure.
+        if !self.persist() {
+            eprintln!("flowget: could not save state on exit");
+        }
     }
 }
 
@@ -8170,6 +8643,7 @@ fn demo_rows() -> Vec<Row> {
         rt: None,
         handle: None,
         segments: Vec::new(),
+                pause_requested: false,
     };
     vec![
         make(
@@ -9200,7 +9674,7 @@ fn draw_download_row(
         // The fingerprint of the file.
         if let Some(hash) = &d.checksum {
             ui.label(
-                RichText::new(format!("SHA-256: {}", &hash[..hash.len().min(24)]))
+                RichText::new(format!("SHA-256: {}", short_hash(hash)))
                     .size(10.5)
                     .color(muted_color()),
             );
@@ -9260,6 +9734,10 @@ fn draw_download_row(
             menu = Some(RowMenu::ScheduleLater);
             ui.close_menu();
         }
+        if ui.button("Refresh address...").clicked() {
+            menu = Some(RowMenu::RefreshAddress);
+            ui.close_menu();
+        }
         ui.menu_button("Limit speed", |ui| {
             for (label, kbps) in [
                 ("No limit", 0u32),
@@ -9300,6 +9778,11 @@ fn draw_download_row(
         double_clicked: response.double_clicked(),
         menu,
     }
+}
+
+/// Truncates a checksum for display without splitting a multi-byte character.
+fn short_hash(hash: &str) -> String {
+    hash.chars().take(24).collect()
 }
 
 fn short_bytes(bytes: u64) -> String {
@@ -9448,6 +9931,59 @@ fn draw_empty_state(ui: &mut egui::Ui, add_clicked: &mut bool, theme: Theme) {
     });
 }
 
+/// The index of the queued row to start next: smallest priority rank first,
+/// then scheduled-in-the-past/unscheduled, then original list order.
+/// Queued rows scheduled in the future are skipped.
+#[cfg(test)]
+fn next_queued(rows: &[Row], now: i64) -> Option<usize> {
+    next_queued_q(rows, now, &[])
+}
+
+/// Like [`next_queued`], but also skips queued rows in a disabled list and
+/// lists that already run their per-list concurrent limit.
+fn next_queued_q(rows: &[Row], now: i64, queues: &[Queue]) -> Option<usize> {
+    rows.iter()
+        .enumerate()
+        .filter(|(_, r)| r.d.status == Status::Queued)
+        .filter(|(_, r)| queue_allows(r, rows, queues))
+        // A download scheduled for later must wait until its time comes.
+        .filter(|(_, r)| r.d.scheduled_at.map(|at| at <= now).unwrap_or(true))
+        .min_by_key(|(index, r)| {
+            (
+                r.d.priority.rank(),
+                // unscheduled (0) and scheduled-in-past both sort as ready
+                r.d.scheduled_at.unwrap_or(0) <= now,
+                *index,
+            )
+        })
+        .map(|(index, _)| index)
+}
+
+/// A queued row may start only if its list is enabled and the list is under
+/// its own concurrent limit. Empty `queues` means no per-list restriction.
+fn queue_allows(row: &Row, rows: &[Row], queues: &[Queue]) -> bool {
+    if queues.is_empty() {
+        return true;
+    }
+    let name = row.d.queue.trim();
+    let queue = queues.iter().find(|q| q.name == name || (name.is_empty() && q.name.is_empty()));
+    let Some(queue) = queue else {
+        // Unknown list: treat as enabled, app-wide limit applies.
+        return true;
+    };
+    if !queue.enabled {
+        return false;
+    }
+    if queue.max_concurrent == 0 {
+        return true;
+    }
+    let running = rows
+        .iter()
+        .filter(|r| r.d.status == Status::Downloading && r.d.queue == row.d.queue)
+        .count();
+    running < queue.max_concurrent
+}
+
 fn save_png(path: &Path, image: &egui::ColorImage) -> Result<(), String> {
     let [width, height] = image.size;
     let mut buffer = Vec::with_capacity(width * height * 4);
@@ -9463,6 +9999,22 @@ fn save_png(path: &Path, image: &egui::ColorImage) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn queued_row(id: u64, priority: Priority, scheduled_at: Option<i64>) -> Row {
+        Row {
+            d: Download {
+                id,
+                status: Status::Queued,
+                priority,
+                scheduled_at,
+                ..Default::default()
+            },
+            rt: None,
+            handle: None,
+            segments: Vec::new(),
+            pause_requested: false,
+        }
+    }
 
     fn stream(url: &str) -> FoundStream {
         FoundStream {
@@ -9505,4 +10057,59 @@ mod tests {
             engine::MediaStreamType::Other
         );
     }
+
+    #[test]
+    fn next_queued_orders_by_priority_then_index() {
+        // Three queued downloads, Low/High/Normal: High, Normal, Low.
+        let rows = vec![
+            queued_row(0, Priority::Low, None),
+            queued_row(1, Priority::High, None),
+            queued_row(2, Priority::Normal, None),
+        ];
+        assert_eq!(next_queued(&rows, 0), Some(1));
+        let mut rows2 = vec![queued_row(0, Priority::Low, None), queued_row(2, Priority::Normal, None)];
+        assert_eq!(next_queued(&rows2, 0), Some(1));
+        rows2.remove(1);
+        assert_eq!(next_queued(&rows2, 0), Some(0));
+    }
+
+    #[test]
+    fn next_queued_skips_future_scheduled() {
+        let now = 1000;
+        let rows = vec![
+            queued_row(0, Priority::High, Some(now + 100)),
+            queued_row(1, Priority::Low, None),
+        ];
+        // The future-scheduled high-priority row is skipped.
+        assert_eq!(next_queued(&rows, now), Some(1));
+        // A scheduled-in-past row is eligible.
+        let rows = vec![queued_row(0, Priority::High, Some(now - 5))];
+        assert_eq!(next_queued(&rows, now), Some(0));
+    }
+
+    #[test]
+    fn short_hash_truncates_on_char_boundaries() {
+        // A non-ASCII checksum from disk/JSON must not panic.
+        let hash = "a\u{20AC}\u{20AC}\u{20AC}\u{20AC}\u{20AC}\u{20AC}\u{20AC}\u{20AC}".to_string();
+        let d = Download { checksum: Some(hash), ..Default::default() };
+        let h = d.checksum.clone().unwrap_or_default();
+        let short = short_hash(&h);
+        assert_eq!(short.chars().count(), 9);
+        assert!(short.starts_with('a'));
+        assert_eq!(short_hash("abcdef"), "abcdef");
+    }
+
+    #[test]
+    fn apply_name_template_empty_returns_input() {
+        assert_eq!(apply_name_template("", "movie.mp4", &Category::Video, "https://x.test/a.mp4", 0), "movie.mp4");
+        assert_eq!(apply_name_template("   ", "movie.mp4", &Category::Video, "https://x.test/a.mp4", 0), "movie.mp4");
+    }
+
+    #[test]
+    fn apply_name_template_restores_extension() {
+        let out = apply_name_template("{name} - {date}", "movie.mp4", &Category::Video, "https://x.test/a.mp4", 0);
+        assert!(out.ends_with(".mp4"), "{out}");
+        assert!(out.starts_with("movie - "), "{out}");
+    }
 }
+
