@@ -2127,6 +2127,28 @@ pub fn scan_media_streams(page_url: &str) -> Result<Vec<MediaStream>, String> {
     Ok(found)
 }
 
+/// The nearest character boundary at or before `index`.
+fn floor_char_boundary(text: &str, mut index: usize) -> usize {
+    if index >= text.len() {
+        return text.len();
+    }
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+/// The nearest character boundary at or after `index`.
+fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
+    if index >= text.len() {
+        return text.len();
+    }
+    while index < text.len() && !text.is_char_boundary(index) {
+        index += 1;
+    }
+    index
+}
+
 fn find_streams(
     html: &str,
     base: &str,
@@ -2147,9 +2169,12 @@ fn find_streams(
                 break;
             }
 
-            // Extract URL around this position
-            let start = abs_pos.saturating_sub(200);
-            let end = (abs_pos + ext.len() + 200).min(html.len());
+            // The window around the extension: the byte offsets may land inside
+            // a multi-byte character on a page written in another alphabet, so
+            // they are moved to the nearest boundary before the slice (that
+            // used to panic the grabber on such pages).
+            let start = floor_char_boundary(html, abs_pos.saturating_sub(200));
+            let end = ceil_char_boundary(html, (abs_pos + ext.len() + 200).min(html.len()));
             let context = &html[start..end];
 
             // Find the full URL
@@ -2885,6 +2910,33 @@ mod tests {
         let short = friendly_transport(&message);
         assert!(short.ends_with("..."));
         assert!(short.chars().count() <= 144);
+    }
+
+    #[test]
+    fn the_stream_scanner_survives_another_alphabet() {
+        // The window around the extension used to be sliced at a byte offset
+        // that can fall inside a character of an Arabic or French page.
+        let page = format!(
+            "<p>{}</p><a href=\"https://cdn.test/video.mp4\">فيديو</a><p>{}</p>",
+            "é".repeat(140),
+            "ع".repeat(140)
+        );
+        let mut seen = std::collections::HashSet::new();
+        let found = find_streams(
+            &page,
+            "https://site.test",
+            "titre",
+            &mut seen,
+            MediaStreamType::Mp4,
+            &[".mp4"],
+        );
+        assert!(
+            found.iter().any(|stream| stream.url.contains("video.mp4")),
+            "the link is still found"
+        );
+        // The same page around an extension that sits right after a character.
+        assert!(floor_char_boundary("é", 1) == 0);
+        assert!(ceil_char_boundary("é", 1) == 2);
     }
 
     #[test]

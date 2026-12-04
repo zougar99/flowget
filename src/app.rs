@@ -207,6 +207,15 @@ fn muted_color() -> Color32 {
     }
 }
 
+/// True when a capture can never be added.
+///
+/// A bad address and a folder the app may not write to are refused for good:
+/// retrying them in the inbox (or in the companion) only adds noise.
+fn capture_refused_for_good(message: &str) -> bool {
+    message.contains("Enter a full web address")
+        || message.contains("The save folder is not allowed")
+}
+
 /// Checks a folder that came with a command (CLI / local API).
 ///
 /// The API accepts a `folder`, and a page that finds the port must not be able
@@ -2994,8 +3003,13 @@ impl FlowGetApp {
                     handled.push(id);
                 }
                 Err(message) => {
-                    // The entry stays in the inbox: a download that could not
-                    // be added must not be lost.
+                    if capture_refused_for_good(&message) {
+                        // It can never be added: the inbox is not a place where
+                        // a bad link is retried for a week.
+                        crate::inbox::remove_entry(&id);
+                    }
+                    // A transient failure (a full disk, a folder that is being
+                    // created) keeps its entry for the next round.
                     self.set_note(message);
                 }
             }
@@ -3690,6 +3704,9 @@ impl FlowGetApp {
             Err(message) => serde_json::json!({
                 "status": "error",
                 "message": message,
+                // A link that can never be added says so, so the companion and
+                // the inbox stop retrying it.
+                "rejected": capture_refused_for_good(&message),
                 "running": true
             }),
         }
@@ -11144,6 +11161,20 @@ fn save_png(path: &Path, image: &egui::ColorImage) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_link_that_can_never_be_added_is_refused_for_good() {
+        assert!(capture_refused_for_good(
+            "Enter a full web address starting with http:// or https://"
+        ));
+        assert!(capture_refused_for_good(
+            r"The save folder is not allowed: C:\Windows"
+        ));
+        // A folder that could not be created right now is transient.
+        assert!(!capture_refused_for_good(
+            "The save folder could not be created: access denied"
+        ));
+    }
 
     #[test]
     fn a_folder_from_a_command_is_checked() {

@@ -85,17 +85,8 @@ fn write_message<W: Write>(w: &mut W, v: &Value) -> io::Result<()> {
 /// Leaves the download in the inbox and starts the desktop app, so the app
 /// picks it up (it owns the download list and decides what starts).
 fn queue_in_inbox(capture_id: &str, msg: &Value) -> Value {
-    let url = msg.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
-    if url.is_empty() {
-        return json!({ "status": "error", "message": "missing url" });
-    }
-    let filename = msg.get("filename").and_then(|v| v.as_str()).unwrap_or("");
-    let referrer = msg.get("referrer").and_then(|v| v.as_str()).unwrap_or("");
-    if let Err(err) = inbox::write_entry(capture_id, url, filename, referrer) {
-        return json!({
-            "status": "error",
-            "message": format!("could not queue the download: {err}")
-        });
+    if let Err(err) = write_inbox(capture_id, msg) {
+        return json!({ "status": "error", "message": err });
     }
     // The app is closed: open it so the download starts right away.
     start_gui(&["--show"]);
@@ -105,6 +96,22 @@ fn queue_in_inbox(capture_id: &str, msg: &Value) -> Value {
         "queued": capture_id,
         "delivered": "queue",
     })
+}
+
+/// Writes the capture to the inbox without starting the app.
+///
+/// It is the write-ahead copy: it exists before the app is asked, so a crash of
+/// the app between its answer and its next save cannot lose the link.
+fn write_inbox(capture_id: &str, msg: &Value) -> Result<(), String> {
+    let url = msg.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if url.is_empty() {
+        return Err("missing url".to_string());
+    }
+    let filename = msg.get("filename").and_then(|v| v.as_str()).unwrap_or("");
+    let referrer = msg.get("referrer").and_then(|v| v.as_str()).unwrap_or("");
+    inbox::write_entry(capture_id, url, filename, referrer)
+        .map(|_path| ())
+        .map_err(|err| format!("could not queue the download: {err}"))
 }
 
 /// Starts the desktop application. The standard streams are detached so the
@@ -146,48 +153,50 @@ fn handle_download(msg: &Value) -> Value {
         object.insert("capture_id".to_string(), json!(capture_id.clone()));
     }
 
-    match ipc::send_to_app(&command) {
-        Ok(Some(mut response)) => {
-            let status = response.get("status").and_then(|v| v.as_str()).unwrap_or("");
-            if status == "ok" {
+    // Write-ahead: the link is on disk before the app is asked. The app removes
+    // the copy when it takes the link, so an app that dies right after its
+    // "ok" answer still finds the capture on the next start.
+    let stored = write_inbox(&capture_id, &command).is_ok();
+
+    // The app may still be starting up: it is waited for a moment before the
+    // capture is left in the inbox.
+    let mut answer = ipc::send_to_app(&command).ok().flatten();
+    if answer.is_none() && ipc::wait_for_app(std::time::Duration::from_secs(3)) {
+        answer = ipc::send_to_app(&command).ok().flatten();
+    }
+
+    match answer {
+        Some(mut response) => {
+            // The app saw the link (it added it or refused it): the copy on
+            // disk is not needed any more.
+            if stored {
+                crate::inbox::remove_entry(&capture_id);
+            }
+            if response.get("status").and_then(|v| v.as_str()) == Some("ok") {
                 if let Some(obj) = response.as_object_mut() {
                     obj.insert("delivered".to_string(), json!("app"));
                     obj.insert("capture_id".to_string(), json!(capture_id));
                 }
-                return response;
-            }
-            // The app refused the link for good (an invalid address): there is
-            // no point in queueing it.
-            if response
-                .get("rejected")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                return response;
-            }
-            // The app did not answer: queue the capture so it is not lost.
-            let queued = queue_in_inbox(&capture_id, &command);
-            if queued.get("status").and_then(|v| v.as_str()) == Some("ok") {
-                return queued;
             }
             response
         }
-        // Nothing answered. The app may still be starting up, so it is waited
-        // for a moment before the capture is queued and a second copy of the
-        // app is started.
-        _ => {
-            if ipc::wait_for_app(std::time::Duration::from_secs(3)) {
-                if let Ok(Some(mut response)) = ipc::send_to_app(&command) {
-                    if response.get("status").and_then(|v| v.as_str()) == Some("ok") {
-                        if let Some(obj) = response.as_object_mut() {
-                            obj.insert("delivered".to_string(), json!("app"));
-                            obj.insert("capture_id".to_string(), json!(capture_id));
-                        }
-                        return response;
-                    }
-                }
+        None => {
+            // Nobody answered: the copy on disk keeps the link and starts the
+            // app (a second one is opened only when none runs).
+            if stored {
+                start_gui(&["--show"]);
+                json!({
+                    "status": "ok",
+                    "action": "download",
+                    "queued": capture_id,
+                    "delivered": "queue",
+                })
+            } else {
+                json!({
+                    "status": "error",
+                    "message": "the app did not answer and the link could not be queued"
+                })
             }
-            queue_in_inbox(&capture_id, &command)
         }
     }
 }
