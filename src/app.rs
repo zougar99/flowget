@@ -997,6 +997,12 @@ struct AddOverrides {
     /// The cookies of the browser session that captured the link. A site that
     /// only serves the file to a logged-in browser needs them.
     cookies: Option<String>,
+    /// The page the link was captured on (the `Referer` header). It is applied
+    /// before the download is built, so the running engine has it.
+    referrer: Option<String>,
+    /// The size the browser already knew (the capture), shown until the probe
+    /// answers.
+    total_bytes: Option<u64>,
 }
 
 impl FlowGetApp {
@@ -1749,7 +1755,7 @@ impl FlowGetApp {
             self.file_info_probe = Some((id, rx));
             let profile = self.request_profile(&d);
             std::thread::spawn(move || {
-                let answer = match engine::probe(&d.url, &d.description, &profile) {
+                let answer = match engine::probe(&d.url, d.referrer(), &profile) {
                     Ok(probe) => Ok(probe.total),
                     Err(message) => Err(message),
                 };
@@ -1774,7 +1780,7 @@ impl FlowGetApp {
         self.refresh_probe = Some((id, rx));
         let profile = self.request_profile(&d);
         let url = d.url.clone();
-        let referrer = d.description.clone();
+        let referrer = d.referrer().to_string();
         std::thread::spawn(move || {
             let _ = tx.send(engine::probe(&url, &referrer, &profile));
         });
@@ -2075,7 +2081,7 @@ impl FlowGetApp {
             description,
             category,
             status: if start_now { Status::Queued } else { Status::Paused },
-            total_bytes: 0,
+            total_bytes: overrides.total_bytes.unwrap_or(0),
             downloaded_bytes: 0,
             speed: 0.0,
             error: None,
@@ -2099,6 +2105,8 @@ impl FlowGetApp {
             // The cookies of the capture: the browser extension sends them, so
             // a protected file is fetched with the session of the browser.
             cookies: overrides.cookies.clone().unwrap_or_default(),
+            // The capture knows the page; it becomes the `Referer` header.
+            referrer: overrides.referrer.clone().unwrap_or_default(),
             // Remember which name template was used for this download.
             name_template: self.prefs.name_template.clone(),
             ..Default::default()
@@ -3373,7 +3381,13 @@ impl FlowGetApp {
             .map(str::trim)
             .filter(|c| !c.is_empty())
             .map(str::to_string);
-        let overrides = AddOverrides { folder, mirrors, category, custom_category, queue, cookies };
+        // The size the browser already knew, shown until the probe answers.
+        let total_bytes = request
+            .payload
+            .get("content_length")
+            .and_then(|v| v.as_u64())
+            .filter(|size| *size > 0);
+        let overrides = AddOverrides { folder, mirrors, category, custom_category, queue, cookies, referrer: None, total_bytes };
         match self.add_link(&url, &filename, &referrer, &capture_id, ask, overrides) {
             Ok(id) => {
                 let name = self
@@ -3421,11 +3435,18 @@ impl FlowGetApp {
                 folder = remembered.clone();
             }
         }
+        // The referrer is a request header, not the note of the user: it is
+        // applied before the download is built, so the engine already sends it
+        // when the row starts.
+        let mut overrides = overrides;
+        if overrides.referrer.is_none() && !referrer.trim().is_empty() {
+            overrides.referrer = Some(referrer.to_string());
+        }
         let id = self.insert_download(NewDownload {
             url,
             folder,
             filename,
-            description: referrer.to_string(),
+            description: String::new(),
             category,
             start_now: self.prefs.auto_start && !ask,
             quiet: true,

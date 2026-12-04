@@ -177,6 +177,7 @@ pub fn downloads_from_browser(
             checksum: None,
             extracted_to: None,
             mirrors: Vec::new(),
+            referrer: String::new(),
         });
     }
     out

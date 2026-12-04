@@ -616,8 +616,14 @@ fn run(task: Download, rt: Arc<TaskRuntime>, options: EngineOptions) {
                 p.error = Some(format!("{message} — trying the next address…"));
                 p.status = LiveStatus::Running;
             });
-            // The parts of a segmented download belong to the old address.
-            let _ = std::fs::remove_file(path.with_extension("flowget-meta"));
+            // The parts of a segmented download belong to the old address: the
+            // metadata and the parts are thrown away so the next address does
+            // not continue a file that was cut from another one.
+            if let Some(meta) = load_meta(&path) {
+                cleanup_parts(&path, meta.segments.len());
+            } else {
+                let _ = std::fs::remove_file(meta_path(&path));
+            }
         }
     }
 }
@@ -661,7 +667,7 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
     }
 
     if options.connections > 1 && !path.exists() {
-        if let Ok(probe) = probe_ranges(&task.url, &task.description, &options.profile) {
+        if let Ok(probe) = probe_ranges(&task.url, task.referrer(), &options.profile) {
             if probe.1 && probe.0 > 512 * 1024 {
                 let ranges = split_ranges(probe.0, options.connections);
                 if ranges.len() > 1 {
@@ -709,7 +715,7 @@ fn fetch_text(agent: &ureq::Agent, url: &str, referrer: &str) -> Result<String, 
 fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
     let agent = build_agent_with(NO_PROGRESS_TIMEOUT_SECS, &options.profile);
 
-    let mut playlist = match fetch_text(&agent, &task.url, &task.description) {
+    let mut playlist = match fetch_text(&agent, &task.url, task.referrer()) {
         Ok(text) => crate::hls::parse(&text, &task.url),
         Err(message) => {
             update_live(rt, |p| {
@@ -723,7 +729,7 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
 
     // A master playlist points at the playlist with the best quality.
     if let Some(media_url) = playlist.media_url.clone() {
-        let variant = match fetch_text(&agent, &media_url, &task.description) {
+        let variant = match fetch_text(&agent, &media_url, task.referrer()) {
             Ok(text) => crate::hls::parse(&text, &media_url),
             Err(message) => {
                 update_live(rt, |p| {
@@ -759,7 +765,7 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
     let total_segments = playlist.segments.len();
     let segments = playlist.segments.clone();
     let target = path.clone();
-    let referrer = task.description.clone();
+    let referrer = task.referrer().to_string();
     let workers = options.connections.clamp(1, 8).min(total_segments.max(1));
     let next = AtomicUsize::new(0);
     let downloaded = AtomicU64::new(0);
@@ -950,7 +956,7 @@ fn run_segmented(
     });
 
     let mut handles = Vec::new();
-    let referrer = task.description.clone();
+    let referrer = task.referrer().to_string();
     let profile = options.profile.clone();
     for (index, range) in ranges.iter().enumerate() {
         let url = task.url.clone();
@@ -1295,7 +1301,7 @@ fn run_single(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
     }
 
     let agent = build_agent_with(NO_PROGRESS_TIMEOUT_SECS, &options.profile);
-    let mut request = get_with_profile(&agent, &task.url, &task.description, &options.profile);
+    let mut request = get_with_profile(&agent, &task.url, task.referrer(), &options.profile);
     if offset > 0 {
         request = request.set("Range", &format!("bytes={offset}-"));
     }

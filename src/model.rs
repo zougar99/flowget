@@ -364,11 +364,30 @@ pub struct Download {
     /// is also used to continue a download that was interrupted.
     #[serde(default)]
     pub mirrors: Vec<String>,
+    /// The page the file was captured on. It is sent as the `Referer` header;
+    /// it is not the note of the user (`description` is).
+    #[serde(default)]
+    pub referrer: String,
 }
 
 impl Download {
     pub fn path(&self) -> PathBuf {
         Path::new(&self.folder).join(&self.filename)
+    }
+
+    /// The referrer that is sent with the request.
+    ///
+    /// Downloads captured before the field existed kept it in `description`;
+    /// they keep working because that value is still used when it is a real
+    /// address. Writing a note can never destroy the referer any more.
+    pub fn referrer(&self) -> &str {
+        if !self.referrer.trim().is_empty() {
+            return self.referrer.trim();
+        }
+        if self.description.trim().starts_with("http") {
+            return self.description.trim();
+        }
+        ""
     }
 
     pub fn fraction(&self) -> f32 {
@@ -1026,6 +1045,12 @@ pub fn load_state() -> PersistedState {
                     d.status = Status::Paused;
                 }
                 d.speed = 0.0;
+                // Older lists kept the referrer in `description`: move it to the
+                // field that is sent as a header, so a note can never destroy it.
+                if d.referrer.trim().is_empty() && d.description.trim().starts_with("http") {
+                    d.referrer = d.description.trim().to_string();
+                    d.description.clear();
+                }
             }
             state.next_id = state
                 .downloads
@@ -1526,5 +1551,23 @@ mod tests {
         assert!(name.ends_with("pwned.bat"));
         assert_eq!(sanitize_filename("   "), "");
         assert_eq!(sanitize_filename("normal name.zip"), "normal name.zip");
+    }
+
+    #[test]
+    fn the_referrer_is_not_the_note() {
+        // A list written before the field existed kept the referrer in the
+        // description: it must keep being sent as the Referer header.
+        let mut d = Download::default();
+        d.description = "https://site.test/watch".to_string();
+        assert_eq!(d.referrer(), "https://site.test/watch");
+
+        // Once the referrer has its own field, writing a note cannot destroy it.
+        d.referrer = "https://captured.test/page".to_string();
+        d.description = "a note written by the user".to_string();
+        assert_eq!(d.referrer(), "https://captured.test/page");
+
+        // A note alone is not a referrer.
+        d.referrer.clear();
+        assert_eq!(d.referrer(), "");
     }
 }
