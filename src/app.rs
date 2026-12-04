@@ -338,12 +338,12 @@ const MENU_BG: Color32 = Color32::from_rgb(0xF1, 0xF5, 0xF9);
 const BORDER: Color32 = Color32::from_rgb(0xE3, 0xE8, 0xEF);
 const GRID: Color32 = Color32::from_rgb(0xEE, 0xF2, 0xF7);
 const TEXT: Color32 = Color32::from_rgb(0x0F, 0x17, 0x2A);
-const MUTED: Color32 = Color32::from_rgb(0x64, 0x74, 0x8B);
+const MUTED: Color32 = Color32::from_rgb(0x5E, 0x6E, 0x84);
 const ACCENT: Color32 = Color32::from_rgb(0x4F, 0x46, 0xE5);
 const ACCENT_DARK: Color32 = Color32::from_rgb(0x43, 0x3B, 0xC9);
 const ACCENT_SOFT: Color32 = Color32::from_rgb(0xEE, 0xF0, 0xFE);
-const GREEN: Color32 = Color32::from_rgb(0x0E, 0x9F, 0x6E);
-const AMBER: Color32 = Color32::from_rgb(0xD9, 0x83, 0x04);
+const GREEN: Color32 = Color32::from_rgb(0x0A, 0x7B, 0x54);
+const AMBER: Color32 = Color32::from_rgb(0xB4, 0x53, 0x09);
 const RED: Color32 = Color32::from_rgb(0xDC, 0x26, 0x3C);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1284,8 +1284,7 @@ impl FlowGetApp {
         self.note_until = Some(Instant::now() + Duration::from_secs(7));
     }
 
-    fn visible_indices(&self) -> Vec<usize> {
-        let query = self.search.trim().to_ascii_lowercase();
+    fn visible_indices(&self) -> Vec<usize> {        let query = self.search.trim().to_ascii_lowercase();
         let mut indices: Vec<usize> = self
             .rows
             .iter()
@@ -1403,6 +1402,26 @@ impl FlowGetApp {
             .iter()
             .map(|r| r.d.downloaded_bytes)
             .sum::<u64>()
+    }
+
+    /// Moves the selection by `delta` rows in the list that is on screen
+    /// (the up/down keys), and keeps it visible.
+    fn select_neighbour(&mut self, delta: isize) {
+        let visible = self.visible_indices();
+        if visible.is_empty() {
+            return;
+        }
+        let current = self
+            .selected
+            .and_then(|id| visible.iter().position(|index| self.rows[*index].d.id == id));
+        let next = match current {
+            Some(position) => {
+                (position as isize + delta).clamp(0, visible.len() as isize - 1) as usize
+            }
+            None if delta > 0 => 0,
+            None => visible.len() - 1,
+        };
+        self.selected = Some(self.rows[visible[next]].d.id);
     }
 
     fn count_for(&self, filter: Filter) -> usize {
@@ -2470,6 +2489,14 @@ impl FlowGetApp {
             } else if input.key_pressed(egui::Key::Space) {
                 if let Some(d) = self.selected_download() {
                     self.toggle_row(d.id);
+                }
+            } else if input.key_pressed(egui::Key::ArrowDown) {
+                self.select_neighbour(1);
+            } else if input.key_pressed(egui::Key::ArrowUp) {
+                self.select_neighbour(-1);
+            } else if input.key_pressed(egui::Key::Enter) {
+                if let Some(d) = self.selected_download() {
+                    self.open_file_info(d.id);
                 }
             } else if input.key_pressed(egui::Key::Delete) {
                 action = Some(Action::RemoveSelected);
@@ -8595,6 +8622,9 @@ impl eframe::App for FlowGetApp {
         }
         if ctx.input(|i| i.viewport().close_requested())
             && self.close_to_tray
+            // A demo / screenshot run must really quit: it has no user to
+            // bring the window back from the tray.
+            && !self.demo
             && self.tray_icon.is_some()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -8874,7 +8904,20 @@ fn beep_done() {
 #[cfg(not(target_os = "windows"))]
 fn beep_done() {}
 
+/// The colour of a status, readable on both themes.
+///
+/// The light values are picked against white (>= 4.5:1); the dark values are
+/// picked against the dark panel, where the accent itself would be unreadable.
 fn status_color(status: Status) -> Color32 {
+    if DARK_MODE.load(Ordering::Relaxed) {
+        return match status {
+            Status::Queued => Color32::from_rgb(0x9A, 0xA7, 0xB8),
+            Status::Downloading => Color32::from_rgb(0x8E, 0x9B, 0xFF),
+            Status::Paused => Color32::from_rgb(0xF0, 0xB4, 0x4C),
+            Status::Complete => Color32::from_rgb(0x41, 0xD1, 0x9A),
+            Status::Error => Color32::from_rgb(0xFF, 0x7B, 0x72),
+        };
+    }
     match status {
         Status::Queued => MUTED,
         Status::Downloading => ACCENT,
@@ -9334,7 +9377,8 @@ fn paint_table_header(
         } else if theme == Theme::Dark {
             Color32::from_rgb(0x9A, 0x9A, 0x9A)
         } else {
-            Color32::from_rgb(0x7C, 0x88, 0x99)
+            // 5.2:1 on the header band, so a 10 px label is still readable.
+            Color32::from_rgb(0x5C, 0x6B, 0x80)
         };
         let align = if key == SortKey::Size {
             Align2::RIGHT_CENTER
