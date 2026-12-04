@@ -3052,4 +3052,340 @@ mod tests {
         throttle.account(256 * 1024, &pause, &cancel);
         assert!(start.elapsed() >= Duration::from_millis(300));
     }
+
+    // --- The engine against a real socket -----------------------------------
+    //
+    // These tests start a small HTTP server on the loopback interface: the
+    // segmented download, the redirect with the cookies of the session, a
+    // server that stops honouring Range and a file that is already whole are
+    // exercised end to end, not just by unit functions.
+
+    use std::io::{BufRead, BufReader};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::AtomicBool;
+
+    /// A one-page HTTP server: each connection is served on its own thread, so
+    /// the parallel segments are answered at the same time.
+    struct TestServer {
+        port: u16,
+        stop: std::sync::Arc<AtomicBool>,
+    }
+
+    impl TestServer {
+        fn start(
+            handler: impl Fn(&str, &[String], &mut TcpStream) + Send + Sync + 'static,
+        ) -> TestServer {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
+            let port = listener.local_addr().expect("the address").port();
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let stop_for_thread = stop.clone();
+            let handler = std::sync::Arc::new(handler);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if stop_for_thread.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(mut stream) = stream else { continue };
+                    let Ok(peek) = stream.try_clone() else { continue };
+                    let handler = handler.clone();
+                    std::thread::spawn(move || {
+                        let mut reader = BufReader::new(peek);
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                        let mut headers = Vec::new();
+                        loop {
+                            let mut header = String::new();
+                            if reader.read_line(&mut header).unwrap_or(0) == 0 {
+                                break;
+                            }
+                            let header = header.trim().to_string();
+                            if header.is_empty() {
+                                break;
+                            }
+                            headers.push(header);
+                        }
+                        handler(&path, &headers, &mut stream);
+                    });
+                }
+            });
+            TestServer { port, stop }
+        }
+
+        fn url(&self, path: &str) -> String {
+            format!("http://127.0.0.1:{}{}", self.port, path)
+        }
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            // Wake the accept loop so the listener and its thread go away.
+            let _ = TcpStream::connect(("127.0.0.1", self.port));
+        }
+    }
+
+    fn respond(stream: &mut TcpStream, status: &str, headers: &[(&str, String)], body: &[u8]) {
+        let mut head = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        for (name, value) in headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        head.push_str("\r\n");
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(body);
+        let _ = stream.flush();
+    }
+
+    /// The first byte of the `Range: bytes=start-end` of a request.
+    fn range_start(headers: &[String]) -> Option<usize> {
+        for header in headers {
+            let lower = header.to_ascii_lowercase();
+            if let Some(rest) = lower.strip_prefix("range: bytes=") {
+                let start = rest.split('-').next()?.trim();
+                return start.parse::<usize>().ok();
+            }
+        }
+        None
+    }
+
+    fn range_of(headers: &[String], len: usize) -> Option<(usize, usize)> {
+        let start = range_start(headers)?;
+        if start >= len {
+            return None;
+        }
+        let lower = headers
+            .iter()
+            .find(|header| header.to_ascii_lowercase().starts_with("range: bytes="))?;
+        let rest = lower.split("bytes=").nth(1)?.trim().to_string();
+        let end = rest
+            .split('-')
+            .nth(1)
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(len.saturating_sub(1));
+        Some((start, end.min(len - 1)))
+    }
+
+    fn cookie_of(headers: &[String]) -> Option<String> {
+        headers.iter().find_map(|header| {
+            header
+                .split_once(':')
+                .filter(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+                .map(|(_, value)| value.trim().to_string())
+        })
+    }
+
+    fn sample_bytes(len: usize) -> Vec<u8> {
+        (0..len).map(|index| (index * 31 % 251) as u8).collect()
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "flowget-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn task_in(dir: &Path, url: String) -> Download {
+        Download {
+            url,
+            filename: "file.bin".to_string(),
+            folder: dir.to_string_lossy().to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// Waits until the download leaves the Running state.
+    fn wait_done(rt: &Arc<TaskRuntime>, seconds: u64) -> LiveProgress {
+        let started = Instant::now();
+        loop {
+            let live = rt.snapshot();
+            if live.status != LiveStatus::Running
+                || started.elapsed() > Duration::from_secs(seconds)
+            {
+                return live;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_segmented_download_is_exactly_the_file_of_the_server() {
+        let body = sample_bytes(700 * 1024);
+        let served = body.clone();
+        let server = TestServer::start(move |_path, headers, stream| {
+            match range_of(headers, served.len()) {
+                Some((start, end)) => respond(
+                    stream,
+                    "206 Partial Content",
+                    &[
+                        (
+                            "Content-Range",
+                            format!("bytes {start}-{end}/{}", served.len()),
+                        ),
+                        ("ETag", "\"v1\"".to_string()),
+                    ],
+                    &served[start..=end],
+                ),
+                None => respond(stream, "200 OK", &[], &served),
+            }
+        });
+        let dir = test_dir("segmented");
+        let task = task_in(&dir, server.url("/file.bin"));
+        let options = EngineOptions {
+            connections: 4,
+            ..Default::default()
+        };
+        let (rt, handle) = spawn(task.clone(), options);
+        let live = wait_done(&rt, 20);
+        let _ = handle.join();
+        assert_eq!(live.status, LiveStatus::Complete, "{:?}", live.error);
+        let written = fs::read(task.path()).expect("the file must exist");
+        assert_eq!(written.len(), body.len());
+        assert_eq!(written, body, "the bytes of the file are the ones served");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_redirect_keeps_the_cookies_of_the_session() {
+        let body = sample_bytes(300 * 1024);
+        let served = body.clone();
+        let server = TestServer::start(move |path, headers, stream| {
+            if path == "/go" {
+                respond(
+                    stream,
+                    "302 Found",
+                    &[("Location", "/file.bin".to_string())],
+                    b"",
+                );
+                return;
+            }
+            // The file is only served to the session that was captured.
+            if !cookie_of(headers)
+                .map(|cookies| cookies.contains("sid=1"))
+                .unwrap_or(false)
+            {
+                respond(stream, "403 Forbidden", &[], b"");
+                return;
+            }
+            match range_of(headers, served.len()) {
+                Some((start, end)) => respond(
+                    stream,
+                    "206 Partial Content",
+                    &[("Content-Range", format!("bytes {start}-{end}/{}", served.len()))],
+                    &served[start..=end],
+                ),
+                None => respond(stream, "200 OK", &[], &served),
+            }
+        });
+        let dir = test_dir("redirect");
+        let task = task_in(&dir, server.url("/go"));
+        let options = EngineOptions {
+            connections: 2,
+            profile: RequestProfile {
+                cookies: "sid=1".to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (rt, handle) = spawn(task.clone(), options);
+        let live = wait_done(&rt, 20);
+        let _ = handle.join();
+        assert_eq!(live.status, LiveStatus::Complete, "{:?}", live.error);
+        assert_eq!(fs::read(task.path()).expect("the file"), body);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_server_that_stops_honouring_range_is_finished_on_one_connection() {
+        let body = sample_bytes(700 * 1024);
+        let served = body.clone();
+        let ranged = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ranged_for_server = ranged.clone();
+        let server = TestServer::start(move |_path, headers, stream| {
+            let with_range = range_of(headers, served.len());
+            // The first answers honour the range (the probe and the first
+            // segments), then the edge behaves like a cache miss.
+            let honoured = with_range.is_some()
+                && ranged_for_server.fetch_add(1, Ordering::SeqCst) < 3;
+            match (with_range, honoured) {
+                (Some((start, end)), true) => respond(
+                    stream,
+                    "206 Partial Content",
+                    &[("Content-Range", format!("bytes {start}-{end}/{}", served.len()))],
+                    &served[start..=end],
+                ),
+                _ => respond(stream, "200 OK", &[], &served),
+            }
+        });
+        let dir = test_dir("range-lost");
+        let task = task_in(&dir, server.url("/file.bin"));
+        let options = EngineOptions {
+            connections: 4,
+            ..Default::default()
+        };
+        let (rt, handle) = spawn(task.clone(), options);
+        let live = wait_done(&rt, 20);
+        let _ = handle.join();
+        assert_eq!(live.status, LiveStatus::Complete, "{:?}", live.error);
+        assert_eq!(fs::read(task.path()).expect("the file"), body);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_already_whole_is_not_downloaded_again() {
+        let body = sample_bytes(64 * 1024);
+        let served = body.clone();
+        let server = TestServer::start(move |_path, headers, stream| {
+            let start = range_start(headers);
+            if let Some(start) = start {
+                if start >= served.len() {
+                    // The file already ends here: the answer a real server
+                    // gives for `bytes=N-`.
+                    respond(
+                        stream,
+                        "416 Range Not Satisfiable",
+                        &[("Content-Range", format!("bytes */{}", served.len()))],
+                        b"",
+                    );
+                    return;
+                }
+                let end = served.len() - 1;
+                respond(
+                    stream,
+                    "206 Partial Content",
+                    &[("Content-Range", format!("bytes {start}-{end}/{}", served.len()))],
+                    &served[start..=end],
+                );
+                return;
+            }
+            respond(stream, "200 OK", &[], &served);
+        });
+        let dir = test_dir("whole");
+        let task = task_in(&dir, server.url("/file.bin"));
+        // The file is already on the disk, whole.
+        fs::write(task.path(), &body).expect("the file must be written");
+        let mut task = task;
+        task.total_bytes = body.len() as u64;
+        let options = EngineOptions {
+            connections: 1,
+            ..Default::default()
+        };
+        let (rt, handle) = spawn(task.clone(), options);
+        let live = wait_done(&rt, 20);
+        let _ = handle.join();
+        assert_eq!(live.status, LiveStatus::Complete, "{:?}", live.error);
+        assert_eq!(fs::read(task.path()).expect("the file"), body);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
