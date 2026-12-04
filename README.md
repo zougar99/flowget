@@ -15,10 +15,15 @@ at the top of the window with a **Download update** button. You can also press
 
 - **Parallel segmented downloads** with resume, speed and time-left, duplicate detection, and scheduler/speed limits.
 - **Browser integration** — Chrome / Edge (Manifest V3) and Firefox (Manifest V2)
-  capture links via WebSocket (`ws://127.0.0.1:1002`, preferred) with native messaging fallback (`127.0.0.1:1003`). Supports Alt+click takeover, YouTube MP4/audio flow, media sniffing/HLS, and a page panel including **Download all images** and **Import Browser Downloads**.
+  capture links through the native messaging host (`com.flowget.host` →
+  `127.0.0.1:1003`). The old WebSocket door is off by default (`--ws` turns it
+  back on): the companion of v2 does not need it and an open loopback port is an
+  attack surface. Supports Alt+click takeover, YouTube MP4/audio flow, media
+  sniffing/HLS, and a page panel including **Download all images** and **Import Browser Downloads**.
 - **HLS streams** — a captured `.m3u8` playlist is downloaded segment by segment and joined into one `.ts` file.
 - **Mirrors and resilience** — downloads can store mirror URLs and the engine falls back across main/mirror URLs on failure. Direct `http://`/`https://` URLs (including direct IP URLs) are supported; proxy can be configured in preferences.
-- **Remote/control interfaces** — local HTTP API on `127.0.0.1:1004` (JSON) and CLI commands for script/VPS/RDP workflows.
+- **Remote/control interfaces** — local HTTP API on `127.0.0.1:1004` (JSON, one
+  token per installation) and CLI commands for script/VPS/RDP workflows.
 - **Portable and transfer** — `--portable` keeps runtime data beside the executable; import/export download list (JSON) and browser history import are supported.
 - **UX** — Windows toast notifications on completion (optional), image thumbnails in the download list (optional), categories/queue/scheduler/page grabber/media sniffer, and app-owned settings synced with the extension.
 - **Browser settings** — capture rules, context menu, Alt+click takeover, page panel size, completion notifications, referrer sending, local-link capture, WebSocket/native preference, socket wait, and "Download all images" size/extensions. They live **only in the app** (*Browser* button); the extension's options page just shows them and opens the app.
@@ -157,7 +162,8 @@ flowget.exe             ← the running app adds the download and starts it
 ```
 
 The extension also talks to the app **directly over a WebSocket**
-(`ws://127.0.0.1:1002`, the way the browser integration module uses port 1001) and
+(`ws://127.0.0.1:1002`) only when the app is started with `--ws` (kept for the
+old tooling and the tests; the v2 companion does not use it), and otherwise
 falls back to the native messaging host (`127.0.0.1:1003`), which always
 works: Chrome only lets an extension reach the local network when the user
 allows it (the *Local Network Access* permission, new in Chrome 142).
@@ -192,9 +198,13 @@ The app exposes control surfaces for local scripts and remote desktop/VPS-style 
   flowget remove <id>
   flowget open <id>
   ```
-- **HTTP API** (`http://127.0.0.1:1004`, JSON): `GET /status`, `GET /list`, `GET /help`; mutating endpoints require `POST` (`/add`, `/pause`, `/resume`, `/remove`, `/open`). Example:
+- **HTTP API** (`http://127.0.0.1:1004`, JSON): `GET /status`, `GET /list`, `GET /help`; mutating endpoints require `POST` (`/add`, `/pause`, `/resume`, `/remove`, `/open`). **Every request except `/` and `/help` must carry `X-FlowGet-Token`** — read it with `flowget token` (it is also in `bridge.token` next to the program). A web page that finds the port cannot guess it, so it cannot add a download or read the list. Example:
   ```powershell
-  Invoke-RestMethod -Method Post -Uri http://127.0.0.1:1004/add -ContentType application/json -Body '{"url":"https://example.com/file.zip","mirrors":["https://mirror.example/file.zip"]}'
+  $token = flowget token
+  Invoke-RestMethod -Method Post -Uri http://127.0.0.1:1004/add `
+    -Headers @{ "X-FlowGet-Token" = $token } `
+    -ContentType application/json `
+    -Body '{"url":"https://example.com/file.zip","mirrors":["https://mirror.example/file.zip"]}'
   ```
 - **Portable mode**: run `flowget.exe --portable` to store runtime/app data beside the executable instead of `%LOCALAPPDATA%\FlowGet`. Use `--api-port <port>` if `1004` is already taken (e.g. on a shared VPS). Build a ready-to-ship portable zip with:
   ```powershell
@@ -213,7 +223,7 @@ The app exposes control surfaces for local scripts and remote desktop/VPS-style 
 | `src/api.rs` | local HTTP API server (`127.0.0.1:1004`) |
 | `src/cli.rs` | CLI command parsing and IPC client |
 | `src/ipc.rs` | local command channel between host/CLI/API and app |
-| `src/ws.rs` | WebSocket server for extension (`127.0.0.1:1002`) |
+| `src/ws.rs` | optional WebSocket server for the extension (`127.0.0.1:1002`, only with `--ws`) |
 | `src/inbox.rs` | queue for links arriving while app is closed |
 | `src/hls.rs` | `.m3u8` playlist parsing |
 | `src/native_host.rs` | native messaging protocol |

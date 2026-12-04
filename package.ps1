@@ -73,12 +73,14 @@ Browser bridge:
 
 Local control (app must be running):
   flowget.exe status | list | add <url> [--name N] [--folder D] [--mirror URL]
-  GET  http://127.0.0.1:1004/status | /list | /help
-  POST http://127.0.0.1:1004/add   (JSON or url=...&name=...)
+  flowget.exe token              (the value of X-FlowGet-Token)
+  GET  http://127.0.0.1:1004/status | /list   (needs X-FlowGet-Token)
+  GET  http://127.0.0.1:1004/help
+  POST http://127.0.0.1:1004/add   (JSON or url=...&name=...; needs the token)
 
   Use --api-port <port> if 1004 is taken (e.g. on a shared VPS).
 
-Ports (loopback only): 1002 WebSocket, 1003 native IPC, 1004 HTTP API.
+Ports (loopback only): 1003 native IPC, 1004 HTTP API (token), 1002 WebSocket only with --ws.
 "@
 $note | Out-File -FilePath (Join-Path $PackageDir "README.txt") -Encoding utf8
 

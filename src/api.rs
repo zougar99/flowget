@@ -171,8 +171,11 @@ fn handle(mut stream: std::net::TcpStream, tx: Sender<ApiRequest>) {
     let method = parts.next().unwrap_or("GET").to_string();
     let path = parts.next().unwrap_or("/").to_string();
 
-    // The headers: the length of the body tells how much is read.
+    // The headers: the length of the body tells how much is read, the "Origin"
+    // tells who is asking and the token tells whether it may.
     let mut length = 0u64;
+    let mut origin: Option<String> = None;
+    let mut token: Option<String> = None;
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header).unwrap_or(0) == 0 {
@@ -182,12 +185,32 @@ fn handle(mut stream: std::net::TcpStream, tx: Sender<ApiRequest>) {
         if trimmed.is_empty() {
             break;
         }
-        if let Some(value) = trimmed
-            .strip_prefix("Content-Length:")
-            .or_else(|| trimmed.strip_prefix("content-length:"))
-        {
-            length = value.trim().parse().unwrap_or(0);
+        let Some((name, value)) = trimmed.split_once(':') else {
+            continue;
+        };
+        match name.trim().to_ascii_lowercase().as_str() {
+            "content-length" => length = value.trim().parse().unwrap_or(0),
+            "origin" => origin = Some(value.trim().to_string()),
+            "x-flowget-token" => token = Some(value.trim().to_string()),
+            _ => {}
         }
+    }
+
+    // Everything but the help needs the token of this installation. A web page
+    // that finds the port cannot guess it, so it cannot add a download or read
+    // the list; a script of the user gets it with `flowget token`.
+    let expected = crate::model::bridge_token();
+    if !authorized(token.as_deref(), &expected, &path) {
+        write_answer(
+            &mut stream,
+            401,
+            &json!({
+                "ok": false,
+                "error": "a valid X-FlowGet-Token header is required (see `flowget token`)"
+            }),
+            origin.as_deref(),
+        );
+        return;
     }
     let length = length.min(MAX_REQUEST_BYTES);
     let mut body = vec![0u8; length as usize];
@@ -205,7 +228,12 @@ fn handle(mut stream: std::net::TcpStream, tx: Sender<ApiRequest>) {
         })
         .is_err()
     {
-        write_answer(&mut stream, 503, &json!({ "ok": false, "error": "the app is closing" }));
+        write_answer(
+            &mut stream,
+            503,
+            &json!({ "ok": false, "error": "the app is closing" }),
+            origin.as_deref(),
+        );
         return;
     }
     let answer = reply_rx
@@ -216,18 +244,60 @@ fn handle(mut stream: std::net::TcpStream, tx: Sender<ApiRequest>) {
     } else {
         200
     };
-    write_answer(&mut stream, code, &answer);
+    write_answer(&mut stream, code, &answer, origin.as_deref());
 }
 
 /// Writes an HTTP answer with a JSON body.
-fn write_answer(stream: &mut std::net::TcpStream, code: u16, value: &Value) {
+fn write_answer(stream: &mut std::net::TcpStream, code: u16, value: &Value, origin: Option<&str>) {
     let body = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string());
+    // Only the FlowGet extension may read the answer from a page. A random
+    // website that reaches the loopback API does not get the CORS header, so
+    // the browser hides the answer from it.
+    let allow = match origin {
+        Some(origin)
+            if origin.starts_with("chrome-extension://")
+                || origin.starts_with("moz-extension://") =>
+        {
+            format!("Access-Control-Allow-Origin: {origin}\r\n")
+        }
+        _ => String::new(),
+    };
     let text = format!(
-        "HTTP/1.1 {code} OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {code} {}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\n{allow}Connection: close\r\n\r\n{body}",
+        reason(code),
         body.len()
     );
     let _ = stream.write_all(text.as_bytes());
     let _ = stream.flush();
+}
+
+/// The short reason of a status code.
+fn reason(code: u16) -> &'static str {
+    match code {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        503 => "Service Unavailable",
+        _ => "OK",
+    }
+}
+
+/// True when a request may be answered.
+///
+/// The help is open so the user can discover the API; everything else needs the
+/// token of this installation.
+fn authorized(presented: Option<&str>, expected: &str, path: &str) -> bool {
+    if path == "/" || path == "/help" {
+        return true;
+    }
+    if expected.is_empty() {
+        // No token file could be written: the API stays usable for the user
+        // instead of locking them out completely.
+        return true;
+    }
+    presented.map(str::trim) == Some(expected)
 }
 
 /// The help of the API, as the answer of the root.
@@ -236,6 +306,7 @@ pub fn help() -> Value {
         "ok": true,
         "name": "FlowGet API",
         "version": env!("CARGO_PKG_VERSION"),
+        "auth": "every request except GET / and GET /help needs the header X-FlowGet-Token (run `flowget token`)",
         "commands": {
             "GET /status": "the state of the app",
             "GET /list": "the list of the downloads",
@@ -291,6 +362,27 @@ mod tests {
         };
         assert_eq!(request.body_field("id").and_then(|v| v.as_u64()), Some(12));
         drop(rx);
+    }
+
+    #[test]
+    fn only_a_request_with_the_token_is_answered() {
+        // The help is open so the API can be discovered.
+        assert!(authorized(None, "abcd1234abcd1234", "/help"));
+        assert!(authorized(None, "abcd1234abcd1234", "/"));
+        // Everything else needs the exact token.
+        assert!(!authorized(None, "abcd1234abcd1234", "/add"));
+        assert!(!authorized(Some("wrong"), "abcd1234abcd1234", "/list"));
+        assert!(authorized(Some("abcd1234abcd1234"), "abcd1234abcd1234", "/add"));
+        assert!(authorized(Some(" abcd1234abcd1234 "), "abcd1234abcd1234", "/list"));
+        // Without a token file the API is not locked out.
+        assert!(authorized(None, "", "/add"));
+    }
+
+    #[test]
+    fn the_status_line_has_a_reason() {
+        assert_eq!(reason(200), "OK");
+        assert_eq!(reason(401), "Unauthorized");
+        assert_eq!(reason(503), "Service Unavailable");
     }
 
     #[test]

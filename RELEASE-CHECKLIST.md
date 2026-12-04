@@ -46,7 +46,7 @@ Use this on a Windows machine with Chrome/Edge and optionally Firefox installed.
 
 ## 4. CLI and local HTTP API (app running)
 
-Ports: WebSocket `1002`, native IPC `1003`, HTTP API `1004` (`127.0.0.1`).
+Ports: native IPC `1003`, HTTP API `1004` (`127.0.0.1`); the WebSocket `1002` only with `--ws`.
 
 - [ ] CLI:
   ```powershell
@@ -58,11 +58,11 @@ Ports: WebSocket `1002`, native IPC `1003`, HTTP API `1004` (`127.0.0.1`).
   flowget open <id>
   flowget remove <id>
   ```
-- [ ] HTTP API (mutating commands require POST):
+- [ ] HTTP API (mutating commands require POST, everything but `/help` needs `X-FlowGet-Token` from `flowget token`):
   - `GET http://127.0.0.1:1004/status`
   - `GET http://127.0.0.1:1004/list`
-  - `GET http://127.0.0.1:1004/help`
-  - `POST http://127.0.0.1:1004/add` with JSON body (e.g. `{"url":"...","mirrors":["..."]}`)
+  - `GET http://127.0.0.1:1004/help` (no token)
+  - `POST http://127.0.0.1:1004/add` with JSON body (e.g. `{"url":"...","mirrors":["..."]}`); without the token it must answer `401`
   - `POST /pause`, `/resume`, `/remove`, `/open` with `{"id":...}`
 
 ## 5. Packaging / release hygiene

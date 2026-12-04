@@ -41,6 +41,8 @@ pub enum Command {
     Remove(u64),
     /// Opens the folder of a download.
     Open(u64),
+    /// Prints the token the local API asks for.
+    Token,
     /// Shows the help.
     Help,
     /// The app was started with these options.
@@ -59,6 +61,7 @@ Usage:
   flowget resume <id>             Resumes a download
   flowget remove <id>             Removes a download from the list
   flowget open <id>               Opens the folder of a download
+  flowget token                   Prints the token the local API asks for
   flowget help                    Shows this text
 
 Options of \"add\":
@@ -127,6 +130,7 @@ pub fn parse(args: &[String]) -> Command {
             }
             "list" | "ls" => return Command::List,
             "status" => return Command::Status,
+            "token" => return Command::Token,
             "pause" => {
                 if let Some(id) = args.get(index + 1).and_then(|v| v.parse::<u64>().ok()) {
                     return Command::Pause(id);
@@ -170,6 +174,12 @@ pub fn run(command: &Command) -> i32 {
         }
         Command::Run => {
             println!("{HELP}");
+            0
+        }
+        Command::Token => {
+            // A closed pipe (a shell pipeline) must not panic the program.
+            use std::io::Write;
+            let _ = writeln!(std::io::stdout(), "{}", crate::model::bridge_token());
             0
         }
         Command::Add {
@@ -348,6 +358,7 @@ mod tests {
     fn the_simple_commands_are_read() {
         assert_eq!(parse(&args(&["list"])), Command::List);
         assert_eq!(parse(&args(&["status"])), Command::Status);
+        assert_eq!(parse(&args(&["token"])), Command::Token);
         assert_eq!(parse(&args(&["pause", "7"])), Command::Pause(7));
         assert_eq!(parse(&args(&["resume", "8"])), Command::Resume(8));
         assert_eq!(parse(&args(&["remove", "9"])), Command::Remove(9));

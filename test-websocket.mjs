@@ -1,5 +1,6 @@
 // Checks the WebSocket link between the extension and the app — the way the
 // original browser integration module talks to its app on 127.0.0.1.
+// The WebSocket door is off by default: start the app with --ws first.
 //
 //   node test-websocket.mjs [url]
 //

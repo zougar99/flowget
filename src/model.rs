@@ -994,6 +994,61 @@ pub fn app_folder() -> PathBuf {
     app_data_dir().join(APP_NAME)
 }
 
+/// The token that the local HTTP API asks for.
+///
+/// The API answers on 127.0.0.1, and a web page can POST there without a
+/// preflight: the token is what tells a program of the user from a page that
+/// just found the port. It lives next to the program, like the settings of the
+/// bridge, and is created on first use.
+pub fn bridge_token_path() -> PathBuf {
+    app_folder().join("bridge.token")
+}
+
+/// The token of this installation (created when it does not exist yet).
+pub fn bridge_token() -> String {
+    let path = bridge_token_path();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        let token = text.trim().to_string();
+        if token.len() >= 16 && token.chars().all(|c| c.is_ascii_hexdigit()) {
+            return token;
+        }
+    }
+    let token = new_bridge_token();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    // A unique temp name, then a rename: two processes can never half-write it.
+    let tmp = path.with_extension(format!("token.tmp{}", std::process::id()));
+    if std::fs::write(&tmp, &token).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    token
+}
+
+/// 40 hex characters from the clock, the process and the OS entropy pool.
+fn new_bridge_token() -> String {
+    use sha2::{Digest, Sha256};
+    use std::hash::{BuildHasher, Hasher};
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut hasher = Sha256::new();
+    hasher.update(now.to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    for _ in 0..2 {
+        let mut state = std::collections::hash_map::RandomState::new().build_hasher();
+        state.write_u64(now);
+        hasher.update(state.finish().to_le_bytes());
+    }
+    let digest = hasher.finalize();
+    digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()[..40]
+        .to_string()
+}
+
 pub fn state_path() -> PathBuf {
     // In the portable mode the state stays beside the program.
     if let Some(folder) = portable_folder() {
@@ -1551,6 +1606,17 @@ mod tests {
         assert!(name.ends_with("pwned.bat"));
         assert_eq!(sanitize_filename("   "), "");
         assert_eq!(sanitize_filename("normal name.zip"), "normal name.zip");
+    }
+
+    #[test]
+    fn the_bridge_token_is_stable_and_hex() {
+        // `flowget token` and the API must see the same value, twice.
+        let first = bridge_token();
+        let second = bridge_token();
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 40);
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(bridge_token_path().is_file());
     }
 
     #[test]

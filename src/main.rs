@@ -19,6 +19,7 @@ fn main() {
     let mut sniff_media: Option<String> = None;
     let mut show_window = false;
     let mut portable = false;
+    let mut ws_enabled = false;
     let mut theme: Option<flowget::model::Theme> = None;
     let mut api_port: u16 = api::API_PORT;
     let args: Vec<String> = std::env::args().collect();
@@ -77,6 +78,13 @@ fn main() {
                 // profile of the user, so the app can live on a key or on a
                 // server.
                 portable = true;
+            }
+            "--ws" => {
+                // The WebSocket door is off by default: the browser companion
+                // of v2 talks through the native messaging host, and an open
+                // port on the loopback interface is an attack surface nothing
+                // needs. Kept for the old tooling and the tests.
+                ws_enabled = true;
             }
             "--api-port" => {
                 if let Some(value) = args.get(index + 1).and_then(|v| v.parse::<u16>().ok()) {
@@ -180,15 +188,21 @@ fn main() {
 
     let mut ws_hub = None;
     if !ephemeral {
-        // The extension talks to the app over a local WebSocket, the same way
-        // the browser integration module does. The native messaging host is the
-        // fallback, so a taken port is not a problem.
+        // The token of the local API is created now, so `flowget token` and a
+        // script can use it from the first moment.
+        let _ = flowget::model::bridge_token();
+    }
+    if !ephemeral && ws_enabled {
+        // Only with `--ws`: the companion of v2 uses the native messaging
+        // host, so nothing listens on the loopback interface by default.
         match ws::start(WS_PORT, ws_tx) {
             Ok(hub) => ws_hub = Some(hub),
             Err(err) => {
                 eprintln!("flowget websocket server: {err}");
             }
         }
+    }
+    if !ephemeral {
         // The local API: a script or another program can drive the app
         // without the browser.
         match api::start_on(api_tx, api_port) {
