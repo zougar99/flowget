@@ -207,8 +207,44 @@ fn muted_color() -> Color32 {
     }
 }
 
-fn is_web_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
+/// Checks a folder that came with a command (CLI / local API).
+///
+/// The API accepts a `folder`, and a page that finds the port must not be able
+/// to aim a download at a network share, at a system folder or walk upwards
+/// with `..`. A relative path is made absolute, so the engine always sees one
+/// form.
+fn safe_download_folder(folder: &str) -> Option<String> {
+    let folder = folder.trim();
+    if folder.is_empty() {
+        return None;
+    }
+    // \\server\share and \\.\device are refused outright.
+    if folder.starts_with("\\\\") || folder.starts_with("//") {
+        return None;
+    }
+    let path = Path::new(folder);
+    if path
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    // A folder of the system is not a download folder.
+    let text = absolute.to_string_lossy().to_ascii_lowercase();
+    for denied in ["\\windows\\system32", "\\start menu\\programs\\startup"] {
+        if text.contains(denied) {
+            return None;
+        }
+    }
+    Some(absolute.to_string_lossy().to_string())
+}
+
+fn is_web_url(url: &str) -> bool {    let lower = url.trim().to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
@@ -2222,9 +2258,19 @@ impl FlowGetApp {
             folder
         };
         // A folder asked for explicitly (CLI/API) wins, applied before the
-        // folder is created and before the name is made unique in it.
+        // folder is created and before the name is made unique in it. The path
+        // is checked first: a request that arrives over the local API must not
+        // be able to aim at a network share, a system folder or walk upwards.
         let folder = match overrides.folder {
-            Some(wanted) if !wanted.trim().is_empty() => wanted.trim().to_string(),
+            Some(wanted) if !wanted.trim().is_empty() => match safe_download_folder(&wanted) {
+                Some(folder) => folder,
+                None => {
+                    return Err(format!(
+                        "The save folder is not allowed: {}",
+                        wanted.trim()
+                    ))
+                }
+            },
             _ => folder,
         };
         if !Path::new(&folder).is_dir() {
@@ -11098,6 +11144,25 @@ fn save_png(path: &Path, image: &egui::ColorImage) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_from_a_command_is_checked() {
+        // A plain folder is accepted, and comes back absolute.
+        let safe = safe_download_folder(r"C:\Users\public\Downloads").unwrap();
+        assert!(safe.ends_with("Downloads"));
+        // Network shares and device paths are refused.
+        assert!(safe_download_folder(r"\\server\share").is_none());
+        assert!(safe_download_folder(r"\\?\C:\Windows").is_none());
+        // Walking upwards is refused.
+        assert!(safe_download_folder(r"C:\Downloads\..\..\Windows").is_none());
+        // The folders of the system are refused even when spelled out.
+        assert!(safe_download_folder(r"C:\Windows\System32").is_none());
+        assert!(safe_download_folder(
+            r"C:\Users\x\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"
+        )
+        .is_none());
+        assert!(safe_download_folder("   ").is_none());
+    }
 
     fn queued_row(id: u64, priority: Priority, scheduled_at: Option<i64>) -> Row {
         Row {

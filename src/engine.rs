@@ -808,6 +808,19 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
         run_hls(task, &rt, options.clone());
         return;
     }
+    // A DASH manifest is not the video either: saving the XML as if it were the
+    // file would be a broken download that looks complete.
+    if task.url.split(['?', '#']).next().unwrap_or(&task.url).to_ascii_lowercase().ends_with(".mpd") {
+        update_live(rt, |p| {
+            p.status = LiveStatus::Error;
+            p.error = Some(
+                "DASH (.mpd) manifests are not supported yet: play the video and capture the stream from the browser."
+                    .to_string(),
+            );
+            p.speed = 0.0;
+        });
+        return;
+    }
 
     // A sidecar from an earlier attempt means the file was cut into pieces.
     if let Some(meta) = load_meta(&path) {
