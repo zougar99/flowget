@@ -4227,6 +4227,26 @@ impl FlowGetApp {
                     if icon_tool_button(ui, ToolIcon::Media, "Media Sniffer", true) {
                         action = Some(Action::MediaSniffer);
                     }
+                    ui.add_space(4.0);
+                    vertical_separator(ui);
+                    ui.add_space(4.0);
+                    // The queue, the way IDM puts it on its toolbar.
+                    if icon_tool_button(
+                        ui,
+                        ToolIcon::QueueStart,
+                        "Start the queue",
+                        self.count_for(Filter::Queued) > 0,
+                    ) {
+                        action = Some(Action::StartAll);
+                    }
+                    if icon_tool_button(
+                        ui,
+                        ToolIcon::QueueStop,
+                        "Stop the queue",
+                        self.active_count() > 0,
+                    ) {
+                        action = Some(Action::PauseAll);
+                    }
 
                     // The limit of the speed, at hand: it changes at once, even
                     // when the downloads are running.
@@ -7531,7 +7551,7 @@ impl FlowGetApp {
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label("Save to");
+                    ui.label("Save As");
                     ui.add(
                         egui::TextEdit::singleline(&mut form.folder).desired_width(340.0),
                     );
@@ -10256,6 +10276,10 @@ enum ToolIcon {
     Clock,
     Grabber,
     Media,
+    /// Start the queue (the files that wait).
+    QueueStart,
+    /// Stop the queue.
+    QueueStop,
 }
 
 fn paint_tool_icon(painter: &egui::Painter, rect: Rect, icon: ToolIcon, color: Color32) {
@@ -10356,6 +10380,38 @@ fn paint_tool_icon(painter: &egui::Painter, rect: Rect, icon: ToolIcon, color: C
                 color,
                 Stroke::NONE,
             ));
+        }
+        ToolIcon::QueueStart | ToolIcon::QueueStop => {
+            // The queue: three waiting lines on the left, the action on the
+            // right (a triangle to start it, a square to stop it).
+            let left = c.x - s * 0.85;
+            for line in 0..3 {
+                let y = c.y + (line as f32 - 1.0) * s * 0.55;
+                painter.line_segment(
+                    [egui::pos2(left, y), egui::pos2(left + s * 0.7, y)],
+                    Stroke::new(1.3_f32, color),
+                );
+            }
+            if matches!(icon, ToolIcon::QueueStart) {
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        egui::pos2(c.x + s * 0.15, c.y - s * 0.35),
+                        egui::pos2(c.x + s * 0.15, c.y + s * 0.35),
+                        egui::pos2(c.x + s * 0.75, c.y),
+                    ],
+                    color,
+                    Stroke::NONE,
+                ));
+            } else {
+                painter.rect_filled(
+                    Rect::from_center_size(
+                        egui::pos2(c.x + s * 0.45, c.y),
+                        Vec2::splat(s * 0.6),
+                    ),
+                    1.0,
+                    color,
+                );
+            }
         }
     }
 }
