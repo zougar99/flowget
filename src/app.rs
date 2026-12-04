@@ -172,6 +172,10 @@ impl ClipboardMonitor {
 
 /// True when the dark theme is on. The painted parts of the window follow it.
 static DARK_MODE: AtomicBool = AtomicBool::new(false);
+
+fn dark_mode() -> bool {
+    DARK_MODE.load(Ordering::Relaxed)
+}
 /// The colour of the text in the window.
 fn text_color() -> Color32 {
     if DARK_MODE.load(Ordering::Relaxed) {
@@ -1174,6 +1178,7 @@ impl FlowGetApp {
         // The native messaging host reads the settings of the browser from
         // beside the program.
         save_browser_settings(&prefs.browser);
+        install_system_font(&cc.egui_ctx);
         apply_style(&cc.egui_ctx, theme);
         // The clicks on the menu of the tray icon are read on their own
         // thread. When the window is hidden in the tray, the system may stop
@@ -4305,7 +4310,7 @@ impl FlowGetApp {
                         let pill_width = text.chars().count() as f32 * 6.6 + 26.0;
                         let (pill, _) =
                             ui.allocate_exact_size(Vec2::new(pill_width, 26.0), Sense::hover());
-                        ui.painter().rect_filled(pill, 13.0, mix(color, WHITE, 0.88));
+                        ui.painter().rect_filled(pill, 13.0, soft_tint(color, 0.16));
                         // The dot of the pill breathes while something runs.
                         let pulse = {
                             let time = ctx.input(|input| input.time) as f32;
@@ -4882,7 +4887,7 @@ impl FlowGetApp {
 
     fn draw_status(&self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(27.0)
+            .exact_height(28.0)
             .frame(egui::Frame::NONE.fill(status_bar_fill(self.prefs.theme)))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
@@ -5162,12 +5167,12 @@ impl FlowGetApp {
         let mut new_queue = false;
         let mut new_queue_name = String::new();
         egui::SidePanel::left("categories_panel")
-            .exact_width(212.0)
+            .exact_width(216.0)
             .resizable(false)
             .frame(
                 egui::Frame::NONE
                     .fill(sidebar_fill(self.prefs.theme == Theme::Dark))
-                    .inner_margin(Margin::symmetric(10, 10)),
+                    .inner_margin(Margin::symmetric(12, 12)),
             )
             .show(ctx, |ui| {
                 ui.add_space(4.0);
@@ -9537,6 +9542,41 @@ impl Drop for FlowGetApp {
     }
 }
 
+/// Uses the font of the system when it exists, so the window looks native.
+///
+/// Nothing is bundled: the file is read from the fonts folder of Windows, and
+/// the built-in font of egui is kept as the fallback, so a machine that does
+/// not have the file still starts.
+fn install_system_font(ctx: &egui::Context) {
+    let candidates = [
+        // Segoe UI is what Windows itself uses: the same letters as Explorer
+        // and Settings.
+        (r"C:\Windows\Fonts\segoeui.ttf", "segoe"),
+        (r"C:\Windows\Fonts\segoeui.ttf", "segoe-ui"),
+    ];
+    let mut fonts = egui::FontDefinitions::default();
+    let mut installed = false;
+    for (path, name) in candidates {
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        fonts.font_data.insert(
+            name.to_string(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, name.to_string());
+        installed = true;
+        break;
+    }
+    if installed {
+        ctx.set_fonts(fonts);
+    }
+}
+
 fn apply_style(ctx: &egui::Context, theme: Theme) {
     DARK_MODE.store(theme == Theme::Dark, Ordering::Relaxed);
     let mut visuals = match theme {
@@ -9629,26 +9669,31 @@ fn apply_style(ctx: &egui::Context, theme: Theme) {
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
-    style.spacing.button_padding = Vec2::new(12.0, 7.0);
+    // The rhythm of the window: 8 px between blocks, 7 px inside a block, a
+    // control 30 px high. The same numbers everywhere, so the eye can rest.
+    style.spacing.item_spacing = Vec2::new(8.0, 7.0);
+    style.spacing.button_padding = Vec2::new(12.0, 6.0);
     style.spacing.interact_size.y = 30.0;
-    style.spacing.scroll.bar_width = 10.0;
+    style.spacing.scroll.bar_width = 9.0;
+    // A solid scrollbar instead of a floating one: it reads as part of the
+    // window, not as a hint.
+    style.spacing.scroll.floating = false;
     style.spacing.menu_margin = Margin::symmetric(6, 6);
-    style.spacing.window_margin = Margin::symmetric(12, 12);
+    style.spacing.window_margin = Margin::symmetric(14, 13);
     style.text_styles.insert(
         egui::TextStyle::Body,
-        FontId::proportional(13.0),
+        FontId::proportional(13.5),
     );
     style
         .text_styles
         .insert(egui::TextStyle::Button, FontId::proportional(12.5));
     style.text_styles.insert(
         egui::TextStyle::Small,
-        FontId::proportional(11.0),
+        FontId::proportional(11.5),
     );
     style.text_styles.insert(
         egui::TextStyle::Heading,
-        FontId::proportional(19.0),
+        FontId::proportional(20.0),
     );
     style.text_styles.insert(
         egui::TextStyle::Monospace,
@@ -9907,22 +9952,60 @@ fn ellipsize(text: &str, max_chars: usize) -> String {
 }
 
 fn tool_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    let button = egui::Button::new(RichText::new(label).size(12.5).color(if enabled {
-        TEXT
-    } else {
-        Color32::from_rgb(0xA8, 0xB2, 0xC0)
-    }))
+    let button = egui::Button::new(
+        RichText::new(label)
+            .size(12.5)
+            .color(if enabled { text_color() } else { disabled_text() }),
+    )
     .min_size(Vec2::new(0.0, 32.0))
     .corner_radius(8.0)
-    .fill(Color32::from_rgb(0xF1, 0xF4, 0xF9));
+    .fill(control_fill());
     ui.add_enabled(enabled, button).clicked()
+}
+
+/// The fill of a secondary control (a toolbar button, a dialog button).
+fn control_fill() -> Color32 {
+    if dark_mode() {
+        Color32::from_rgb(0x23, 0x2A, 0x36)
+    } else {
+        Color32::from_rgb(0xF1, 0xF4, 0xF9)
+    }
+}
+
+/// The colour of the text of a control that cannot be used right now.
+fn disabled_text() -> Color32 {
+    if dark_mode() {
+        Color32::from_rgb(0x5E, 0x68, 0x75)
+    } else {
+        Color32::from_rgb(0xA8, 0xB2, 0xC0)
+    }
+}
+
+/// A soft tint of a colour on the background of the current theme (the pill of
+/// a status, the square of a file kind).
+fn soft_tint(color: Color32, amount: f32) -> Color32 {
+    let base = if dark_mode() {
+        Color32::from_rgb(0x1B, 0x20, 0x29)
+    } else {
+        WHITE
+    };
+    mix(color, base, 1.0 - amount.clamp(0.0, 1.0))
+}
+
+/// The empty part of a progress bar or of a piece of the segment map.
+fn track_fill() -> Color32 {
+    if dark_mode() {
+        Color32::from_rgb(0x2A, 0x2F, 0x3A)
+    } else {
+        Color32::from_rgb(0xDF, 0xE5, 0xED)
+    }
 }
 
 fn action_button(ui: &mut egui::Ui, label: &str, primary: bool, width: f32) -> bool {
     let text = RichText::new(label).size(12.0).color(if primary {
         WHITE
     } else {
-        TEXT
+        text_color()
     });
     let mut button = egui::Button::new(text)
         .min_size(Vec2::new(width, 32.0))
@@ -9930,7 +10013,7 @@ fn action_button(ui: &mut egui::Ui, label: &str, primary: bool, width: f32) -> b
     if primary {
         button = button.fill(ACCENT);
     } else {
-        button = button.fill(Color32::from_rgb(0xF1, 0xF4, 0xF9));
+        button = button.fill(control_fill());
     }
     ui.add(button).clicked()
 }
@@ -9958,7 +10041,7 @@ fn paint_file_icon(
     _size: f32,
 ) {
     let color = category.color();
-    painter.rect_filled(rect, 5.0, mix(WHITE, color, 0.14));
+    painter.rect_filled(rect, 5.0, soft_tint(color, 0.14));
     let ext = extension_of(filename).to_uppercase();
     let label = if ext.is_empty() {
         "FILE".to_string()
@@ -10052,7 +10135,7 @@ fn paint_segment_map(
             egui::pos2(x, rect.top()),
             Vec2::new(size, rect.height()),
         );
-        painter.rect_filled(block, 2.0, Color32::from_rgb(0xDF, 0xE5, 0xED));
+        painter.rect_filled(block, 2.0, track_fill());
         let fraction = if segment.len == 0 {
             0.0
         } else {
@@ -10607,7 +10690,7 @@ fn draw_download_row(
         egui::pos2(cols.name_x, cy - 9.0),
         Align2::LEFT_CENTER,
         ellipsize(&d.filename, max_name_chars),
-        FontId::proportional(13.0),
+        FontId::proportional(13.5),
         card_text(theme),
     );
     let sub = if d.status == Status::Error {
