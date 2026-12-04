@@ -174,6 +174,13 @@ file, the lock, the log and the inbox) live **next to the program**
 sandbox where the files of the user are not visible, so nothing may depend on
 the environment.
 
+**Trust model.** The HTTP API is the only door a web page can reach, so it asks
+for `X-FlowGet-Token`. The native-messaging port (`1003`) is local and does not
+ask: the browser starts the host in a sandbox where it cannot read the token
+file, and a capture would be lost if it were refused. It is reachable by a
+program of the user, which can already write the download folder by itself.
+The WebSocket is off unless `--ws` is given.
+
 - The app is the **only** writer of `%APPDATA%\FlowGet\state.json`: it owns the
   ids, the order and the status of every download.
 - If the app is closed, the host leaves the link in `%LOCALAPPDATA%\FlowGet\inbox\`
