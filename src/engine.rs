@@ -710,7 +710,10 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
         // the pieces of the old one must not be joined with the new bytes.
         let still_the_same = resumable
             && match probe_ranges(&task.url, task.referrer(), &options.profile) {
-                Ok(probe) => probe.total == meta.total && same_file_version(&probe, &meta),
+                Ok(probe) => {
+                    effective_total(probe.total, options.stop_at_bytes) == meta.total
+                        && same_file_version(&probe, &meta)
+                }
                 // The server cannot be asked right now (offline, a refused
                 // token): the parts are kept and the download retries, instead
                 // of throwing away a half file for nothing.
@@ -725,18 +728,21 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
 
     if options.connections > 1 && !path.exists() {
         if let Ok(probe) = probe_ranges(&task.url, task.referrer(), &options.profile) {
-            if probe.resumable && probe.total > 512 * 1024 {
-                let ranges = split_ranges(probe.total, options.connections);
+            // "Stop after N bytes" cuts the file: the pieces only cover the
+            // part the user asked for.
+            let wanted = effective_total(probe.total, options.stop_at_bytes);
+            if probe.resumable && wanted > 512 * 1024 {
+                let ranges = split_ranges(wanted, options.connections);
                 if ranges.len() > 1 {
                     let meta = PartMeta {
                         url: task.url.clone(),
-                        total: probe.total,
+                        total: wanted,
                         segments: ranges.clone(),
                         etag: probe.etag.clone(),
                         last_modified: probe.last_modified.clone(),
                     };
                     save_meta(&path, &meta);
-                    run_segmented(task, &rt, probe.total, ranges, &options);
+                    run_segmented(task, &rt, wanted, ranges, &options);
                     return;
                 }
             }
@@ -751,8 +757,13 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
 // ---------------------------------------------------------------------------
 
 /// Fetches a small text file (a playlist).
-fn fetch_text(agent: &ureq::Agent, url: &str, referrer: &str) -> Result<String, String> {
-    let response = get_with_referrer(agent, url, referrer)
+fn fetch_text(
+    agent: &ureq::Agent,
+    url: &str,
+    referrer: &str,
+    profile: &RequestProfile,
+) -> Result<String, String> {
+    let response = get_with_profile(agent, url, referrer, profile)
         .call()
         .map_err(|e| match e {
             ureq::Error::Status(code, _) => format!("The server answered with an error ({code})."),
@@ -774,7 +785,7 @@ fn fetch_text(agent: &ureq::Agent, url: &str, referrer: &str) -> Result<String, 
 fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
     let agent = build_agent_with(NO_PROGRESS_TIMEOUT_SECS, &options.profile);
 
-    let mut playlist = match fetch_text(&agent, &task.url, task.referrer()) {
+    let mut playlist = match fetch_text(&agent, &task.url, task.referrer(), &options.profile) {
         Ok(text) => crate::hls::parse(&text, &task.url),
         Err(message) => {
             update_live(rt, |p| {
@@ -788,7 +799,7 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
 
     // A master playlist points at the playlist with the best quality.
     if let Some(media_url) = playlist.media_url.clone() {
-        let variant = match fetch_text(&agent, &media_url, task.referrer()) {
+        let variant = match fetch_text(&agent, &media_url, task.referrer(), &options.profile) {
             Ok(text) => crate::hls::parse(&text, &media_url),
             Err(message) => {
                 update_live(rt, |p| {
@@ -811,6 +822,31 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
         return;
     }
 
+    // A stream that cannot be joined would be saved as a file that no player
+    // opens: refusing it with a sentence is better than a broken download.
+    if playlist.encrypted {
+        update_live(rt, |p| {
+            p.status = LiveStatus::Error;
+            p.error = Some(
+                "This HLS stream is encrypted (EXT-X-KEY): this build cannot decrypt it yet."
+                    .to_string(),
+            );
+            p.speed = 0.0;
+        });
+        return;
+    }
+    if playlist.byte_ranges {
+        update_live(rt, |p| {
+            p.status = LiveStatus::Error;
+            p.error = Some(
+                "This HLS stream is one file cut into byte ranges (EXT-X-BYTERANGE): this build cannot join it yet."
+                    .to_string(),
+            );
+            p.speed = 0.0;
+        });
+        return;
+    }
+
     // The stream is saved as `.ts`, not as a playlist.
     let mut path = task.path();
     if let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) {
@@ -819,10 +855,14 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
             path.set_file_name(renamed);
         }
     }
-    let _ = fs::remove_file(&path);
 
-    let total_segments = playlist.segments.len();
-    let segments = playlist.segments.clone();
+    // The initialization segment of an fMP4 stream is the first piece of the
+    // file: it is fetched like a segment and joined before all the others.
+    let mut segments = playlist.segments.clone();
+    if let Some(map) = playlist.map_url.clone() {
+        segments.insert(0, map);
+    }
+    let total_segments = segments.len();
     let target = path.clone();
     let referrer = task.referrer().to_string();
     let workers = options.connections.clamp(1, 8).min(total_segments.max(1));
@@ -848,7 +888,7 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
                     if index >= total_segments {
                         break;
                     }
-                    if rt.cancel.load(Ordering::Relaxed) {
+                    if rt.cancel.load(Ordering::Relaxed) || rt.pause.load(Ordering::Relaxed) {
                         break;
                     }
                     let part = part_path(target, index);
@@ -874,19 +914,32 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
         }
     });
 
+    // A pause or a cancel is not a failure: the segments were stopped on
+    // purpose, and the failure slot is not looked at.
+    if rt.cancel.load(Ordering::Relaxed) || rt.pause.load(Ordering::Relaxed) {
+        if rt.cancel.load(Ordering::Relaxed) {
+            // Nothing of a stream that was stopped is kept.
+            cleanup_parts(&target, total_segments);
+            update_live(rt, |p| {
+                p.status = LiveStatus::Cancelled;
+                p.speed = 0.0;
+            });
+        } else {
+            update_live(rt, |p| {
+                p.status = LiveStatus::Paused;
+                p.speed = 0.0;
+            });
+        }
+        return;
+    }
     if let Some(message) = failure.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         update_live(rt, |p| {
             p.status = LiveStatus::Error;
             p.error = Some(message);
             p.speed = 0.0;
         });
-        return;
-    }
-    if rt.cancel.load(Ordering::Relaxed) {
-        update_live(rt, |p| {
-            p.status = LiveStatus::Cancelled;
-            p.speed = 0.0;
-        });
+        // A failed stream does not leave its pieces behind.
+        cleanup_parts(&target, total_segments);
         return;
     }
 
@@ -956,6 +1009,9 @@ fn download_hls_segment(
     loop {
         if rt.cancel.load(Ordering::Relaxed) {
             return Err("The download was stopped.".to_string());
+        }
+        if rt.pause.load(Ordering::Relaxed) {
+            return Err("The download was paused.".to_string());
         }
         let read = match reader.read(&mut buffer) {
             Ok(0) => break,
@@ -1207,7 +1263,15 @@ fn download_segment(
         have = 0;
     }
     // FlowGet `FUN_0058fd60@0x58fd60` retries while reconnect counter < 3 (3 retries).
-    let mut retries: u32 = 0;
+    // `attempts` counts the consecutive attempts that brought no byte: the
+    // counter starts again as soon as something arrives.
+    let mut attempts: u32 = 0;
+    let mut last_problem = "The server keeps closing the connection early.".to_string();
+    // The watchdog: it only moves when a meaningful amount of data arrived, so
+    // a server that sends a byte and closes cannot keep a download alive for
+    // ever.
+    let mut progress_at = Instant::now();
+    let mut progress_bytes = have;
     let mut buffer = vec![0u8; 64 * 1024];
 
     while have < length {
@@ -1254,13 +1318,12 @@ fn download_segment(
                         Ok(n) => n,
                         Err(err) => {
                             let _ = file.flush();
-                            if retries >= MAX_RECONNECT_RETRIES {
-                                return Err(format!(
-                                    "The connection stopped: {}",
-                                    friendly_transport(&err.to_string())
-                                ));
-                            }
-                            retries += 1;
+                            // The attempt is counted once, by the code after
+                            // the read loop (the same path as a closed socket).
+                            last_problem = format!(
+                                "The connection stopped: {}",
+                                friendly_transport(&err.to_string())
+                            );
                             break;
                         }
                     };
@@ -1276,19 +1339,35 @@ fn download_segment(
                     }
                 }
                 let _ = file.flush();
-                if have == before && have < length {
-                    if retries >= MAX_RECONNECT_RETRIES {
-                        return Err("The server keeps closing the connection early.".to_string());
+                if have > before {
+                    // Something arrived: the counter starts again, and the
+                    // watchdog moves only when enough data came in.
+                    attempts = 0;
+                    if have >= length || have.saturating_sub(progress_bytes) >= 64 * 1024 {
+                        progress_bytes = have;
+                        progress_at = Instant::now();
                     }
-                    retries += 1;
-                    thread::sleep(Duration::from_millis(500 * retries as u64));
-                } else if have > before {
-                    retries = 0;
+                } else {
+                    if attempts >= MAX_RECONNECT_RETRIES {
+                        return Err(last_problem.clone());
+                    }
+                    attempts += 1;
+                    thread::sleep(retry_delay(attempts));
+                }
+                if progress_at.elapsed() > Duration::from_secs(NO_PROGRESS_TIMEOUT_SECS * 4) {
+                    return Err(format!(
+                        "No real progress for {} seconds: the connection is stalled.",
+                        NO_PROGRESS_TIMEOUT_SECS * 4
+                    ));
                 }
             }
-            Err(ureq::Error::Status(code, _)) => {
+            Err(ureq::Error::Status(code, response)) => {
+                let wait = response
+                    .header("Retry-After")
+                    .and_then(retry_after_seconds)
+                    .map(|seconds| Duration::from_secs(seconds.min(300)));
                 let retryable = code == 408 || code == 429 || code >= 500;
-                if !retryable || retries >= MAX_RECONNECT_RETRIES {
+                if !retryable || attempts >= MAX_RECONNECT_RETRIES {
                     return Err(match code {
                         401 | 403 => "The server refused access to this file.".to_string(),
                         404 => "The file was not found on the server (404).".to_string(),
@@ -1296,18 +1375,17 @@ fn download_segment(
                         _ => format!("The server answered with an error ({code})."),
                     });
                 }
-                retries += 1;
-                thread::sleep(Duration::from_millis(600 * retries as u64));
+                attempts += 1;
+                // A server that says how long to wait is obeyed (capped).
+                thread::sleep(wait.unwrap_or_else(|| retry_delay(attempts)));
             }
             Err(ureq::Error::Transport(t)) => {
-                if retries >= MAX_RECONNECT_RETRIES {
-                    return Err(format!(
-                        "Connection lost: {}",
-                        friendly_transport(&t.to_string())
-                    ));
+                last_problem = format!("Connection lost: {}", friendly_transport(&t.to_string()));
+                if attempts >= MAX_RECONNECT_RETRIES {
+                    return Err(last_problem.clone());
                 }
-                retries += 1;
-                thread::sleep(Duration::from_millis(700 * retries as u64));
+                attempts += 1;
+                thread::sleep(retry_delay(attempts));
             }
         }
     }
@@ -1428,7 +1506,28 @@ fn run_single(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
 
     let response = match request.call() {
         Ok(r) => r,
-        Err(ureq::Error::Status(code, _)) => {
+        Err(ureq::Error::Status(code, response)) => {
+            // 416 means the server has no byte at that position. When its
+            // Content-Range says the file ends exactly there, the file is
+            // already whole: the app was killed after the last byte and before
+            // the state was written.
+            if code == 416 {
+                if let Some(total) = response
+                    .header("Content-Range")
+                    .and_then(parse_content_range_total)
+                {
+                    if offset >= total {
+                        update_live(rt, |p| {
+                            p.status = LiveStatus::Complete;
+                            p.speed = 0.0;
+                            p.downloaded = total;
+                            p.total = total;
+                            p.error = None;
+                        });
+                        return;
+                    }
+                }
+            }
             let message = match code {
                 401 | 403 => "The server refused access to this file.".to_string(),
                 404 => "The file was not found on the server (404).".to_string(),
@@ -1635,11 +1734,39 @@ fn friendly_transport(message: &str) -> String {
         "the secure connection could not be verified".to_string()
     } else if lower.contains("connection refused") {
         "the server refused the connection".to_string()
-    } else if message.len() > 140 {
-        format!("{}...", &message[..140])
+    } else if message.chars().count() > 140 {
+        // Cut on a character boundary: an error message with a non-ASCII host
+        // name used to panic the worker thread.
+        let short: String = message.chars().take(140).collect();
+        format!("{short}...")
     } else {
         message.to_string()
     }
+}
+
+/// The wait before the next attempt of a connection: 2, 4, 8, 16 seconds.
+fn retry_delay(attempts: u32) -> Duration {
+    let seconds = 1u64 << attempts.min(5);
+    Duration::from_secs(seconds.min(20))
+}
+
+/// The size the file will really have.
+///
+/// A "stop after N bytes" (`stop_at_bytes`) caps the total, so the pieces of a
+/// segmented download only cover the part the user asked for.
+fn effective_total(total: u64, limit: Option<u64>) -> u64 {
+    match limit {
+        Some(limit) if limit > 0 && limit < total => limit,
+        _ => total,
+    }
+}
+
+/// The `Retry-After` of a server, when it is a number of seconds.
+///
+/// The HTTP-date form is not followed: it is rare on file servers, and a wrong
+/// date must not park a download for days.
+fn retry_after_seconds(value: &str) -> Option<u64> {
+    value.trim().parse::<u64>().ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -2550,8 +2677,33 @@ mod tests {
     }
 
     #[test]
-    fn a_regenerated_file_is_not_resumed() {
-        let meta = PartMeta {
+    fn a_stop_after_n_bytes_caps_the_total() {
+        assert_eq!(effective_total(1000, None), 1000);
+        assert_eq!(effective_total(1000, Some(0)), 1000);
+        assert_eq!(effective_total(1000, Some(400)), 400);
+        assert_eq!(effective_total(1000, Some(5000)), 1000);
+    }
+
+    #[test]
+    fn the_retry_after_is_read_only_when_it_is_a_number() {
+        assert_eq!(retry_after_seconds("120"), Some(120));
+        assert_eq!(retry_after_seconds(" 30 "), Some(30));
+        assert_eq!(retry_after_seconds("Wed, 21 Oct 2015 07:28:00 GMT"), None);
+        assert_eq!(retry_after_seconds(""), None);
+    }
+
+    #[test]
+    fn a_long_error_message_with_another_alphabet_does_not_panic() {
+        // A host name or a Windows message can contain multi-byte characters;
+        // cutting at byte 140 used to panic the worker thread.
+        let message = "é".repeat(300);
+        let short = friendly_transport(&message);
+        assert!(short.ends_with("..."));
+        assert!(short.chars().count() <= 144);
+    }
+
+    #[test]
+    fn a_regenerated_file_is_not_resumed() {        let meta = PartMeta {
             url: "https://a.test/f.bin".to_string(),
             total: 10,
             segments: Vec::new(),
