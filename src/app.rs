@@ -4333,13 +4333,6 @@ impl FlowGetApp {
                             FontId::proportional(11.0),
                             color,
                         );
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(format!("{}× connections", self.prefs.connections.max(1)))
-                                .size(10.5)
-                                .color(muted_color()),
-                        )
-                        .on_hover_text("Parallel connections used for each download");
                         ui.add_space(10.0);
                         let unread = self.unread_notices();
                         let label = if unread > 0 {
@@ -4885,7 +4878,7 @@ impl FlowGetApp {
             });
     }
 
-    fn draw_status(&self, ctx: &egui::Context) {
+    fn draw_status(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("status_bar")
             .exact_height(28.0)
             .frame(egui::Frame::NONE.fill(status_bar_fill(self.prefs.theme)))
@@ -4954,12 +4947,46 @@ impl FlowGetApp {
                     muted_color(),
                 );
                 painter.text(
-                    egui::pos2(rect.right() - 14.0, rect.center().y),
+                    egui::pos2(rect.right() - 126.0, rect.center().y),
                     Align2::RIGHT_CENTER,
                     right,
                     FontId::proportional(11.5),
                     muted_color(),
                 );
+                // The theme switch, at the far right of the bar.
+                let theme_rect = Rect::from_min_max(
+                    egui::pos2(rect.right() - 108.0, rect.top() + 2.0),
+                    egui::pos2(rect.right() - 14.0, rect.bottom() - 2.0),
+                );
+                let theme_hit =
+                    ui.interact(theme_rect, ui.id().with("status-theme"), Sense::click());
+                let label = match self.prefs.theme {
+                    Theme::Light => "Theme: dark",
+                    Theme::Dark => "Theme: light",
+                };
+                if theme_hit.hovered() {
+                    ui.painter()
+                        .rect_filled(theme_rect, 6.0, soft_tint(text_color(), 0.08));
+                }
+                ui.painter().text(
+                    theme_rect.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    FontId::proportional(10.5),
+                    if theme_hit.hovered() {
+                        text_color()
+                    } else {
+                        muted_color()
+                    },
+                );
+                if theme_hit.clicked() {
+                    self.prefs.theme = match self.prefs.theme {
+                        Theme::Light => Theme::Dark,
+                        Theme::Dark => Theme::Light,
+                    };
+                    apply_style(ctx, self.prefs.theme);
+                    self.dirty = true;
+                }
             });
     }
 
@@ -5429,6 +5456,10 @@ impl FlowGetApp {
         let mut add_clicked = false;
         let mut menu_action: Option<(u64, RowMenu)> = None;
         let mut sort_click: Option<SortKey> = None;
+        // The buttons that appear over a hovered row.
+        let mut hover_toggle: Option<u64> = None;
+        let mut hover_remove: Option<u64> = None;
+        let mut hover_folder: Option<u64> = None;
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(toolbar_fill(self.prefs.theme)))
@@ -5586,6 +5617,12 @@ impl FlowGetApp {
                             if let Some(menu) = hit.menu {
                                 menu_action = Some((row.d.id, menu));
                             }
+                            match hit.action {
+                                Some(HoverAction::Toggle) => hover_toggle = Some(row.d.id),
+                                Some(HoverAction::Remove) => hover_remove = Some(row.d.id),
+                                Some(HoverAction::Folder) => hover_folder = Some(row.d.id),
+                                None => {}
+                            }
                         }
                         ui.add_space(12.0);
                     });
@@ -5684,6 +5721,17 @@ impl FlowGetApp {
         if let Some(id) = double {
             self.selected = Some(id);
             self.toggle_row(id);
+        }
+        // The buttons of a hovered row: they act on the row they belong to and
+        // do not change the selection.
+        if let Some(id) = hover_toggle {
+            self.toggle_row(id);
+        }
+        if let Some(id) = hover_remove {
+            self.confirm_remove = Some(id);
+        }
+        if let Some(id) = hover_folder {
+            self.open_row_folder(id);
         }
         if add_clicked {
             self.open_add();
@@ -10577,6 +10625,37 @@ struct RowHit {
     clicked: bool,
     double_clicked: bool,
     menu: Option<RowMenu>,
+    /// The button of the hovered row that was clicked, if any.
+    action: Option<HoverAction>,
+}
+
+/// The buttons that appear over a row when the mouse rests on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoverAction {
+    /// Start, pause or resume the download.
+    Toggle,
+    /// Remove it from the list (after the confirmation).
+    Remove,
+    /// Open the folder of the file.
+    Folder,
+}
+
+impl HoverAction {
+    fn id(self) -> u8 {
+        match self {
+            HoverAction::Toggle => 0,
+            HoverAction::Remove => 1,
+            HoverAction::Folder => 2,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            HoverAction::Toggle => "Start or pause this download",
+            HoverAction::Remove => "Remove it from the list",
+            HoverAction::Folder => "Open its folder",
+        }
+    }
 }
 
 fn draw_download_row(
@@ -10828,6 +10907,106 @@ fn draw_download_row(
         );
     }
 
+    // The buttons that appear while the mouse rests on the row: start/pause,
+    // open the folder and remove. They are drawn over the last columns, the way
+    // a file list of Explorer does.
+    let mut action = None;
+    if response.hovered() {
+        let button = 22.0;
+        let gap = 3.0;
+        let mut right = card.right() - 10.0;
+        let mut slots: Vec<(HoverAction, egui::Pos2)> = Vec::new();
+        for which in [HoverAction::Remove, HoverAction::Toggle, HoverAction::Folder] {
+            slots.push((which, egui::pos2(right - button / 2.0, cy)));
+            right -= button + gap;
+        }
+        for (which, center) in slots {
+            let rect = Rect::from_center_size(center, Vec2::splat(button));
+            let id = ui.id().with(("row-action", d.id, which.id()));
+            let hit = ui
+                .interact(rect, id, Sense::click())
+                .on_hover_text(which.label());
+            if hit.hovered() {
+                painter.circle_filled(center, button / 2.0, soft_tint(card_text(theme), 0.10));
+            }
+            let color = if hit.hovered() {
+                card_text(theme)
+            } else {
+                card_muted(theme)
+            };
+            match which {
+                HoverAction::Remove => {
+                    let s = 3.5;
+                    painter.line_segment(
+                        [
+                            egui::pos2(center.x - s, center.y - s),
+                            egui::pos2(center.x + s, center.y + s),
+                        ],
+                        Stroke::new(1.4_f32, color),
+                    );
+                    painter.line_segment(
+                        [
+                            egui::pos2(center.x - s, center.y + s),
+                            egui::pos2(center.x + s, center.y - s),
+                        ],
+                        Stroke::new(1.4_f32, color),
+                    );
+                }
+                HoverAction::Toggle => {
+                    if matches!(d.status, Status::Downloading | Status::Queued) {
+                        // Two bars: the download is stopped by this button.
+                        painter.rect_filled(
+                            Rect::from_center_size(
+                                egui::pos2(center.x - 2.2, center.y),
+                                Vec2::new(2.2, 9.0),
+                            ),
+                            1.0,
+                            color,
+                        );
+                        painter.rect_filled(
+                            Rect::from_center_size(
+                                egui::pos2(center.x + 2.2, center.y),
+                                Vec2::new(2.2, 9.0),
+                            ),
+                            1.0,
+                            color,
+                        );
+                    } else {
+                        // A triangle: the download starts.
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                egui::pos2(center.x - 3.0, center.y - 4.5),
+                                egui::pos2(center.x - 3.0, center.y + 4.5),
+                                egui::pos2(center.x + 4.5, center.y),
+                            ],
+                            color,
+                            Stroke::NONE,
+                        ));
+                    }
+                }
+                HoverAction::Folder => {
+                    let body = Rect::from_center_size(center, Vec2::new(13.0, 9.0));
+                    painter.rect_stroke(
+                        body,
+                        1.5,
+                        Stroke::new(1.3_f32, color),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.line_segment(
+                        [
+                            egui::pos2(body.left() + 2.0, body.top()),
+                            egui::pos2(body.left() + 6.5, body.top()),
+                        ],
+                        Stroke::new(2.2_f32, color),
+                    );
+                }
+            }
+            if hit.clicked() {
+                action = Some(which);
+            }
+        }
+    }
+
     let response = response.on_hover_ui(|ui| {
         ui.label(RichText::new(&d.filename).strong().color(text_color()));
         ui.label(RichText::new(&d.url).size(10.5).color(muted_color()));
@@ -10960,6 +11139,7 @@ fn draw_download_row(
         clicked: response.clicked(),
         double_clicked: response.double_clicked(),
         menu,
+        action,
     }
 }
 
