@@ -132,7 +132,9 @@ Then load the extension:
   `extension-v2\chrome`.
   The id must be `lipnnafdccpiiccngcfnmcadeapcolah` — it is pinned by the
   `key` field of the manifest, so it never changes.
-- **Firefox**: `about:debugging` → *This Firefox* → *Load Temporary Add-on* →
+- **Firefox**: `powershell -ExecutionPolicy Bypass -File extension-v2\install-v2.ps1 -Browser firefox`
+  installs and enables the companion with no click (a policy file). The manual
+  way stays `about:debugging` → *This Firefox* → *Load Temporary Add-on* →
   `extension-v2\firefox\manifest.json`.
 
 Details and troubleshooting: [`extension-v2/README.md`](extension-v2/README.md).

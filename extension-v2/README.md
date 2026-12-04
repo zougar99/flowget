@@ -34,6 +34,27 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 - **Firefox**: `about:debugging` → *This Firefox* → *Load Temporary Add-on* →
   `extension-v2/firefox/manifest.json`.
 
+## Install it the way IDM does
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install-v2.ps1 -Browser firefox
+powershell -ExecutionPolicy Bypass -File install-v2.ps1 -Browser chrome
+powershell -ExecutionPolicy Bypass -File install-v2.ps1 -Browser firefox -DryRun
+```
+
+- **Firefox is fully automatic**: the script builds the extension, writes
+  `flowget-firefox.xpi` (a zip with `manifest.json` at its root and "/" inside),
+  writes `policies.json` with `force_installed` and copies it to
+  `Mozilla Firefox\distribution\` (as administrator). The next start of Firefox
+  installs and enables the companion with no click.
+- **Chrome / Edge cannot be scripted by Google's design**: an extension may only
+  install itself from the Web Store, from an enterprise policy with an update
+  URL, or with the *Load unpacked* button. The script builds everything, opens
+  the page and the folder, and the user clicks once. `-PackCrx` builds a signed
+  `.crx` for an enterprise deployment (note: a new key gives a new extension id,
+  so the native host manifest must be updated for it).
+- `-DryRun` does all the work and writes nothing outside `build/`.
+
 ## What it does
 
 | Behaviour | Layer |
