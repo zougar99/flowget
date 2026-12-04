@@ -994,6 +994,9 @@ struct AddOverrides {
     category: Option<Category>,
     custom_category: Option<String>,
     queue: Option<String>,
+    /// The cookies of the browser session that captured the link. A site that
+    /// only serves the file to a logged-in browser needs them.
+    cookies: Option<String>,
 }
 
 impl FlowGetApp {
@@ -2093,6 +2096,9 @@ impl FlowGetApp {
             // Mirrors are applied before the download is built so the engine
             // receives them (no post-spawn patch can help).
             mirrors: overrides.mirrors.clone(),
+            // The cookies of the capture: the browser extension sends them, so
+            // a protected file is fetched with the session of the browser.
+            cookies: overrides.cookies.clone().unwrap_or_default(),
             // Remember which name template was used for this download.
             name_template: self.prefs.name_template.clone(),
             ..Default::default()
@@ -3360,7 +3366,14 @@ impl FlowGetApp {
             .map(str::trim)
             .filter(|q| !q.is_empty())
             .map(str::to_string);
-        let overrides = AddOverrides { folder, mirrors, category, custom_category, queue };
+        // The cookies of the browser session (the extension of v2 sends them):
+        // a file behind a login is fetched with the session that captured it.
+        let cookies = request
+            .str_field("cookies")
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string);
+        let overrides = AddOverrides { folder, mirrors, category, custom_category, queue, cookies };
         match self.add_link(&url, &filename, &referrer, &capture_id, ask, overrides) {
             Ok(id) => {
                 let name = self

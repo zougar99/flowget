@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FlowGet</title>
+  <style>
+    :root {
+      --bg: #10141a;
+      --card: #171d25;
+      --line: #232c37;
+      --text: #e8edf3;
+      --muted: #8b98a8;
+      --accent: #3aa76d;
+      --danger: #d2564a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      width: 340px;
+      background: var(--bg);
+      color: var(--text);
+      font: 13px/1.45 system-ui, "Segoe UI", sans-serif;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--line);
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; letter-spacing: .1px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .dot.on { background: var(--accent); box-shadow: 0 0 0 3px rgba(58,167,109,.16); }
+    .dot.err { background: var(--danger); }
+    .state { color: var(--muted); font-size: 11.5px; }
+    main { padding: 12px 14px 14px; display: grid; gap: 10px; }
+    .row { display: flex; gap: 8px; }
+    input[type=text] {
+      flex: 1; min-width: 0;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: #0c1015;
+      color: var(--text);
+      font: inherit;
+    }
+    input[type=text]:focus { outline: 2px solid rgba(58,167,109,.35); outline-offset: 0; }
+    button {
+      border: 1px solid var(--line);
+      background: var(--card);
+      color: var(--text);
+      font: inherit;
+      padding: 8px 11px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    button:hover { border-color: #35414f; }
+    button.primary { background: var(--accent); border-color: transparent; color: #08130d; font-weight: 650; }
+    section { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; }
+    .title { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .6px; }
+    .empty { color: var(--muted); font-size: 12px; }
+    ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+    li { display: flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
+    li .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+    li .kind { color: var(--muted); font-size: 10.5px; text-transform: uppercase; }
+    .note { color: var(--muted); font-size: 11.5px; min-height: 15px; }
+    footer { display: flex; gap: 8px; }
+    footer button { flex: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="dot" id="dot"></span> FlowGet</div>
+    <div class="state" id="state">checking…</div>
+  </header>
+  <main>
+    <div class="row">
+      <input type="text" id="url" placeholder="Paste a link or a magnet…">
+      <button class="primary" id="add">Add</button>
+    </div>
+    <div class="note" id="note"></div>
+
+    <section>
+      <div class="title">On this page</div>
+      <ul id="media"><li class="empty">No video found.</li></ul>
+      <button id="scan">Scan the page again</button>
+    </section>
+
+    <section>
+      <div class="title">Downloading</div>
+      <ul id="list"><li class="empty">Nothing in the list.</li></ul>
+    </section>
+
+    <footer>
+      <button id="open">Open FlowGet</button>
+      <button id="settings">Settings</button>
+    </footer>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

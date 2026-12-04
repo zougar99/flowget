@@ -1,0 +1,417 @@
+/* FlowGet integration — the background logic shared by Chrome/Edge (MV3
+ * service worker) and Firefox (MV2 background page).
+ *
+ * The rule of this file: never let the browser keep a copy of a download the
+ * app accepted, and never lose a capture when the app is closed.
+ */
+"use strict";
+
+/* global FG, chrome */
+
+var runtime = null;
+var lastError = "";
+var connected = false;
+
+function api() {
+  // Firefox exposes `browser.*` with promises; Chrome exposes `chrome.*` with
+  // callbacks. Both have `chrome.*`, so everything is written with callbacks.
+  return typeof browser !== "undefined" && browser.runtime ? browser : chrome;
+}
+
+function isFirefox() {
+  return typeof browser !== "undefined" && !!browser.runtime;
+}
+
+/* ------------------------------------------------------------------ storage */
+
+function makeStorage() {
+  var area = (chrome.storage && chrome.storage.session) || chrome.storage.local;
+  return {
+    get: function (keys) {
+      return new Promise(function (resolve) {
+        area.get(keys, function (data) { resolve(data || {}); });
+      });
+    },
+    set: function (key, value) {
+      return new Promise(function (resolve) {
+        var patch = {};
+        patch[key] = value;
+        area.set(patch, function () { resolve(true); });
+      });
+    }
+  };
+}
+
+/* --------------------------------------------------------------- transport */
+
+function sendNative(message) {
+  return new Promise(function (resolve, reject) {
+    var timer = setTimeout(function () {
+      reject(new Error("the native host did not answer"));
+    }, 8000);
+
+    function done(response) {
+      clearTimeout(timer);
+      var error = chrome.runtime.lastError;
+      if (error) {
+        reject(new Error(error.message || String(error)));
+        return;
+      }
+      resolve(response || null);
+    }
+
+    try {
+      chrome.runtime.sendNativeMessage(FG.HOST, message, done);
+    } catch (err) {
+      clearTimeout(timer);
+      reject(err);
+    }
+  });
+}
+
+/* ------------------------------------------------------------- the runtime */
+
+function runtimeNow() {
+  if (runtime) return runtime;
+  runtime = FG.createRuntime({
+    storage: makeStorage(),
+    send: async function (payload) {
+      var response = await sendNative(payload);
+      connected = !!(response && response.status);
+      if (response && response.message && response.status === "error") {
+        lastError = response.message;
+      }
+      return response;
+    },
+    now: function () { return Date.now(); },
+    notify: function (text) {
+      try {
+        chrome.notifications.create({
+          type: "basic",
+          iconUrl: "icons/icon48.png",
+          title: "FlowGet",
+          message: String(text)
+        });
+      } catch (_) { /* notifications are optional */ }
+    }
+  });
+  return runtime;
+}
+
+async function refreshSettings() {
+  var rt = runtimeNow();
+  await rt.init();
+  try {
+    var answer = await sendNative({ action: "get_settings" });
+    if (answer && answer.settings) {
+      await rt.setSettings(answer.settings);
+    }
+  } catch (_) {
+    // The app is closed: the cached settings stay in use.
+  }
+  return rt.settings;
+}
+
+/* ------------------------------------------------------------- the takeover */
+
+/**
+ * A download the browser started. The browser copy is cancelled *before* any
+ * `await`, so a fast file cannot finish first and be downloaded twice.
+ */
+function onDownloadCreated(item) {
+  if (!item || !item.url) return;
+  if (item.byExtensionId === chrome.runtime.id) return;
+  var rt = runtimeNow();
+  var decision = rt.shouldCapture(item);
+  if (!decision.capture) return;
+
+  // 1. stop the browser copy immediately (synchronous, no await above this).
+  try { chrome.downloads.cancel(item.id); } catch (_) {}
+  try { chrome.downloads.erase({ id: item.id }); } catch (_) {}
+
+  // 2. hand the link to the app, with everything the session has.
+  var capture = FG.buildCapture({
+    url: item.finalUrl || item.url,
+    filename: item.filename || "",
+    referrer: item.referrer || "",
+    pageUrl: item.referrer || "",
+    contentType: item.mime || "",
+    contentLength: item.fileSize || item.totalBytes || 0,
+    isMedia: decision.isMedia,
+    stream: decision.stream ? { kind: decision.stream, manifestUrl: item.finalUrl || item.url } : null,
+    via: "downloads",
+    captureId: FG.makeCaptureId(item.url, item.id)
+  });
+  rt.enqueue(capture).then(function () {
+    if (rt.settings.notifyComplete) notifyCaptured(capture);
+  }).catch(function () {});
+}
+
+function notifyCaptured(capture) {
+  var name = capture.filename || capture.url;
+  showBadge("ok");
+  try {
+    chrome.notifications.create({
+      type: "basic",
+      iconUrl: "icons/icon48.png",
+      title: "FlowGet",
+      message: "Captured: " + name
+    });
+  } catch (_) {}
+}
+
+function showBadge(kind) {
+  if (!chrome.action && !chrome.browserAction) return;
+  var target = chrome.action || chrome.browserAction;
+  var text = kind === "ok" ? "\u2713" : "!";
+  var color = kind === "ok" ? "#2c8b5a" : "#c03a2e";
+  try {
+    target.setBadgeBackgroundColor({ color: color });
+    target.setBadgeText({ text: text });
+    setTimeout(function () { target.setBadgeText({ text: "" }); }, 3000);
+  } catch (_) {}
+}
+
+/* --------------------------------------------------------------- menus */
+
+function buildMenus() {
+  var rt = runtimeNow();
+  var s = rt.settings;
+  try { chrome.contextMenus.removeAll(); } catch (_) {}
+  if (s.menuDownload) {
+    chrome.contextMenus.create({ id: "fg-link", title: "Download link with FlowGet", contexts: ["link"] });
+  }
+  if (s.media) {
+    chrome.contextMenus.create({ id: "fg-media", title: "Download this video with FlowGet", contexts: ["video", "audio", "page"] });
+  }
+  chrome.contextMenus.create({ id: "fg-open", title: "Open FlowGet", contexts: ["page"] });
+}
+
+function onMenuClicked(info, tab) {
+  if (info.menuItemId === "fg-link" && info.linkUrl) {
+    captureUrl(info.linkUrl, tab, { force: true, via: "menu" });
+    return;
+  }
+  if (info.menuItemId === "fg-media" && tab && tab.id != null) {
+    captureMediaOfTab(tab.id);
+    return;
+  }
+  if (info.menuItemId === "fg-open") {
+    openApp();
+  }
+}
+
+/* --------------------------------------------------------- capture helpers */
+
+async function captureUrl(url, tab, options) {
+  var opts = options || {};
+  var rt = runtimeNow();
+  if (!url || !/^https?:/i.test(url)) {
+    return { ok: false, message: "not a web link" };
+  }
+  var decision = rt.shouldCapture({ url: url }, { force: opts.force === true });
+  var capture = FG.buildCapture({
+    url: url,
+    filename: opts.filename || (FG.fileExtension(url) ? nameFromUrl(url) : ""),
+    referrer: opts.referrer || (tab && tab.url) || "",
+    pageUrl: (tab && tab.url) || "",
+    contentType: opts.contentType || "",
+    contentLength: opts.contentLength || 0,
+    isMedia: !!opts.isMedia || decision.isMedia,
+    stream: opts.stream || null,
+    pair: opts.pair || null,
+    via: opts.via || "api",
+    captureId: FG.makeCaptureId(url)
+  });
+  var queued = await rt.enqueue(capture);
+  var flushed = await rt.flush();
+  var delivered = flushed.delivered > 0 || queued.reason === "taken";
+  return {
+    ok: delivered,
+    queued: queued.queued,
+    capture_id: capture.capture_id,
+    duplicate: queued.reason === "taken" || queued.reason === "in-queue",
+    message: delivered ? "" : "the app did not take the link"
+  };
+}
+
+function nameFromUrl(url) {
+  try {
+    var name = decodeURIComponent(new URL(url).pathname.split("/").pop() || "");
+    return name || "download.bin";
+  } catch (_) {
+    return "download.bin";
+  }
+}
+
+async function captureMediaOfTab(tabId) {
+  var media = [];
+  try {
+    var answer = await chrome.tabs.sendMessage(tabId, { action: "getMedia" });
+    if (answer && Array.isArray(answer.items)) media = answer.items;
+  } catch (_) { /* no content script on that page */ }
+
+  if (!media.length) {
+    var tab = await new Promise(function (resolve) { chrome.tabs.get(tabId, resolve); });
+    if (tab && tab.url && /youtube\.com\/watch/i.test(tab.url)) {
+      var resolved = await resolveYouTube(tab.url);
+      if (resolved) {
+        return captureUrl(resolved.pair.videoUrl, tab, {
+          force: true, isMedia: true, via: "youtube", pair: resolved.pair, filename: resolved.name
+        });
+      }
+    }
+    showBadge("!");
+    return { ok: false, message: "no video found on this page" };
+  }
+  var first = media[0];
+  var tabInfo = await new Promise(function (resolve) { chrome.tabs.get(tabId, resolve); });
+  return captureUrl(first.url, tabInfo, {
+    force: true,
+    isMedia: true,
+    via: "panel",
+    filename: first.filename || "",
+    stream: first.stream || null,
+    pair: first.pair || null
+  });
+}
+
+/* --------------------------------------------------------------- YouTube  */
+
+/**
+ * Reads the watch page and returns the best formats that carry a plain URL.
+ * Formats that only carry `signatureCipher` need the player script to be
+ * deciphered; those are reported as unsupported instead of being downloaded
+ * broken.
+ */
+async function resolveYouTube(watchUrl) {
+  try {
+    var response = await fetch(watchUrl, { credentials: "include" });
+    var html = await response.text();
+    var match = html.match(/ytInitialPlayerResponse\s*=\s*(\{.+?\})\s*;\s*(?:var|<\/script>)/s);
+    if (!match) return null;
+    var data = JSON.parse(match[1]);
+    var streaming = data.streamingData || {};
+    var formats = (streaming.formats || []).filter(function (f) { return f && f.url; });
+    var adaptive = (streaming.adaptiveFormats || []).filter(function (f) { return f && f.url; });
+    var title = (data.videoDetails && data.videoDetails.title) || "video";
+    var safe = title.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 100);
+
+    if (formats.length) {
+      var best = formats.sort(function (a, b) { return (b.height || 0) - (a.height || 0); })[0];
+      return { pair: { videoUrl: best.url, audioUrl: "", name: safe }, name: safe + ".mp4" };
+    }
+    var videos = adaptive.filter(function (f) { return String(f.mimeType || "").indexOf("video/") === 0; });
+    var audios = adaptive.filter(function (f) { return String(f.mimeType || "").indexOf("audio/") === 0; });
+    if (!videos.length || !audios.length) return null;
+    videos.sort(function (a, b) { return (b.height || 0) - (a.height || 0); });
+    audios.sort(function (a, b) { return (b.bitrate || 0) - (a.bitrate || 0); });
+    return {
+      pair: { videoUrl: videos[0].url, audioUrl: audios[0].url, name: safe },
+      name: safe + ".mp4"
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+/* ------------------------------------------------------------------- app  */
+
+async function openApp() {
+  try {
+    await sendNative({ action: "show" });
+    return true;
+  } catch (err) {
+    chrome.tabs.create({ url: "https://github.com/zougar99/flowget" });
+    return false;
+  }
+}
+
+async function appStatus() {
+  try {
+    var answer = await sendNative({ action: "status" });
+    connected = !!(answer && answer.status === "ok");
+    return { running: connected, answer: answer };
+  } catch (err) {
+    connected = false;
+    lastError = String(err.message || err);
+    return { running: false, answer: null, error: lastError };
+  }
+}
+
+/* -------------------------------------------------------------- lifecycle */
+
+async function start() {
+  var rt = runtimeNow();
+  await rt.init();
+  await refreshSettings();
+  buildMenus();
+  // A periodic flush keeps a capture that arrived while the app was closed.
+  try {
+    if (chrome.alarms) {
+      chrome.alarms.create("fg-flush", { periodInMinutes: 1 });
+    }
+  } catch (_) {}
+  rt.flush().catch(function () {});
+}
+
+chrome.runtime.onInstalled.addListener(function () { start(); });
+chrome.runtime.onStartup.addListener(function () { start(); });
+if (chrome.alarms) {
+  chrome.alarms.onAlarm.addListener(function (alarm) {
+    if (alarm && alarm.name === "fg-flush") runtimeNow().flush().catch(function () {});
+  });
+}
+chrome.downloads.onCreated.addListener(onDownloadCreated);
+chrome.contextMenus.onClicked.addListener(onMenuClicked);
+
+chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
+  var action = message && message.action;
+  (async function () {
+    var rt = runtimeNow();
+    switch (action) {
+      case "status":
+        return appStatus();
+      case "getSettings":
+        return { settings: await refreshSettings() };
+      case "setSettings":
+        await rt.setSettings(message.settings || {});
+        await sendNative({ action: "set_settings", settings: message.settings || {} }).catch(function () {});
+        buildMenus();
+        return { ok: true, settings: rt.settings };
+      case "capture":
+        return captureUrl(message.url, sender && sender.tab, { force: true, via: "api", filename: message.filename });
+      case "captureMedia":
+        return captureMediaOfTab(sender && sender.tab ? sender.tab.id : message.tabId);
+      case "captureSelection": {
+        var urls = Array.isArray(message.urls) ? message.urls : [];
+        var added = 0;
+        for (var i = 0; i < urls.length; i++) {
+          var result = await captureUrl(urls[i], sender && sender.tab, { force: true, via: "selection" });
+          if (result.ok) added++;
+        }
+        return { ok: true, added: added, total: urls.length };
+      }
+      case "openApp":
+        return { ok: await openApp() };
+      case "list": {
+        try {
+          return await sendNative({ action: "list" });
+        } catch (err) {
+          return { status: "error", downloads: [], message: String(err.message || err) };
+        }
+      }
+      case "flush":
+        return rt.flush();
+      case "debug":
+        return { queue: rt.debug(), settings: rt.settings, connected: connected, error: lastError };
+      default:
+        return { ok: false, message: "unknown action: " + action };
+    }
+  })().then(function (result) {
+    sendResponse(result || { ok: true });
+  }).catch(function (err) {
+    sendResponse({ ok: false, message: String((err && err.message) || err) });
+  });
+  return true; // the answer is asynchronous
+});

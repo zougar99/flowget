@@ -131,8 +131,16 @@ fn handle_download(msg: &Value) -> Value {
     }
 
     // The id travels with the capture: if the command has to be queued as
-    // well, the app recognises it and does not add it twice.
-    let capture_id = inbox::new_capture_id();
+    // well, the app recognises it and does not add it twice. The id of the
+    // extension is kept when there is one (a capture retried over another
+    // transport must keep the same id, or the dedupe never matches).
+    let capture_id = msg
+        .get("capture_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(inbox::new_capture_id);
     let mut command = msg.clone();
     if let Some(object) = command.as_object_mut() {
         object.insert("capture_id".to_string(), json!(capture_id.clone()));
