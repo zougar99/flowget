@@ -179,6 +179,7 @@ pub fn downloads_from_browser(
             mirrors: Vec::new(),
             referrer: String::new(),
             user_agent: String::new(),
+            auth: String::new(),
         });
     }
     out

@@ -72,6 +72,8 @@ pub struct RequestProfile {
     pub cookies: String,
     /// The proxy ("host:port" or "http://host:port").
     pub proxy: String,
+    /// The login of the site ("user:password"), sent as a Basic header.
+    pub auth: String,
 }
 
 impl RequestProfile {
@@ -365,11 +367,47 @@ fn get_with_profile(
 ) -> ureq::Request {
     let request = get_with_referrer(agent, url, referrer);
     let cookies = profile.cookies.trim();
-    if cookies.is_empty() {
+    let request = if cookies.is_empty() {
         request
     } else {
         request.set("Cookie", cookies)
+    };
+    let auth = profile.auth.trim();
+    if auth.is_empty() {
+        request
+    } else {
+        request.set("Authorization", &basic_auth(auth))
     }
+}
+
+/// The `Authorization` header of a `user:password` login (Basic).
+fn basic_auth(credentials: &str) -> String {
+    format!("Basic {}", base64_encode(credentials.trim().as_bytes()))
+}
+
+/// Base64, the encoding of the Basic header.
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let bits = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[((bits >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((bits >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[((bits >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(bits & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 /// The agent that fetches the files. It carries the browser the app pretends
@@ -2947,6 +2985,88 @@ mod tests {
         // The same page around an extension that sits right after a character.
         assert!(floor_char_boundary("é", 1) == 0);
         assert!(ceil_char_boundary("é", 1) == 2);
+    }
+
+    #[test]
+    fn the_login_is_a_basic_header() {
+        // The RFC test vectors of base64.
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        // A login of the user, the way a server reads it.
+        assert_eq!(basic_auth("user:pass"), "Basic dXNlcjpwYXNz");
+        assert_eq!(basic_auth("  user:pass  "), "Basic dXNlcjpwYXNz");
+    }
+
+    /// A server that only answers with the right Basic login.
+    #[test]
+    fn a_site_that_needs_a_login_is_fetched_with_it() {
+        let body = sample_bytes(120 * 1024);
+        let served = body.clone();
+        let server = TestServer::start(move |_path, headers, stream| {
+            let authorised = headers.iter().any(|header| {
+                header
+                    .split_once(':')
+                    .map(|(name, value)| {
+                        name.eq_ignore_ascii_case("authorization")
+                            && value.trim() == "Basic dXNlcjpwYXNz"
+                    })
+                    .unwrap_or(false)
+            });
+            if !authorised {
+                respond(stream, "401 Unauthorized", &[], b"");
+                return;
+            }
+            match range_of(headers, served.len()) {
+                Some((start, end)) => respond(
+                    stream,
+                    "206 Partial Content",
+                    &[("Content-Range", format!("bytes {start}-{end}/{}", served.len()))],
+                    &served[start..=end],
+                ),
+                None => respond(stream, "200 OK", &[], &served),
+            }
+        });
+        // Without the login the download fails with the sentence of a refusal.
+        let refused_dir = test_dir("auth-refused");
+        let refused = task_in(&refused_dir, server.url("/file.bin"));
+        let (rt, handle) = spawn(
+            refused.clone(),
+            EngineOptions {
+                connections: 1,
+                ..Default::default()
+            },
+        );
+        let live = wait_done(&rt, 20);
+        let _ = handle.join();
+        assert_eq!(live.status, LiveStatus::Error);
+        assert!(
+            live.error.unwrap_or_default().contains("refused"),
+            "the message says the server refused"
+        );
+        let _ = fs::remove_dir_all(&refused_dir);
+
+        // With it, the file arrives.
+        let dir = test_dir("auth-ok");
+        let task = task_in(&dir, server.url("/file.bin"));
+        let (rt, handle) = spawn(
+            task.clone(),
+            EngineOptions {
+                connections: 2,
+                profile: RequestProfile {
+                    auth: "user:pass".to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let live = wait_done(&rt, 20);
+        let _ = handle.join();
+        assert_eq!(live.status, LiveStatus::Complete, "{:?}", live.error);
+        assert_eq!(fs::read(task.path()).expect("the file"), body);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

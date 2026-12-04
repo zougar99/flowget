@@ -372,6 +372,9 @@ pub struct Download {
     /// the one of the settings".
     #[serde(default)]
     pub user_agent: String,
+    /// The login of the site ("user:password"), sent as a Basic header.
+    #[serde(default)]
+    pub auth: String,
 }
 
 impl Download {

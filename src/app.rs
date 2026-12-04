@@ -614,6 +614,8 @@ struct FileInfoForm {
     scheduled_at: Option<i64>,
     /// The cookies that are sent with the request.
     cookies: String,
+    /// The login of the site ("user:password"), sent as a Basic header.
+    auth: String,
     /// The name of the file is built from this template.
     name_template: String,
     /// The other addresses of the same file (the mirrors).
@@ -650,6 +652,7 @@ impl Default for FileInfoForm {
             stop_at_bytes: None,
             scheduled_at: None,
             cookies: String::new(),
+            auth: String::new(),
             name_template: String::new(),
             mirrors: String::new(),
             tab: FileInfoTab::File,
@@ -693,7 +696,7 @@ impl FileInfoForm {
             stop_at_bytes: d.stop_at_bytes,
             scheduled_at: d.scheduled_at,
             cookies: d.cookies.clone(),
-
+            auth: d.auth.clone(),
             name_template: d.name_template.clone(),
             mirrors: d.mirrors.join("\n"),
             tab: FileInfoTab::File,
@@ -1122,6 +1125,8 @@ struct AddOverrides {
     total_bytes: Option<u64>,
     /// The user agent of the browser that captured the link.
     user_agent: Option<String>,
+    /// The login of the site ("user:password"), when the address was given one.
+    auth: Option<String>,
 }
 
 impl FlowGetApp {
@@ -1709,6 +1714,7 @@ impl FlowGetApp {
                 },
                 cookies: task.cookies.clone(),
                 proxy: self.prefs.proxy.clone(),
+                auth: task.auth.clone(),
             },
             stop_at_bytes: task.stop_at_bytes,
         };
@@ -2096,6 +2102,7 @@ impl FlowGetApp {
             },
             cookies: d.cookies.clone(),
             proxy: self.prefs.proxy.clone(),
+            auth: d.auth.clone(),
         }
     }
 
@@ -2370,6 +2377,8 @@ impl FlowGetApp {
             // And the browser it came from, so the fetch looks like the one
             // that captured the link.
             user_agent: overrides.user_agent.clone().unwrap_or_default(),
+            // The login of a site, when a command gave one.
+            auth: overrides.auth.clone().unwrap_or_default(),
             // Remember which name template was used for this download.
             name_template: self.prefs.name_template.clone(),
             ..Default::default()
@@ -3734,7 +3743,7 @@ impl FlowGetApp {
             .get("content_length")
             .and_then(|v| v.as_u64())
             .filter(|size| *size > 0);
-        let overrides = AddOverrides { folder, mirrors, category, custom_category, queue, cookies, referrer: None, total_bytes, user_agent: None };
+        let overrides = AddOverrides { folder, mirrors, category, custom_category, queue, cookies, referrer: None, total_bytes, user_agent: None, auth: None };
         let mut overrides = overrides;
         // The browser that captured the link: its user agent is sent with the
         // request, so a site that only answers to that browser still answers.
@@ -3742,6 +3751,12 @@ impl FlowGetApp {
             .str_field("user_agent")
             .map(str::trim)
             .filter(|agent| !agent.is_empty())
+            .map(str::to_string);
+        // A login given with the command ("user:password").
+        overrides.auth = request
+            .str_field("auth")
+            .map(str::trim)
+            .filter(|login| !login.is_empty())
             .map(str::to_string);
         match self.add_link(&url, &filename, &referrer, &capture_id, ask, overrides) {
             Ok(id) => {
@@ -7146,6 +7161,17 @@ impl FlowGetApp {
                             );
                             ui.end_row();
 
+                            // --- the login of the site --------------------------
+                            ui.label(
+                                RichText::new("Login").size(11.0).color(muted_color()),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.auth)
+                                    .hint_text("user:password (Basic)")
+                                    .desired_width(330.0),
+                            );
+                            ui.end_row();
+
                             // --- the name of the file ---------------------------
                             ui.label(
                                 RichText::new("Name template").size(11.0).color(muted_color()),
@@ -7378,6 +7404,7 @@ impl FlowGetApp {
             row.d.stop_at_bytes = form.stop_at_bytes;
             row.d.scheduled_at = form.scheduled_at;
             row.d.cookies = form.cookies.trim().to_string();
+    row.d.auth = form.auth.trim().to_string();
             row.d.name_template = form.name_template.trim().to_string();
             // The other addresses of the same file (the mirrors).
             row.d.mirrors = form
