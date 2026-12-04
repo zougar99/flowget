@@ -398,6 +398,106 @@ fn build_agent(read_timeout: u64) -> ureq::Agent {
     build_agent_with(read_timeout, &RequestProfile::default())
 }
 
+/// The agent of the download requests: the redirects are followed by hand, so
+/// the cookies of the session survive them.
+fn build_agent_manual(read_timeout: u64, profile: &RequestProfile) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+        .timeout_read(Duration::from_secs(read_timeout))
+        .redirects(0)
+        .user_agent(&profile.agent());
+    let proxy = profile.proxy.trim();
+    if !proxy.is_empty() {
+        let address = if proxy.starts_with("http://") || proxy.starts_with("https://") {
+            proxy.to_string()
+        } else {
+            format!("http://{proxy}")
+        };
+        if let Ok(proxy) = ureq::Proxy::new(&address) {
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder.build()
+}
+
+/// Why a download request failed.
+///
+/// `ureq` cannot be asked to build one of these (its fields are private), and
+/// the caller needs the status, the `Retry-After` and the `Content-Range` of
+/// the answer: a small enum of our own keeps all three.
+enum FetchError {
+    Status {
+        code: u16,
+        retry_after: Option<u64>,
+        content_range_total: Option<u64>,
+    },
+    Transport(String),
+}
+
+/// A GET that follows the redirects itself.
+///
+/// `ureq` drops the `Cookie` header on every redirect (so a session is not
+/// leaked to another host), but a CDN that hands the file over after a `302`
+/// needs that cookie. The referrer and the byte range are re-applied on every
+/// hop for the same reason.
+fn fetch_following(
+    agent: &ureq::Agent,
+    url: &str,
+    referrer: &str,
+    profile: &RequestProfile,
+    range: Option<&str>,
+) -> Result<ureq::Response, FetchError> {
+    let mut current = url.to_string();
+    for _ in 0..10 {
+        let mut request = get_with_profile(agent, &current, referrer, profile);
+        if let Some(range) = range {
+            request = request.set("Range", range);
+        }
+        match request.call() {
+            Ok(response) => {
+                if is_redirect(response.status()) {
+                    if let Some(next) = redirect_target(&response, &current) {
+                        current = next;
+                        continue;
+                    }
+                }
+                return Ok(response);
+            }
+            Err(ureq::Error::Status(code, response)) => {
+                if is_redirect(code) {
+                    if let Some(next) = redirect_target(&response, &current) {
+                        current = next;
+                        continue;
+                    }
+                }
+                return Err(FetchError::Status {
+                    code,
+                    retry_after: response.header("Retry-After").and_then(retry_after_seconds),
+                    content_range_total: response
+                        .header("Content-Range")
+                        .and_then(parse_content_range_total),
+                });
+            }
+            Err(ureq::Error::Transport(t)) => {
+                return Err(FetchError::Transport(t.to_string()));
+            }
+        }
+    }
+    Err(FetchError::Transport("Too many redirects.".to_string()))
+}
+
+fn is_redirect(code: u16) -> bool {
+    matches!(code, 301 | 302 | 303 | 307 | 308)
+}
+
+fn redirect_target(response: &ureq::Response, current: &str) -> Option<String> {
+    let location = response.header("Location")?.trim();
+    if location.is_empty() {
+        return None;
+    }
+    resolve_url(&origin_of(current), current, location)
+}
+
 pub fn spawn(
     task: Download,
     options: EngineOptions,
@@ -578,29 +678,29 @@ pub struct Probe {
     pub filename: Option<String>,
 }
 
+/// The sentence a failed fetch gives the user.
+fn fetch_message(error: FetchError, prefix: &str) -> String {
+    match error {
+        FetchError::Status { code, .. } => match code {
+            404 => "The file was not found on the server (404).".to_string(),
+            401 | 403 => "The server refused access to this file.".to_string(),
+            416 => "The server cannot continue this partial download.".to_string(),
+            _ => format!("The server answered with an error ({code})."),
+        },
+        FetchError::Transport(message) => {
+            format!("{prefix}: {}", friendly_transport(&message))
+        }
+    }
+}
+
 pub fn probe(
     url: &str,
     referrer: &str,
     profile: &RequestProfile,
 ) -> Result<Probe, String> {
-    let agent = build_agent_with(NO_PROGRESS_TIMEOUT_SECS, profile);
-    let response = get_with_profile(&agent, url, referrer, profile)
-        .set("Range", "bytes=0-0")
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(code, _) => {
-                if code == 404 {
-                    "The file was not found on the server (404).".to_string()
-                } else if code == 401 || code == 403 {
-                    "The server refused access to this file.".to_string()
-                } else {
-                    format!("The server answered with an error ({code}).")
-                }
-            }
-            ureq::Error::Transport(t) => {
-                format!("Could not reach the server: {}", friendly_transport(&t.to_string()))
-            }
-        })?;
+    let agent = build_agent_manual(NO_PROGRESS_TIMEOUT_SECS, profile);
+    let response = fetch_following(&agent, url, referrer, profile, Some("bytes=0-0"))
+        .map_err(|error| fetch_message(error, "Could not reach the server"))?;
 
     let status = response.status();
     let total = if status == 206 {
@@ -773,14 +873,8 @@ fn fetch_text(
     referrer: &str,
     profile: &RequestProfile,
 ) -> Result<String, String> {
-    let response = get_with_profile(agent, url, referrer, profile)
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(code, _) => format!("The server answered with an error ({code})."),
-            ureq::Error::Transport(t) => {
-                format!("Could not open the playlist: {}", friendly_transport(&t.to_string()))
-            }
-        })?;
+    let response = fetch_following(agent, url, referrer, profile, None)
+        .map_err(|error| fetch_message(error, "Could not open the playlist"))?;
     let mut text = String::new();
     response
         .into_reader()
@@ -793,7 +887,7 @@ fn fetch_text(
 /// Downloads an HLS stream: the playlist is read, the segments are fetched and
 /// joined into one file.
 fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
-    let agent = build_agent_with(NO_PROGRESS_TIMEOUT_SECS, &options.profile);
+    let agent = build_agent_manual(NO_PROGRESS_TIMEOUT_SECS, &options.profile);
 
     let mut playlist = match fetch_text(&agent, &task.url, task.referrer(), &options.profile) {
         Ok(text) => crate::hls::parse(&text, &task.url),
@@ -922,6 +1016,9 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
             let next = &next;
             let downloaded = &downloaded;
             let failure = &failure;
+            // Every worker owns a copy: the request profile is small and the
+            // closure is `move`.
+            let profile = options.profile.clone();
             scope.spawn(move || {
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
@@ -932,7 +1029,14 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
                         break;
                     }
                     let part = part_path(target, index);
-                    match download_hls_segment(&agent, &segments[index], &part, rt, referrer) {
+                    match download_hls_segment(
+                        &agent,
+                        &segments[index],
+                        &part,
+                        rt,
+                        referrer,
+                        &profile,
+                    ) {
                         Ok(size) => {
                             downloaded.fetch_add(size, Ordering::Relaxed);
                         }
@@ -1026,15 +1130,10 @@ fn download_hls_segment(
     part: &Path,
     rt: &Arc<TaskRuntime>,
     referrer: &str,
+    profile: &RequestProfile,
 ) -> Result<u64, String> {
-    let response = get_with_referrer(agent, url, referrer)
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(code, _) => format!("A segment failed with the error {code}."),
-            ureq::Error::Transport(t) => {
-                format!("A segment could not be fetched: {}", friendly_transport(&t.to_string()))
-            }
-        })?;
+    let response = fetch_following(agent, url, referrer, profile, None)
+        .map_err(|error| fetch_message(error, "A segment could not be fetched"))?;
     let size = response
         .header("Content-Length")
         .and_then(|v| v.trim().parse::<u64>().ok())
@@ -1072,11 +1171,9 @@ fn probe_ranges(
     referrer: &str,
     profile: &RequestProfile,
 ) -> Result<RangeProbe, String> {
-    let agent = build_agent_with(NO_PROGRESS_TIMEOUT_SECS, profile);
-    let response = get_with_profile(&agent, url, referrer, profile)
-        .set("Range", "bytes=0-0")
-        .call()
-        .map_err(|e| e.to_string())?;
+    let agent = build_agent_manual(NO_PROGRESS_TIMEOUT_SECS, profile);
+    let response = fetch_following(&agent, url, referrer, profile, Some("bytes=0-0"))
+        .map_err(|error| fetch_message(error, "Could not reach the server"))?;
     let status = response.status();
     let total = if status == 206 {
         response
@@ -1317,10 +1414,9 @@ fn download_segment(
             return Ok(());
         }
         let start = range.start + have;
-        let agent = build_agent_with(NO_PROGRESS_TIMEOUT_SECS, profile);
-        let response = get_with_profile(&agent, url, referrer, profile)
-            .set("Range", &format!("bytes={start}-{}", range.end))
-            .call();
+        let agent = build_agent_manual(NO_PROGRESS_TIMEOUT_SECS, profile);
+        let range_header = format!("bytes={start}-{}", range.end);
+        let response = fetch_following(&agent, url, referrer, profile, Some(&range_header));
 
         match response {
             Ok(response) => {
@@ -1399,11 +1495,11 @@ fn download_segment(
                     ));
                 }
             }
-            Err(ureq::Error::Status(code, response)) => {
-                let wait = response
-                    .header("Retry-After")
-                    .and_then(retry_after_seconds)
-                    .map(|seconds| Duration::from_secs(seconds.min(300)));
+            Err(FetchError::Status {
+                code,
+                retry_after,
+                ..
+            }) => {
                 let retryable = code == 408 || code == 429 || code >= 500;
                 if !retryable || attempts >= MAX_RECONNECT_RETRIES {
                     return Err(match code {
@@ -1415,10 +1511,14 @@ fn download_segment(
                 }
                 attempts += 1;
                 // A server that says how long to wait is obeyed (capped).
-                thread::sleep(wait.unwrap_or_else(|| retry_delay(attempts)));
+                thread::sleep(
+                    retry_after
+                        .map(|seconds| Duration::from_secs(seconds.min(300)))
+                        .unwrap_or_else(|| retry_delay(attempts)),
+                );
             }
-            Err(ureq::Error::Transport(t)) => {
-                last_problem = format!("Connection lost: {}", friendly_transport(&t.to_string()));
+            Err(FetchError::Transport(message)) => {
+                last_problem = format!("Connection lost: {}", friendly_transport(&message));
                 if attempts >= MAX_RECONNECT_RETRIES {
                     return Err(last_problem.clone());
                 }
@@ -1562,24 +1662,32 @@ fn run_single(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
         }
     }
 
-    let agent = build_agent_with(NO_PROGRESS_TIMEOUT_SECS, &options.profile);
-    let mut request = get_with_profile(&agent, &task.url, task.referrer(), &options.profile);
-    if offset > 0 {
-        request = request.set("Range", &format!("bytes={offset}-"));
-    }
+    let agent = build_agent_manual(NO_PROGRESS_TIMEOUT_SECS, &options.profile);
+    let range = if offset > 0 {
+        Some(format!("bytes={offset}-"))
+    } else {
+        None
+    };
 
-    let response = match request.call() {
+    let response = match fetch_following(
+        &agent,
+        &task.url,
+        task.referrer(),
+        &options.profile,
+        range.as_deref(),
+    ) {
         Ok(r) => r,
-        Err(ureq::Error::Status(code, response)) => {
+        Err(FetchError::Status {
+            code,
+            content_range_total,
+            ..
+        }) => {
             // 416 means the server has no byte at that position. When its
             // Content-Range says the file ends exactly there, the file is
             // already whole: the app was killed after the last byte and before
             // the state was written.
             if code == 416 {
-                if let Some(total) = response
-                    .header("Content-Range")
-                    .and_then(parse_content_range_total)
-                {
+                if let Some(total) = content_range_total {
                     if offset >= total {
                         update_live(rt, |p| {
                             p.status = LiveStatus::Complete;
@@ -1606,8 +1714,8 @@ fn run_single(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
             });
             return;
         }
-        Err(ureq::Error::Transport(t)) => {
-            let message = format!("Could not connect: {}", friendly_transport(&t.to_string()));
+        Err(FetchError::Transport(message)) => {
+            let message = format!("Could not connect: {}", friendly_transport(&message));
             update_live(rt, |p| {
                 p.status = LiveStatus::Error;
                 p.error = Some(message);
