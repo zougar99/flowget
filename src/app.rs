@@ -525,6 +525,8 @@ enum RowMenu {
     Remove,
     /// Re-probe the address and re-queue a failed/paused download.
     RefreshAddress,
+    /// The transfer window of that download (its own progress dialog).
+    TransferWindow,
 }
 
 /// The pages of the preferences window.
@@ -992,6 +994,8 @@ pub struct FlowGetApp {
     notices_seen: usize,
     /// The activity window is open.
     show_notices: bool,
+    /// The download whose transfer window (its own progress dialog) is open.
+    transfer_id: Option<u64>,
     demo: bool,
     screenshot: Option<Screenshot>,
     clipboard: ClipboardMonitor,
@@ -1237,6 +1241,8 @@ impl FlowGetApp {
         } else {
             View::Downloads
         };
+        // The transfer window can be opened right away (screenshots).
+        let wanted_transfer = wanted == "transfer";
         // The jobs of the background (the fingerprint, the archives) give
         // their result back through this channel.
         let (jobs_tx, jobs_rx) = std::sync::mpsc::channel::<Job>();
@@ -1304,6 +1310,7 @@ impl FlowGetApp {
             notices: VecDeque::new(),
             notices_seen: 0,
             show_notices: false,
+            transfer_id: None,
             demo,
             screenshot: screenshot_path.map(|path| Screenshot {
                 path,
@@ -1360,9 +1367,25 @@ impl FlowGetApp {
                     at: Instant::now() - Duration::from_secs(40 + index as u64 * 55),
                 });
             }
+            // A download that is running, with its pieces, so the transfer
+            // window can be photographed.
+            if let Some(row) = app.rows.first_mut() {
+                let total = row.d.total_bytes.max(1);
+                let part = total / 8;
+                row.segments = (0..8u64)
+                    .map(|index| engine::SegmentState {
+                        start: index * part,
+                        len: part,
+                        done: part * 3 / 4,
+                    })
+                    .collect();
+            }
         }
         // Check for a new version when the window opens. A screenshot / demo
         // run must not touch the network.
+        if wanted_transfer {
+            app.transfer_id = app.rows.first().map(|row| row.d.id);
+        }
         if !demo && app.prefs.updates.check_on_start {
             app.start_update_check();
         }
@@ -1706,10 +1729,15 @@ impl FlowGetApp {
         row.handle = Some(handle);
         // A fresh start clears any pending pause request.
         row.pause_requested = false;
+        let row_id = row.d.id;
         row.d.status = Status::Downloading;
         row.d.speed = 0.0;
         row.d.error = None;
         self.dirty = true;
+        // The progress window of the download, the way IDM shows it.
+        if self.prefs.show_transfer_window {
+            self.transfer_id = Some(row_id);
+        }
     }
 
     fn pump(&mut self) {
@@ -3779,7 +3807,7 @@ impl FlowGetApp {
             filename,
             description: String::new(),
             category,
-            start_now: self.prefs.auto_start && !ask,
+            start_now: self.prefs.auto_start && (!ask || self.prefs.start_while_asking),
             quiet: true,
         }, overrides)?;
         // The id of the capture is kept, so a capture that arrives twice is
@@ -5708,6 +5736,7 @@ impl FlowGetApp {
                     }
                 }
                 RowMenu::FileInfo => self.open_file_info(id),
+                RowMenu::TransferWindow => self.transfer_id = Some(id),
                 RowMenu::MoveUp => self.move_row(id, -1),
                 RowMenu::MoveDown => self.move_row(id, 1),
                 RowMenu::MoveTop => self.move_to_top(id),
@@ -5754,6 +5783,209 @@ impl FlowGetApp {
         self.draw_remove_dialog(ctx);
         self.draw_link_prompt(ctx);
         self.draw_notices(ctx);
+        self.draw_transfer_window(ctx);
+    }
+
+    /// The transfer window: the progress of one download with its connections,
+    /// the way the progress dialog of IDM looks.
+    fn draw_transfer_window(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.transfer_id else {
+            return;
+        };
+        let Some(index) = self.index_of(id) else {
+            self.transfer_id = None;
+            return;
+        };
+        let d = self.rows[index].d.clone();
+        let segments = self.rows[index].segments.clone();
+        let theme = self.prefs.theme;
+        let mut open = true;
+        let mut close_clicked = false;
+        let mut toggle = false;
+        let mut folder = false;
+        let mut remove = false;
+        let mut open_file = false;
+        let complete = d.status == Status::Complete;
+        egui::Window::new("Transfer")
+            .frame(egui::Frame::window(&ctx.style()).fill(card_fill(theme)))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(540.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(&d.filename)
+                        .size(13.5)
+                        .strong()
+                        .color(text_color()),
+                );
+                ui.label(RichText::new(&d.url).size(10.0).color(muted_color()));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let color = status_color(d.status);
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 4.0, color);
+                    ui.label(RichText::new(d.status.label()).size(11.5).color(color));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(engine::describe_size(
+                                d.downloaded_bytes,
+                                d.total_bytes,
+                            ))
+                            .size(11.0)
+                            .color(muted_color()),
+                        );
+                    });
+                });
+                ui.add_space(5.0);
+                let (bar, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 12.0),
+                    Sense::hover(),
+                );
+                paint_progress(
+                    ui.painter(),
+                    bar,
+                    d.fraction(),
+                    d.status,
+                    12.0,
+                    theme,
+                    ui.input(|input| input.time) as f32,
+                );
+                // The map of the pieces, as the connections draw it.
+                if segments.len() > 1 {
+                    let (map, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 18.0),
+                        Sense::hover(),
+                    );
+                    paint_segment_map(ui.painter(), map, &segments);
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format_speed(d.speed)).size(11.0).color(
+                            if d.status == Status::Downloading {
+                                ACCENT
+                            } else {
+                                muted_color()
+                            },
+                        ),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "| {} left",
+                            d.eta_seconds()
+                                .map(format_eta)
+                                .unwrap_or_else(|| "-".to_string())
+                        ))
+                        .size(11.0)
+                        .color(muted_color()),
+                    );
+                    ui.label(
+                        RichText::new(format!("| {} part(s)", segments.len().max(1)))
+                            .size(11.0)
+                            .color(muted_color()),
+                    );
+                });
+                // The table of the connections: N., downloaded, info.
+                if segments.len() > 1 {
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(150.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            egui::Grid::new("transfer_connections")
+                                .num_columns(3)
+                                .spacing([16.0, 3.0])
+                                .show(ui, |ui| {
+                                    for header in ["N.", "Downloaded", "Info"] {
+                                        ui.label(
+                                            RichText::new(header)
+                                                .size(9.5)
+                                                .color(muted_color()),
+                                        );
+                                    }
+                                    ui.end_row();
+                                    for (number, segment) in segments.iter().enumerate() {
+                                        ui.label(
+                                            RichText::new(format!("{}", number + 1))
+                                                .size(10.5)
+                                                .color(text_color()),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} / {}",
+                                                short_bytes(segment.done),
+                                                short_bytes(segment.len)
+                                            ))
+                                            .size(10.5)
+                                            .color(text_color()),
+                                        );
+                                        let info = if segment.len > 0
+                                            && segment.done >= segment.len
+                                        {
+                                            "Complete"
+                                        } else if segment.done > 0 {
+                                            "Receiving data..."
+                                        } else {
+                                            "Connecting..."
+                                        };
+                                        ui.label(
+                                            RichText::new(info)
+                                                .size(10.5)
+                                                .color(muted_color()),
+                                        );
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if complete {
+                        if action_button(ui, "Open file", true, 104.0) {
+                            open_file = true;
+                        }
+                    } else {
+                        let running =
+                            matches!(d.status, Status::Downloading | Status::Queued);
+                        if action_button(ui, if running { "Pause" } else { "Resume" }, false, 96.0)
+                        {
+                            toggle = true;
+                        }
+                    }
+                    if action_button(ui, "Open folder", false, 110.0) {
+                        folder = true;
+                    }
+                    if action_button(ui, "Remove", false, 96.0) {
+                        remove = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if action_button(ui, "Close", false, 88.0) {
+                            close_clicked = true;
+                        }
+                    });
+                });
+            });
+        if toggle {
+            self.toggle_row(id);
+        }
+        if folder {
+            self.open_row_folder(id);
+        }
+        if remove {
+            self.confirm_remove = Some(id);
+        }
+        if open_file {
+            if let Some(index) = self.index_of(id) {
+                let path = self.rows[index].d.path();
+                if let Err(message) = engine::open_file(&path) {
+                    self.set_note(message);
+                }
+            }
+        }
+        if close_clicked || !open {
+            self.transfer_id = None;
+        }
     }
 
     /// The activity centre: the recent events of the app (captures, finished
@@ -7923,6 +8155,17 @@ impl FlowGetApp {
                         );
                         ui.add_space(6.0);
                         ui.checkbox(&mut prefs.auto_start, "Start queued downloads automatically");
+                        ui.add_space(4.0);
+                        // The IDM way: the details of the file are shown while
+                        // the bytes are already coming.
+                        ui.checkbox(
+                            &mut prefs.start_while_asking,
+                            "Start downloading while the File Info window is open",
+                        );
+                        ui.checkbox(
+                            &mut prefs.show_transfer_window,
+                            "Open the transfer window when a download starts",
+                        );
                         ui.add_space(4.0);
                         ui.checkbox(
                             &mut prefs.verify_checksum,
@@ -11069,6 +11312,10 @@ fn draw_download_row(
         }
         if ui.button("File info...").clicked() {
             menu = Some(RowMenu::FileInfo);
+            ui.close_menu();
+        }
+        if ui.button("Transfer window...").clicked() {
+            menu = Some(RowMenu::TransferWindow);
             ui.close_menu();
         }
         ui.separator();

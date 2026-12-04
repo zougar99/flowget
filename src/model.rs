@@ -689,6 +689,12 @@ pub struct Prefs {
     pub show_dashboard: bool,
     pub auto_organize: bool,
     pub dont_show_complete: bool,
+    /// A download starts while its "Download file info" window is open (the
+    /// way IDM does it): the window shows the details, the bytes are already
+    /// coming.
+    pub start_while_asking: bool,
+    /// The transfer window (the progress of one download) opens when it starts.
+    pub show_transfer_window: bool,
     pub scheduler: Scheduler,
     pub theme: Theme,
     /// The language of the window (French, Darija, Arabic, English).
@@ -765,6 +771,8 @@ impl Default for Prefs {
             show_dashboard: true,
             auto_organize: false,
             dont_show_complete: false,
+            start_while_asking: true,
+            show_transfer_window: true,
             scheduler: Scheduler::default(),
             theme: Theme::Light,
             locale: Locale::En,
