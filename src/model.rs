@@ -1265,11 +1265,33 @@ pub fn filename_from_url(url: &str) -> String {
             c => c,
         })
         .collect();
-    let cleaned = cleaned.trim_matches(['.', ' ']).to_string();
+    let cleaned = cleaned.trim().trim_matches(['.', ' ']).to_string();
     if cleaned.is_empty() {
         "download.bin".to_string()
     } else {
-        cleaned
+        avoid_reserved_name(cleaned)
+    }
+}
+
+/// Windows reserves `CON`, `PRN`, `AUX`, `NUL`, `COM1..9` and `LPT1..9` for the
+/// devices: a file with that name cannot be created, so it gets an underscore.
+fn avoid_reserved_name(name: String) -> String {
+    let stem = name.split('.').next().unwrap_or(&name).to_ascii_uppercase();
+    let reserved = match stem.as_str() {
+        "CON" | "PRN" | "AUX" | "NUL" => true,
+        other => {
+            let mut chars = other.chars();
+            let prefix: String = chars.by_ref().take(3).collect();
+            let rest: String = chars.collect();
+            (prefix == "COM" || prefix == "LPT")
+                && rest.len() == 1
+                && matches!(rest.as_str(), "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+        }
+    };
+    if reserved {
+        format!("_{name}")
+    } else {
+        name
     }
 }
 
@@ -1329,7 +1351,7 @@ pub fn sanitize_filename(name: &str) -> String {
     if cleaned.is_empty() || cleaned == "_" {
         String::new()
     } else {
-        cleaned
+        avoid_reserved_name(cleaned)
     }
 }
 
@@ -1671,6 +1693,19 @@ mod tests {
         assert_eq!(first.len(), 40);
         assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
         assert!(bridge_token_path().is_file());
+    }
+
+    #[test]
+    fn a_reserved_windows_name_is_made_usable() {
+        // A file called `con.zip` cannot be created on Windows.
+        assert_eq!(sanitize_filename("con.zip"), "_con.zip");
+        assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_filename("lpt1.bin"), "_lpt1.bin");
+        assert_eq!(sanitize_filename("com9"), "_com9");
+        // An ordinary name is left alone.
+        assert_eq!(sanitize_filename("com0.zip"), "com0.zip");
+        assert_eq!(sanitize_filename("console.zip"), "console.zip");
+        assert_eq!(filename_from_url("https://a.test/aux.bin"), "_aux.bin");
     }
 
     #[test]
