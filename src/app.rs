@@ -797,6 +797,56 @@ struct LinkPrompt {
     at: Instant,
 }
 
+/// Which page the main area shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    Downloads,
+    Dashboard,
+}
+
+/// What a line of the activity centre is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoticeKind {
+    Info,
+    Done,
+    Warn,
+    Error,
+}
+
+impl NoticeKind {
+    fn color(self) -> Color32 {
+        match self {
+            NoticeKind::Info => ACCENT,
+            NoticeKind::Done => GREEN,
+            NoticeKind::Warn => AMBER,
+            NoticeKind::Error => RED,
+        }
+    }
+}
+
+/// One line of the activity centre.
+struct Notice {
+    kind: NoticeKind,
+    text: String,
+    at: Instant,
+}
+
+/// Everything the dashboard shows, computed once per frame.
+struct DashData {
+    active: usize,
+    queued: usize,
+    finished: usize,
+    unfinished: usize,
+    total: u64,
+    speed: f64,
+    /// Size and count per category, biggest first.
+    categories: Vec<(Category, u64, usize)>,
+    /// The last events: kind, text, "3 minutes ago".
+    recent: Vec<(NoticeKind, String, String)>,
+    /// The biggest files of the list.
+    largest: Vec<(String, u64)>,
+}
+
 pub struct FlowGetApp {
     rows: Vec<Row>,
     prefs: Prefs,
@@ -879,6 +929,14 @@ pub struct FlowGetApp {
     last_history_pass: Instant,
     speed_history: VecDeque<f32>,
     last_sample: Instant,
+    /// Which page the main area shows (the list or the dashboard).
+    view: View,
+    /// The activity centre: the last things that happened, newest first.
+    notices: VecDeque<Notice>,
+    /// How many notices were already seen (the badge shows the rest).
+    notices_seen: usize,
+    /// The activity window is open.
+    show_notices: bool,
     demo: bool,
     screenshot: Option<Screenshot>,
     clipboard: ClipboardMonitor,
@@ -1107,6 +1165,12 @@ impl FlowGetApp {
         };
         let show_options = wanted == "preferences";
         let show_browser = wanted == "browser";
+        // The dashboard can be the page that is shown right away (screenshots).
+        let start_view = if wanted == "dashboard" {
+            View::Dashboard
+        } else {
+            View::Downloads
+        };
         // The jobs of the background (the fingerprint, the archives) give
         // their result back through this channel.
         let (jobs_tx, jobs_rx) = std::sync::mpsc::channel::<Job>();
@@ -1169,6 +1233,10 @@ impl FlowGetApp {
             last_history_pass: Instant::now() - Duration::from_secs(3600),
             speed_history,
             last_sample: Instant::now(),
+            view: start_view,
+            notices: VecDeque::new(),
+            notices_seen: 0,
+            show_notices: false,
             demo,
             screenshot: screenshot_path.map(|path| Screenshot {
                 path,
@@ -1209,6 +1277,23 @@ impl FlowGetApp {
             pending_start: None,
             last_tray: Instant::now() - Duration::from_secs(3),
         };
+        // The screenshots of the dashboard show a busy activity centre.
+        if demo {
+            let samples = [
+                (NoticeKind::Done, "product-showcase.mp4 finished"),
+                (NoticeKind::Info, "Captured archive-2024.zip"),
+                (NoticeKind::Warn, "nightly-build.iso retried once"),
+                (NoticeKind::Error, "wallpaper-pack.7z: the server refused access"),
+                (NoticeKind::Info, "Captured brand-kit.pdf"),
+            ];
+            for (index, (kind, text)) in samples.into_iter().enumerate() {
+                app.notices.push_back(Notice {
+                    kind,
+                    text: text.to_string(),
+                    at: Instant::now() - Duration::from_secs(40 + index as u64 * 55),
+                });
+            }
+        }
         // Check for a new version when the window opens. A screenshot / demo
         // run must not touch the network.
         if !demo && app.prefs.updates.check_on_start {
@@ -1295,7 +1380,31 @@ impl FlowGetApp {
         self.note_until = Some(Instant::now() + Duration::from_secs(7));
     }
 
-    fn visible_indices(&self) -> Vec<usize> {        let query = self.search.trim().to_ascii_lowercase();
+    /// Adds a line to the activity centre (the newest first).
+    ///
+    /// The list is kept in memory for the session and is capped, so a long
+    /// night of downloads cannot grow it without a bound.
+    fn notice(&mut self, kind: NoticeKind, text: impl Into<String>) {
+        self.notices.push_front(Notice {
+            kind,
+            text: text.into(),
+            at: Instant::now(),
+        });
+        while self.notices.len() > 60 {
+            self.notices.pop_back();
+        }
+        if self.notices_seen > self.notices.len() {
+            self.notices_seen = self.notices.len();
+        }
+    }
+
+    /// The notices the user has not opened the activity centre for.
+    fn unread_notices(&self) -> usize {
+        self.notices.len().saturating_sub(self.notices_seen)
+    }
+
+    fn visible_indices(&self) -> Vec<usize> {
+        let query = self.search.trim().to_ascii_lowercase();
         let mut indices: Vec<usize> = self
             .rows
             .iter()
@@ -2250,12 +2359,16 @@ impl FlowGetApp {
         // size of the files is quick, but it is not free).
         let read_segments = self.last_segments.elapsed() >= Duration::from_millis(200);
         let mut just_finished: Vec<u64> = Vec::new();
+        // The lines of the activity centre are collected here and added after
+        // the loop, so the rows are not borrowed twice.
+        let mut new_notices: Vec<(NoticeKind, String)> = Vec::new();
         for (index, row) in self.rows.iter_mut().enumerate() {
             let Some(rt) = row.rt.clone() else {
                 continue;
             };
             let live = rt.snapshot();
             let was_complete = row.d.status == Status::Complete;
+            let was_error = row.d.status == Status::Error;
             if read_segments {
                 row.segments = rt.segment_states();
             }
@@ -2297,6 +2410,10 @@ impl FlowGetApp {
                     // archive start now.
                     if !was_complete {
                         just_finished.push(row.d.id);
+                        new_notices.push((
+                            NoticeKind::Done,
+                            format!("{} finished", row.d.filename),
+                        ));
                         // Count + tray once per download, independent of the
                         // notification preference.
                         self.finished_count += 1;
@@ -2338,6 +2455,17 @@ impl FlowGetApp {
                     row.d.speed = 0.0;
                     row.d.error = live.error.clone();
                     row.pause_requested = false;
+                    // One line per failure, not one per poll.
+                    if !was_error {
+                        let reason = live
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "the download failed".to_string());
+                        new_notices.push((
+                            NoticeKind::Error,
+                            format!("{}: {reason}", row.d.filename),
+                        ));
+                    }
                     // The download is tried again a little later, when the
                     // user asked for it.
                     if self.prefs.auto_retry && row.d.retries < self.prefs.auto_retry_times {
@@ -2363,6 +2491,9 @@ impl FlowGetApp {
                     self.reap.push(handle);
                 }
             }
+        }
+        for (kind, text) in new_notices {
+            self.notice(kind, text);
         }
         // A restart that was waiting for the previous worker to stop runs now.
         if let Some(id) = self.pending_start.take() {
@@ -3454,6 +3585,7 @@ impl FlowGetApp {
                     .find(|r| r.d.id == id)
                     .map(|r| r.d.filename.clone())
                     .unwrap_or_default();
+                self.notice(NoticeKind::Info, format!("Captured {name}"));
                 serde_json::json!({
                     "status": "ok",
                     "action": "download",
@@ -4057,6 +4189,24 @@ impl FlowGetApp {
                                 .color(muted_color()),
                         )
                         .on_hover_text("Parallel connections used for each download");
+                        ui.add_space(10.0);
+                        let unread = self.unread_notices();
+                        let label = if unread > 0 {
+                            format!("Activity  ({unread})")
+                        } else {
+                            "Activity".to_string()
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(label).size(11.0))
+                                    .min_size(Vec2::new(0.0, 26.0)),
+                            )
+                            .on_hover_text("Notifications and the recent events")
+                            .clicked()
+                        {
+                            self.show_notices = true;
+                            self.notices_seen = self.notices.len();
+                        }
                     });
                 });
             });
@@ -4064,7 +4214,7 @@ impl FlowGetApp {
     }
 
     fn draw_insights(&self, ctx: &egui::Context) {
-        if !self.prefs.show_dashboard {
+        if !self.prefs.show_dashboard || self.view == View::Dashboard {
             return;
         }
         egui::TopBottomPanel::top("insights")
@@ -4131,9 +4281,311 @@ impl FlowGetApp {
             });
     }
 
+    /// The numbers the dashboard shows, computed once per frame.
+    fn dashboard_data(&self) -> DashData {
+        let mut categories: Vec<(Category, u64, usize)> = Vec::new();
+        for row in &self.rows {
+            if let Some(entry) = categories
+                .iter_mut()
+                .find(|(category, _, _)| *category == row.d.category)
+            {
+                entry.1 += row.d.total_bytes;
+                entry.2 += 1;
+            } else {
+                categories.push((row.d.category, row.d.total_bytes, 1));
+            }
+        }
+        categories.sort_by(|a, b| b.1.cmp(&a.1));
+        let recent = self
+            .notices
+            .iter()
+            .take(6)
+            .map(|notice| {
+                (
+                    notice.kind,
+                    notice.text.clone(),
+                    describe_ago(notice.at.elapsed()),
+                )
+            })
+            .collect();
+        let mut largest: Vec<(String, u64)> = self
+            .rows
+            .iter()
+            .filter(|row| row.d.total_bytes > 0)
+            .map(|row| (row.d.filename.clone(), row.d.total_bytes))
+            .collect();
+        largest.sort_by(|a, b| b.1.cmp(&a.1));
+        largest.truncate(5);
+        DashData {
+            active: self.active_count(),
+            queued: self.count_for(Filter::Queued),
+            finished: self.count_for(Filter::Finished),
+            unfinished: self.count_for(Filter::Unfinished),
+            total: self.total_saved(),
+            speed: self.total_speed(),
+            categories,
+            recent,
+            largest,
+        }
+    }
+
+    /// The dashboard page: the numbers of the app, the live graph, the
+    /// categories and the recent activity, in cards.
+    ///
+    /// Every value is live: the frame is repainted twice a second, so the
+    /// numbers move while a download runs.
+    fn draw_dashboard_page(&mut self, ui: &mut egui::Ui) {
+        let data = self.dashboard_data();
+        let theme = self.prefs.theme;
+        let mut add_url = false;
+        let mut start_all = false;
+        let mut pause_all = false;
+
+        // The page is a shade darker than the cards: the central panel paints
+        // the colour of the list, so the dashboard paints its own background.
+        let background = ui.max_rect();
+        ui.painter().rect_filled(background, 0.0, panel_fill(theme));
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+
+                // The title and the quick actions.
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Dashboard")
+                                .size(21.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} active  ·  {} queued  ·  {} finished",
+                                data.active, data.queued, data.finished
+                            ))
+                            .size(11.0)
+                            .color(muted_color()),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Pause all").clicked() {
+                            pause_all = true;
+                        }
+                        if ui.button("Start all").clicked() {
+                            start_all = true;
+                        }
+                        if ui
+                            .add(egui::Button::new(
+                                RichText::new("Add URL").size(12.0).strong(),
+                            ))
+                            .clicked()
+                        {
+                            add_url = true;
+                        }
+                    });
+                });
+                ui.add_space(12.0);
+
+                // The four numbers of the moment.
+                let gap = 10.0;
+                let card_w = ((ui.available_width() - gap * 3.0) / 4.0).max(110.0);
+                let card_h = 88.0;
+                ui.horizontal(|ui| {
+                    dashboard_card(ui, theme, card_w, card_h, "Active now", |ui| {
+                        ui.label(
+                            RichText::new(data.active.to_string())
+                                .size(26.0)
+                                .strong()
+                                .color(if data.active > 0 { ACCENT } else { GREEN }),
+                        );
+                        ui.label(
+                            RichText::new(if data.active > 0 {
+                                format!("{} · {} unfinished", format_speed(data.speed), data.unfinished)
+                            } else {
+                                "nothing running".to_string()
+                            })
+                            .size(10.0)
+                            .color(muted_color()),
+                        );
+                    });
+                    ui.add_space(gap);
+                    dashboard_card(ui, theme, card_w, card_h, "Queued", |ui| {
+                        ui.label(
+                            RichText::new(data.queued.to_string())
+                                .size(26.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new("waiting for a free slot")
+                                .size(10.0)
+                                .color(muted_color()),
+                        );
+                    });
+                    ui.add_space(gap);
+                    dashboard_card(ui, theme, card_w, card_h, "Finished", |ui| {
+                        ui.label(
+                            RichText::new(data.finished.to_string())
+                                .size(26.0)
+                                .strong()
+                                .color(GREEN),
+                        );
+                        ui.label(
+                            RichText::new(format!("{} in the list", self.rows.len()))
+                                .size(10.0)
+                                .color(muted_color()),
+                        );
+                    });
+                    ui.add_space(gap);
+                    dashboard_card(ui, theme, card_w, card_h, "Downloaded", |ui| {
+                        ui.label(
+                            RichText::new(short_bytes(data.total))
+                                .size(26.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new("across this list")
+                                .size(10.0)
+                                .color(muted_color()),
+                        );
+                    });
+                });
+                ui.add_space(10.0);
+
+                // The live graph and the categories.
+                let wide = (ui.available_width() * 0.58).max(280.0);
+                let narrow = (ui.available_width() - wide - gap).max(190.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(wide, 156.0), Sense::hover());
+                    draw_speed_card(ui.painter(), rect, &self.speed_history, data.speed, theme);
+                    ui.add_space(gap);
+                    dashboard_card(ui, theme, narrow, 156.0, "By category", |ui| {
+                        if data.categories.is_empty() {
+                            ui.label(
+                                RichText::new("Nothing in the list yet.")
+                                    .size(11.0)
+                                    .color(muted_color()),
+                            );
+                            return;
+                        }
+                        let biggest = data.categories.first().map(|entry| entry.1).unwrap_or(1).max(1);
+                        for (category, size, count) in data.categories.iter().take(5) {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("{}", category.label()))
+                                        .size(10.5)
+                                        .color(text_color()),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} · {}",
+                                            short_bytes(*size),
+                                            count
+                                        ))
+                                        .size(9.5)
+                                        .color(muted_color()),
+                                    );
+                                });
+                            });
+                            let (bar, _) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 4.0),
+                                Sense::hover(),
+                            );
+                            ui.painter().rect_filled(bar, 2.0, card_border(theme));
+                            let fraction = (*size as f32 / biggest as f32).clamp(0.02, 1.0);
+                            let filled = Rect::from_min_size(
+                                bar.min,
+                                Vec2::new(bar.width() * fraction, bar.height()),
+                            );
+                            ui.painter().rect_filled(filled, 2.0, status_color_for_category(*category, theme));
+                            ui.add_space(5.0);
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+
+                // The activity and the biggest files.
+                ui.horizontal(|ui| {
+                    dashboard_card(ui, theme, wide, 150.0, "Recent activity", |ui| {
+                        if data.recent.is_empty() {
+                            ui.label(
+                                RichText::new("Nothing happened yet.")
+                                    .size(11.0)
+                                    .color(muted_color()),
+                            );
+                            return;
+                        }
+                        for (kind, text, when) in data.recent.iter().take(5) {
+                            ui.horizontal(|ui| {
+                                let (dot, _) =
+                                    ui.allocate_exact_size(Vec2::new(9.0, 9.0), Sense::hover());
+                                ui.painter().circle_filled(dot.center(), 3.2, kind.color());
+                                let text = if text.chars().count() > 46 {
+                                    let short: String = text.chars().take(46).collect();
+                                    format!("{short}…")
+                                } else {
+                                    text.clone()
+                                };
+                                ui.label(RichText::new(text).size(10.5).color(text_color()));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(when.as_str())
+                                            .size(9.0)
+                                            .color(muted_color()),
+                                    );
+                                });
+                            });
+                        }
+                    });
+                    ui.add_space(gap);
+                    dashboard_card(ui, theme, narrow, 150.0, "Biggest files", |ui| {
+                        if data.largest.is_empty() {
+                            ui.label(
+                                RichText::new("No size known yet.")
+                                    .size(11.0)
+                                    .color(muted_color()),
+                            );
+                            return;
+                        }
+                        for (name, size) in data.largest.iter().take(5) {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(name.as_str())
+                                        .size(10.5)
+                                        .color(text_color()),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(short_bytes(*size))
+                                            .size(9.5)
+                                            .color(muted_color()),
+                                    );
+                                });
+                            });
+                            ui.add_space(3.0);
+                        }
+                    });
+                });
+                ui.add_space(14.0);
+            });
+
+        if add_url {
+            self.open_add();
+        }
+        if start_all {
+            self.start_all();
+        }
+        if pause_all {
+            self.pause_all();
+        }
+    }
+
     /// A thin banner under the toolbar when a newer version exists.
-    fn draw_update_banner(&mut self, ctx: &egui::Context) {
-        if self.update_note.is_empty() {
+    fn draw_update_banner(&mut self, ctx: &egui::Context) {        if self.update_note.is_empty() {
             return;
         }
         egui::TopBottomPanel::top("update_banner")
@@ -4453,6 +4905,14 @@ impl FlowGetApp {
             )
             .show(ctx, |ui| {
                 ui.add_space(4.0);
+                let dashboard_open = self.view == View::Dashboard;
+                if view_tab(ui, self.prefs.theme, "Dashboard", dashboard_open) {
+                    self.view = View::Dashboard;
+                }
+                if view_tab(ui, self.prefs.theme, "Downloads", !dashboard_open) {
+                    self.view = View::Downloads;
+                }
+                ui.add_space(12.0);
                 ui.label(
                     RichText::new("CATEGORIES")
                         .size(9.5)
@@ -4702,6 +5162,10 @@ impl FlowGetApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(toolbar_fill(self.prefs.theme)))
             .show(ctx, |ui| {
+                if self.view == View::Dashboard {
+                    self.draw_dashboard_page(ui);
+                    return;
+                }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.add_space(18.0);
@@ -4970,6 +5434,100 @@ impl FlowGetApp {
         self.draw_duplicate_dialog(ctx);
         self.draw_remove_dialog(ctx);
         self.draw_link_prompt(ctx);
+        self.draw_notices(ctx);
+    }
+
+    /// The activity centre: the recent events of the app (captures, finished
+    /// downloads, failures), newest first.
+    fn draw_notices(&mut self, ctx: &egui::Context) {
+        if !self.show_notices {
+            return;
+        }
+        let theme = self.prefs.theme;
+        let mut open = true;
+        let mut clear = false;
+        egui::Window::new("Activity")
+            .frame(egui::Frame::window(&ctx.style()).fill(card_fill(theme)))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(400.0)
+            .default_height(340.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} event(s)", self.notices.len()))
+                            .size(11.0)
+                            .color(muted_color()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                !self.notices.is_empty(),
+                                egui::Button::new(RichText::new("Clear").size(11.0)),
+                            )
+                            .clicked()
+                        {
+                            clear = true;
+                        }
+                    });
+                });
+                ui.separator();
+                if self.notices.is_empty() {
+                    ui.add_space(24.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("Nothing happened yet.")
+                                .size(12.0)
+                                .color(muted_color()),
+                        );
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(
+                                "Captures, finished files and failures show up here.",
+                            )
+                            .size(10.5)
+                            .color(muted_color()),
+                        );
+                    });
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for notice in &self.notices {
+                            ui.horizontal(|ui| {
+                                let (dot, _) = ui.allocate_exact_size(
+                                    Vec2::new(9.0, 9.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter().circle_filled(dot.center(), 3.5, notice.kind.color());
+                                ui.label(
+                                    RichText::new(notice.text.as_str())
+                                        .size(11.5)
+                                        .color(text_color()),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(describe_ago(notice.at.elapsed()))
+                                            .size(9.5)
+                                            .color(muted_color()),
+                                    );
+                                });
+                            });
+                            ui.add_space(2.0);
+                        }
+                    });
+            });
+        if clear {
+            self.notices.clear();
+            self.notices_seen = 0;
+        }
+        if !open {
+            self.show_notices = false;
+            self.notices_seen = self.notices.len();
+        }
     }
 
     /// The FlowGet way of working: a link that was copied shows up in the corner
@@ -10038,6 +10596,89 @@ fn domain_of(url: &str) -> String {
         .next()
         .unwrap_or(url);
     after.to_string()
+}
+
+/// A card of the dashboard: its title and a body built by the caller.
+fn dashboard_card(
+    ui: &mut egui::Ui,
+    theme: Theme,
+    width: f32,
+    height: f32,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, height),
+        Layout::top_down(Align::LEFT),
+        |ui| {
+            ui.set_min_size(Vec2::new(width, height));
+            egui::Frame::NONE
+                .fill(card_fill(theme))
+                .stroke(Stroke::new(1.0_f32, card_border(theme)))
+                .corner_radius(10.0)
+                .inner_margin(Margin::symmetric(13, 11))
+                .show(ui, |ui| {
+                    ui.set_min_width((width - 26.0).max(10.0));
+                    ui.label(
+                        RichText::new(title.to_uppercase())
+                            .size(9.5)
+                            .strong()
+                            .color(accent_text_color()),
+                    );
+                    ui.add_space(6.0);
+                    body(ui);
+                });
+        },
+    );
+}
+
+/// A tab of the sidebar that switches the page (Dashboard / Downloads).
+fn view_tab(ui: &mut egui::Ui, theme: Theme, label: &str, selected: bool) -> bool {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let fill = if selected {
+        accent_soft_color(theme)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 7.0, fill);
+    if selected {
+        painter.rect_filled(
+            Rect::from_min_size(
+                egui::pos2(rect.left(), rect.top() + 6.0),
+                Vec2::new(3.0, rect.height() - 12.0),
+            ),
+            1.5,
+            ACCENT,
+        );
+    }
+    painter.text(
+        egui::pos2(rect.left() + 11.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(11.5),
+        if selected {
+            accent_text_color()
+        } else {
+            muted_color()
+        },
+    );
+    response.clicked()
+}
+
+/// A distinct colour for every category, so the bars of the dashboard are read
+/// without a legend.
+fn status_color_for_category(category: Category, theme: Theme) -> Color32 {
+    let _ = theme;
+    match category {
+        Category::Video => ACCENT,
+        Category::Music => Color32::from_rgb(0x0E, 0x9F, 0x6E),
+        Category::Documents => Color32::from_rgb(0x25, 0x63, 0xEB),
+        Category::Programs => AMBER,
+        Category::Compressed => Color32::from_rgb(0x7C, 0x3A, 0xED),
+        Category::Other => MUTED,
+    }
 }
 
 fn category_row(
