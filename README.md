@@ -13,22 +13,22 @@ only sent to that endpoint. When a newer release is published, a banner appears
 at the top of the window with a **Download update** button. You can also press
 **Check now** at any time.
 
-- **Parallel segmented downloads** with resume, speed and time-left, duplicate detection, and scheduler/speed limits.
+- **Parallel segmented downloads** with resume, speed and time-left, duplicate detection, and scheduler/speed limits. A resume compares the length and the validators (ETag / Last-Modified) of the remote file, so a file that changed on the server starts again instead of being joined with old pieces.
 - **Browser integration** — Chrome / Edge (Manifest V3) and Firefox (Manifest V2)
   capture links through the native messaging host (`com.flowget.host` →
   `127.0.0.1:1003`). The old WebSocket door is off by default (`--ws` turns it
   back on): the companion of v2 does not need it and an open loopback port is an
   attack surface. Supports Alt+click takeover, YouTube MP4/audio flow, media
   sniffing/HLS, and a page panel including **Download all images** and **Import Browser Downloads**.
-- **HLS streams** — a captured `.m3u8` playlist is downloaded segment by segment and joined into one `.ts` file.
+- **HLS streams** — a captured `.m3u8` playlist is downloaded segment by segment and joined into one `.ts` file. The initialization segment of an fMP4 stream (`EXT-X-MAP`) is joined first; encrypted streams (`EXT-X-KEY`) and byte-range playlists are refused with a clear message instead of being saved as a file no player opens. Pause and cancel work on a stream too.
 - **Mirrors and resilience** — downloads can store mirror URLs and the engine falls back across main/mirror URLs on failure. Direct `http://`/`https://` URLs (including direct IP URLs) are supported; proxy can be configured in preferences.
 - **Remote/control interfaces** — local HTTP API on `127.0.0.1:1004` (JSON, one
   token per installation) and CLI commands for script/VPS/RDP workflows.
 - **Portable and transfer** — `--portable` keeps runtime data beside the executable; import/export download list (JSON) and browser history import are supported.
 - **UX** — Windows toast notifications on completion (optional), image thumbnails in the download list (optional), categories/queue/scheduler/page grabber/media sniffer, and app-owned settings synced with the extension.
-- **Browser settings** — capture rules, context menu, Alt+click takeover, page panel size, completion notifications, referrer sending, local-link capture, WebSocket/native preference, socket wait, and "Download all images" size/extensions. They live **only in the app** (*Browser* button); the extension's options page just shows them and opens the app.
+- **Browser settings** — capture rules, context menu, Alt+click takeover, page panel size, completion notifications, referrer sending, local-link capture, and "Download all images" size/extensions. They live **only in the app** (*Browser* button); the companion reads them from there.
 - **One tool with the app** — the extension popup has a quick-add box, a live download list with progress + pause/resume/remove/folder controls, "Grab all links" (opens the app's page grabber), "Download links in selected text", a checkable list of the page's links, a media sniffer, and a picker for the app's own categories. Settings and captures always go to the single app list.
-- **Always available** — the app can start with Windows and stay in the tray (closing the window only hides it; the tray menu's Quit really exits). The browser bridge, WebSocket, IPC and API keep running, so links are captured even when no window is open.
+- **Always available** — the app can start with Windows and stay in the tray (closing the window only hides it; the tray menu's Quit really exits). The browser bridge, the IPC and the API keep running (the WebSocket only with `--ws`), so links are captured even when no window is open.
 - **Languages** — the window can be switched between English, Français, Darija and العربية (RTL text direction and localized table headers) in *Preferences → General → Language*.
 - **Streams** — the separate video + audio tracks of a stream can be joined into one MP4 with ffmpeg (*Preferences → Downloads → Streams*); stream copy is tried first, then a re-encode.
 - **Torrent links** — `magnet:` and `.torrent` links are handed to a real torrent client (configurable external handler in *Preferences → Network*) instead of failing in the HTTP engine.

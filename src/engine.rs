@@ -146,8 +146,14 @@ impl Throttle {
 
     /// Changes the limit while the download runs.
     fn set_rate(&self, limit_kbps: u32) {
-        self.rate
-            .store(limit_kbps as u64 * 1024, Ordering::Relaxed);
+        let new_rate = limit_kbps as u64 * 1024;
+        let old = self.rate.swap(new_rate, Ordering::Relaxed);
+        if old == new_rate {
+            // The same limit again (the UI sets it every frame): the bucket
+            // keeps its accounting, otherwise the rate limiter is reset four
+            // times a second and lets a burst through.
+            return;
+        }
         // The counting starts again, so the bytes of the old limit do not
         // count for the new one.
         if let Ok(mut inner) = self.inner.lock() {
@@ -720,7 +726,10 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
                 Err(_) => true,
             };
         if still_the_same {
-            run_segmented(task, &rt, meta.total, meta.segments, &options);
+            run_segmented(task.clone(), &rt, meta.total, meta.segments, &options);
+            // Some CDN edges stop honouring Range in the middle of a file:
+            // the last bytes are fetched on one connection instead of failing.
+            fall_back_to_single(task, &rt, &options, &path);
             return;
         }
         cleanup_parts(&path, MAX_CONNECTIONS);
@@ -742,7 +751,8 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
                         last_modified: probe.last_modified.clone(),
                     };
                     save_meta(&path, &meta);
-                    run_segmented(task, &rt, wanted, ranges, &options);
+                    run_segmented(task.clone(), &rt, wanted, ranges, &options);
+                    fall_back_to_single(task, &rt, &options, &path);
                     return;
                 }
             }
@@ -873,7 +883,37 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
     // The segments are fetched by a few workers at the same time; every
     // segment lands in its own piece, so a broken segment does not destroy
     // the ones that already arrived.
+    //
+    // A small reporter thread turns the byte counter into a speed: a stream has
+    // no total, so a percentage would be a lie and the bar stays indeterminate.
+    let finished = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut last = 0u64;
+            let mut last_at = Instant::now();
+            let mut smooth = 0.0f64;
+            while !finished.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(400));
+                let now = downloaded.load(Ordering::Relaxed);
+                let elapsed = last_at.elapsed().as_secs_f64();
+                if elapsed > 0.0 {
+                    let instant = now.saturating_sub(last) as f64 / elapsed;
+                    smooth = if smooth <= 0.0 {
+                        instant
+                    } else {
+                        smooth * 0.6 + instant * 0.4
+                    };
+                }
+                last = now;
+                last_at = Instant::now();
+                update_live(rt, |p| {
+                    p.speed = smooth;
+                    p.downloaded = now;
+                    // The size of the stream is only known at the end.
+                    p.total = 0;
+                });
+            }
+        });
         for _ in 0..workers {
             let agent = agent.clone();
             let segments = &segments;
@@ -894,11 +934,7 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
                     let part = part_path(target, index);
                     match download_hls_segment(&agent, &segments[index], &part, rt, referrer) {
                         Ok(size) => {
-                            let done = downloaded.fetch_add(size, Ordering::Relaxed) + size;
-                            update_live(rt, |p| {
-                                p.downloaded = done;
-                                p.total = done;
-                            });
+                            downloaded.fetch_add(size, Ordering::Relaxed);
                         }
                         Err(message) => {
                             let _ = fs::remove_file(&part);
@@ -912,6 +948,8 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
                 }
             });
         }
+        // The workers are done: the reporter stops at its next tick.
+        finished.store(true, Ordering::Relaxed);
     });
 
     // A pause or a cancel is not a failure: the segments were stopped on
@@ -1488,6 +1526,32 @@ fn merge_parts(target: &Path, ranges: &[SegRange], expected: u64) -> Result<(), 
 // ---------------------------------------------------------------------------
 // Single connection (small files, servers without range support)
 // ---------------------------------------------------------------------------
+
+/// Finish a segmented download on one connection when the server stopped
+/// honouring `Range` in the middle of the file.
+///
+/// A CDN edge that answers `200` to a ranged request is common enough; failing
+/// the whole download (and losing the pieces) because of it is not.
+fn fall_back_to_single(
+    task: Download,
+    rt: &Arc<TaskRuntime>,
+    options: &EngineOptions,
+    path: &Path,
+) -> bool {
+    let live = rt.snapshot();
+    let refused = live.status == LiveStatus::Error
+        && live
+            .error
+            .as_deref()
+            .map(|message| message.contains("partial downloads"))
+            .unwrap_or(false);
+    if !refused {
+        return false;
+    }
+    cleanup_parts(path, MAX_CONNECTIONS);
+    run_single(task, rt, options);
+    true
+}
 
 fn run_single(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
     let path = task.path();
