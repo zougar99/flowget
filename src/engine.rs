@@ -839,10 +839,11 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
                 Err(_) => true,
             };
         if still_the_same {
-            run_segmented(task.clone(), &rt, meta.total, meta.segments, &options);
+            let ranges_refused =
+                run_segmented(task.clone(), &rt, meta.total, meta.segments, &options);
             // Some CDN edges stop honouring Range in the middle of a file:
             // the last bytes are fetched on one connection instead of failing.
-            fall_back_to_single(task, &rt, &options, &path);
+            fall_back_to_single(task, &rt, &options, &path, ranges_refused);
             return;
         }
         cleanup_parts(&path, MAX_CONNECTIONS);
@@ -864,8 +865,9 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
                         last_modified: probe.last_modified.clone(),
                     };
                     save_meta(&path, &meta);
-                    run_segmented(task.clone(), &rt, wanted, ranges, &options);
-                    fall_back_to_single(task, &rt, &options, &path);
+                    let ranges_refused =
+                        run_segmented(task.clone(), &rt, wanted, ranges, &options);
+                    fall_back_to_single(task, &rt, &options, &path, ranges_refused);
                     return;
                 }
             }
@@ -1218,7 +1220,7 @@ fn run_segmented(
     total: u64,
     ranges: Vec<SegRange>,
     options: &EngineOptions,
-) {
+) -> bool {
     let path = task.path();
     let count = ranges.len();
     // The pieces are kept, so the window can draw the map of them (the way
@@ -1316,7 +1318,7 @@ fn run_segmented(
             p.status = LiveStatus::Cancelled;
             p.speed = 0.0;
         });
-        return;
+        return false;
     }
     if rt.pause.load(Ordering::SeqCst) {
         update_live(rt, |p| {
@@ -1324,16 +1326,29 @@ fn run_segmented(
             p.speed = 0.0;
             p.downloaded = done.load(Ordering::Relaxed);
         });
-        return;
+        return false;
     }
     if let Some(message) = error {
+        // A server that stops honouring Range is not a failure: the last bytes
+        // come on one connection (the caller does it). The window keeps
+        // "running", so it does not flash an error and a retry that will not
+        // happen.
+        if message.contains("partial downloads") {
+            update_live(rt, |p| {
+                p.status = LiveStatus::Running;
+                p.speed = 0.0;
+                p.error = None;
+                p.downloaded = done.load(Ordering::Relaxed);
+            });
+            return true;
+        }
         update_live(rt, |p| {
             p.status = LiveStatus::Error;
             p.speed = 0.0;
             p.error = Some(message);
             p.downloaded = done.load(Ordering::Relaxed);
         });
-        return;
+        return false;
     }
 
     // Every piece must have the size of its range before the file is built: a
@@ -1350,7 +1365,7 @@ fn run_segmented(
                 ));
                 p.downloaded = done.load(Ordering::Relaxed);
             });
-            return;
+            return false;
         }
     }
 
@@ -1367,7 +1382,7 @@ fn run_segmented(
             p.status = LiveStatus::Error;
             p.error = Some(message);
         });
-        return;
+        return false;
     }
     cleanup_parts(&path, count);
     update_live(rt, |p| {
@@ -1378,6 +1393,7 @@ fn run_segmented(
         p.error = None;
         p.connections = count;
     });
+    false
 }
 
 /// The work of one piece of a file that is cut into parts.
@@ -1650,15 +1666,9 @@ fn fall_back_to_single(
     rt: &Arc<TaskRuntime>,
     options: &EngineOptions,
     path: &Path,
+    ranges_refused: bool,
 ) -> bool {
-    let live = rt.snapshot();
-    let refused = live.status == LiveStatus::Error
-        && live
-            .error
-            .as_deref()
-            .map(|message| message.contains("partial downloads"))
-            .unwrap_or(false);
-    if !refused {
+    if !ranges_refused {
         return false;
     }
     cleanup_parts(path, MAX_CONNECTIONS);
