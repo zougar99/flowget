@@ -425,6 +425,41 @@ struct PartMeta {
     url: String,
     total: u64,
     segments: Vec<SegRange>,
+    /// The `ETag` of the response that started the parts. It is what tells a
+    /// file that was regenerated on the server from the one that was cut here.
+    #[serde(default)]
+    etag: Option<String>,
+    /// The `Last-Modified` of the same response (used when there is no ETag).
+    #[serde(default)]
+    last_modified: Option<String>,
+}
+
+/// What a ranged probe learned about the file.
+#[derive(Clone, Debug, Default)]
+struct RangeProbe {
+    total: u64,
+    resumable: bool,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+/// True when the version of the file on the server is still the one the parts
+/// were made from.
+///
+/// Only a validator that both sides have is compared: a server that drops its
+/// `ETag` must not throw away the parts of a download that is still the same.
+fn same_file_version(probe: &RangeProbe, meta: &PartMeta) -> bool {
+    if let (Some(old), Some(new)) = (meta.etag.as_deref(), probe.etag.as_deref()) {
+        if old != new {
+            return false;
+        }
+    }
+    if let (Some(old), Some(new)) = (meta.last_modified.as_deref(), probe.last_modified.as_deref()) {
+        if old != new {
+            return false;
+        }
+    }
+    true
 }
 
 fn sidecar(target: &Path, suffix: &str) -> PathBuf {
@@ -495,6 +530,17 @@ fn parse_content_range_total(value: &str) -> Option<u64> {
         return None;
     }
     slash.parse::<u64>().ok()
+}
+
+/// The first byte of a `Content-Range` answer ("bytes 200-1000/67589").
+fn parse_content_range_start(value: &str) -> Option<u64> {
+    let rest = value.trim().strip_prefix("bytes")?.trim();
+    let range = rest.split('/').next()?.trim();
+    let start = range.split('-').next()?.trim();
+    if start == "*" {
+        return None;
+    }
+    start.parse::<u64>().ok()
 }
 
 fn filename_from_disposition(value: &str) -> Option<String> {
@@ -659,7 +705,18 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
 
     // A sidecar from an earlier attempt means the file was cut into pieces.
     if let Some(meta) = load_meta(&path) {
-        if meta.url == task.url && !path.exists() && !meta.segments.is_empty() {
+        let resumable = meta.url == task.url && !path.exists() && !meta.segments.is_empty();
+        // The file on the server may have been regenerated at the same address:
+        // the pieces of the old one must not be joined with the new bytes.
+        let still_the_same = resumable
+            && match probe_ranges(&task.url, task.referrer(), &options.profile) {
+                Ok(probe) => probe.total == meta.total && same_file_version(&probe, &meta),
+                // The server cannot be asked right now (offline, a refused
+                // token): the parts are kept and the download retries, instead
+                // of throwing away a half file for nothing.
+                Err(_) => true,
+            };
+        if still_the_same {
             run_segmented(task, &rt, meta.total, meta.segments, &options);
             return;
         }
@@ -668,16 +725,18 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
 
     if options.connections > 1 && !path.exists() {
         if let Ok(probe) = probe_ranges(&task.url, task.referrer(), &options.profile) {
-            if probe.1 && probe.0 > 512 * 1024 {
-                let ranges = split_ranges(probe.0, options.connections);
+            if probe.resumable && probe.total > 512 * 1024 {
+                let ranges = split_ranges(probe.total, options.connections);
                 if ranges.len() > 1 {
                     let meta = PartMeta {
                         url: task.url.clone(),
-                        total: probe.0,
+                        total: probe.total,
                         segments: ranges.clone(),
+                        etag: probe.etag.clone(),
+                        last_modified: probe.last_modified.clone(),
                     };
                     save_meta(&path, &meta);
-                    run_segmented(task, &rt, probe.0, ranges, &options);
+                    run_segmented(task, &rt, probe.total, ranges, &options);
                     return;
                 }
             }
@@ -831,11 +890,26 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
         return;
     }
 
-    // Join the pieces into the final file.
+    // Join the pieces into the final file. Every segment must be on disk: a
+    // missing one would silently produce a shorter video.
     let ranges: Vec<SegRange> = (0..total_segments)
         .map(|_| SegRange { start: 0, end: 0 })
         .collect();
-    if let Err(message) = merge_parts(&target, &ranges) {
+    let mut expected = 0u64;
+    for index in 0..total_segments {
+        match fs::metadata(part_path(&target, index)) {
+            Ok(meta) => expected += meta.len(),
+            Err(_) => {
+                update_live(rt, |p| {
+                    p.status = LiveStatus::Error;
+                    p.error = Some(format!("The segment {index} is missing."));
+                    p.speed = 0.0;
+                });
+                return;
+            }
+        }
+    }
+    if let Err(message) = merge_parts(&target, &ranges, expected) {
         update_live(rt, |p| {
             p.status = LiveStatus::Error;
             p.error = Some(message);
@@ -903,7 +977,7 @@ fn probe_ranges(
     url: &str,
     referrer: &str,
     profile: &RequestProfile,
-) -> Result<(u64, bool, Option<String>), String> {
+) -> Result<RangeProbe, String> {
     let agent = build_agent_with(NO_PROGRESS_TIMEOUT_SECS, profile);
     let response = get_with_profile(&agent, url, referrer, profile)
         .set("Range", "bytes=0-0")
@@ -921,10 +995,17 @@ fn probe_ranges(
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(0)
     };
-    let name = response
+    let etag = response.header("ETag").map(|v| v.trim().to_string());
+    let last_modified = response.header("Last-Modified").map(|v| v.trim().to_string());
+    let _ = response
         .header("Content-Disposition")
         .and_then(filename_from_disposition);
-    Ok((total, status == 206, name))
+    Ok(RangeProbe {
+        total,
+        resumable: status == 206,
+        etag,
+        last_modified,
+    })
 }
 
 fn run_segmented(
@@ -1051,6 +1132,24 @@ fn run_segmented(
         return;
     }
 
+    // Every piece must have the size of its range before the file is built: a
+    // short piece is a corrupt file, not a finished download.
+    for (index, range) in ranges.iter().enumerate() {
+        let have = part_len(&path, index);
+        if have != range.len() {
+            update_live(rt, |p| {
+                p.status = LiveStatus::Error;
+                p.speed = 0.0;
+                p.error = Some(format!(
+                    "A temporary piece is incomplete ({have} of {} bytes).",
+                    range.len()
+                ));
+                p.downloaded = done.load(Ordering::Relaxed);
+            });
+            return;
+        }
+    }
+
     // Every piece is here: join them into the real file.
     update_live(rt, |p| {
         p.downloaded = total;
@@ -1059,7 +1158,7 @@ fn run_segmented(
         p.status = LiveStatus::Running;
         p.error = None;
     });
-    if let Err(message) = merge_parts(&path, &ranges) {
+    if let Err(message) = merge_parts(&path, &ranges, total) {
         update_live(rt, |p| {
             p.status = LiveStatus::Error;
             p.error = Some(message);
@@ -1125,6 +1224,18 @@ fn download_segment(
             Ok(response) => {
                 if response.status() != 206 {
                     return Err("The server stopped allowing partial downloads.".to_string());
+                }
+                // The answer must be the part that was asked for: a proxy that
+                // shifts the range would corrupt the file without a word.
+                if let Some(returned) = response
+                    .header("Content-Range")
+                    .and_then(parse_content_range_start)
+                {
+                    if returned != start {
+                        return Err(format!(
+                            "The server sent another part of the file ({returned} instead of {start})."
+                        ));
+                    }
                 }
                 let mut file = OpenOptions::new()
                     .create(true)
@@ -1269,7 +1380,7 @@ pub fn extract_archive(archive: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn merge_parts(target: &Path, ranges: &[SegRange]) -> Result<(), String> {
+fn merge_parts(target: &Path, ranges: &[SegRange], expected: u64) -> Result<(), String> {
     let temp = sidecar(target, ".flowget-merge");
     let _ = fs::remove_file(&temp);
     let mut output = File::create(&temp).map_err(|e| format!("Cannot build the final file: {e}"))?;
@@ -1282,6 +1393,15 @@ fn merge_parts(target: &Path, ranges: &[SegRange]) -> Result<(), String> {
     }
     let _ = output.flush();
     drop(output);
+    // A piece that is short (a killed worker, a full disk, a virus scanner)
+    // must never be reported as a finished file.
+    let built = fs::metadata(&temp).map(|m| m.len()).unwrap_or(0);
+    if expected > 0 && built != expected {
+        let _ = fs::remove_file(&temp);
+        return Err(format!(
+            "The file was built short ({built} of {expected} bytes)."
+        ));
+    }
     let _ = fs::remove_file(target);
     fs::rename(&temp, target).map_err(|e| format!("Cannot place the finished file: {e}"))?;
     Ok(())
@@ -2420,9 +2540,70 @@ mod tests {
     }
 
     #[test]
-    fn content_range_parsing() {        assert_eq!(parse_content_range_total("bytes 0-0/12345"), Some(12345));
+    fn content_range_parsing() {
+        assert_eq!(parse_content_range_total("bytes 0-0/12345"), Some(12345));
         assert_eq!(parse_content_range_total("bytes */999"), Some(999));
         assert_eq!(parse_content_range_total("bytes 0-0/*"), None);
+        assert_eq!(parse_content_range_start("bytes 200-1000/67589"), Some(200));
+        assert_eq!(parse_content_range_start("bytes 0-0/1234"), Some(0));
+        assert_eq!(parse_content_range_start("bytes */999"), None);
+    }
+
+    #[test]
+    fn a_regenerated_file_is_not_resumed() {
+        let meta = PartMeta {
+            url: "https://a.test/f.bin".to_string(),
+            total: 10,
+            segments: Vec::new(),
+            etag: Some("\"v1\"".to_string()),
+            last_modified: None,
+        };
+        let same = RangeProbe {
+            total: 10,
+            resumable: true,
+            etag: Some("\"v1\"".to_string()),
+            last_modified: None,
+        };
+        assert!(same_file_version(&same, &meta));
+
+        let changed = RangeProbe {
+            total: 10,
+            resumable: true,
+            etag: Some("\"v2\"".to_string()),
+            last_modified: None,
+        };
+        assert!(!same_file_version(&changed, &meta));
+
+        // A server that drops its validator must not throw the parts away.
+        let unknown = RangeProbe {
+            total: 10,
+            resumable: true,
+            etag: None,
+            last_modified: None,
+        };
+        assert!(same_file_version(&unknown, &meta));
+    }
+
+    #[test]
+    fn a_short_piece_is_not_a_finished_file() {
+        let dir = std::env::temp_dir().join(format!("flowget-merge-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let target = dir.join("movie.bin");
+        std::fs::write(part_path(&target, 0), [1u8, 2, 3, 4]).unwrap();
+        std::fs::write(part_path(&target, 1), [5u8, 6]).unwrap();
+        let ranges = vec![
+            SegRange { start: 0, end: 3 },
+            SegRange { start: 4, end: 7 },
+        ];
+        let error = merge_parts(&target, &ranges, 8).expect_err("a short piece must fail");
+        assert!(error.contains("short"), "{error}");
+        assert!(!target.exists(), "no file may be reported as finished");
+
+        // The same two pieces, complete, make the file.
+        std::fs::write(part_path(&target, 1), [5u8, 6, 7, 8]).unwrap();
+        merge_parts(&target, &ranges, 8).expect("a complete file must merge");
+        assert_eq!(fs::metadata(&target).unwrap().len(), 8);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
