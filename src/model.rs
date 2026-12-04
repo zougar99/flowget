@@ -368,6 +368,10 @@ pub struct Download {
     /// it is not the note of the user (`description` is).
     #[serde(default)]
     pub referrer: String,
+    /// The user agent of the browser that captured the link. Empty means "use
+    /// the one of the settings".
+    #[serde(default)]
+    pub user_agent: String,
 }
 
 impl Download {

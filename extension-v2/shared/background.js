@@ -140,6 +140,7 @@ function onDownloadCreated(item) {
     isMedia: decision.isMedia,
     stream: decision.stream ? { kind: decision.stream, manifestUrl: item.finalUrl || item.url } : null,
     via: "downloads",
+    userAgent: navigator.userAgent,
     captureId: FG.makeCaptureId(item.url, item.id)
   });
   rt.enqueue(capture).then(function () {
@@ -221,6 +222,7 @@ async function captureUrl(url, tab, options) {
     stream: opts.stream || null,
     pair: opts.pair || null,
     via: opts.via || "api",
+    userAgent: navigator.userAgent,
     captureId: FG.makeCaptureId(url)
   });
   var queued = await rt.enqueue(capture);

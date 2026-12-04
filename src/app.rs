@@ -1003,6 +1003,8 @@ struct AddOverrides {
     /// The size the browser already knew (the capture), shown until the probe
     /// answers.
     total_bytes: Option<u64>,
+    /// The user agent of the browser that captured the link.
+    user_agent: Option<String>,
 }
 
 impl FlowGetApp {
@@ -1493,7 +1495,12 @@ impl FlowGetApp {
             connections: self.prefs.connections.clamp(1, engine::MAX_CONNECTIONS),
             speed_limit_kbps: limit,
             profile: engine::RequestProfile {
-                user_agent: self.prefs.user_agent.clone(),
+                // The browser of the capture wins over the one of the settings.
+                user_agent: if task.user_agent.trim().is_empty() {
+                    self.prefs.user_agent.clone()
+                } else {
+                    task.user_agent.clone()
+                },
                 cookies: task.cookies.clone(),
                 proxy: self.prefs.proxy.clone(),
             },
@@ -1871,7 +1878,11 @@ impl FlowGetApp {
     /// the proxy.
     fn request_profile(&self, d: &Download) -> engine::RequestProfile {
         engine::RequestProfile {
-            user_agent: self.prefs.user_agent.clone(),
+            user_agent: if d.user_agent.trim().is_empty() {
+                self.prefs.user_agent.clone()
+            } else {
+                d.user_agent.clone()
+            },
             cookies: d.cookies.clone(),
             proxy: self.prefs.proxy.clone(),
         }
@@ -2135,6 +2146,9 @@ impl FlowGetApp {
             cookies: overrides.cookies.clone().unwrap_or_default(),
             // The capture knows the page; it becomes the `Referer` header.
             referrer: overrides.referrer.clone().unwrap_or_default(),
+            // And the browser it came from, so the fetch looks like the one
+            // that captured the link.
+            user_agent: overrides.user_agent.clone().unwrap_or_default(),
             // Remember which name template was used for this download.
             name_template: self.prefs.name_template.clone(),
             ..Default::default()
@@ -3423,7 +3437,15 @@ impl FlowGetApp {
             .get("content_length")
             .and_then(|v| v.as_u64())
             .filter(|size| *size > 0);
-        let overrides = AddOverrides { folder, mirrors, category, custom_category, queue, cookies, referrer: None, total_bytes };
+        let overrides = AddOverrides { folder, mirrors, category, custom_category, queue, cookies, referrer: None, total_bytes, user_agent: None };
+        let mut overrides = overrides;
+        // The browser that captured the link: its user agent is sent with the
+        // request, so a site that only answers to that browser still answers.
+        overrides.user_agent = request
+            .str_field("user_agent")
+            .map(str::trim)
+            .filter(|agent| !agent.is_empty())
+            .map(str::to_string);
         match self.add_link(&url, &filename, &referrer, &capture_id, ask, overrides) {
             Ok(id) => {
                 let name = self
