@@ -41,6 +41,11 @@ function makeRuntime(sendImpl) {
 test("classifies files and streams", () => {
   assert.equal(FG.fileExtension("https://a.test/x/Film.MKV?token=1"), "mkv");
   assert.equal(FG.fileExtension("https://a.test/download.php?id=3"), "");
+  // Chrome gives the whole path of a download: only the name travels.
+  assert.equal(FG.baseName("C:\\Users\\a\\Downloads\\film.mkv"), "film.mkv");
+  assert.equal(FG.baseName("/home/a/Downloads/film.mkv"), "film.mkv");
+  assert.equal(FG.baseName("film.mkv"), "film.mkv");
+  assert.equal(FG.baseName(""), "");
   assert.equal(FG.isStreamUrl("https://a.test/v/index.m3u8?x=1"), true);
   assert.equal(FG.isStreamUrl("https://a.test/v/manifest.mpd"), true);
   assert.equal(FG.isStreamUrl("https://a.test/v/film.mp4"), false);

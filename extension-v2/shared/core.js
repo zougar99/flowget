@@ -133,6 +133,15 @@
     return false;
   }
 
+  /** The last part of a path, whatever the separator (`\` or `/`). */
+  function baseName(path) {
+    var text = String(path || "").trim();
+    if (!text) return "";
+    var cut = Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\"));
+    var name = cut >= 0 ? text.slice(cut + 1) : text;
+    return name.replace(/[<>:"|?*]/g, "_").trim();
+  }
+
   // --- settings ------------------------------------------------------------
 
   function normalizeSettings(raw) {
@@ -390,6 +399,7 @@
     DEFAULT_EXCLUDED: DEFAULT_EXCLUDED,
     hash32: hash32,
     makeCaptureId: makeCaptureId,
+    baseName: baseName,
     fileExtension: fileExtension,
     isStreamUrl: isStreamUrl,
     isMediaMime: isMediaMime,

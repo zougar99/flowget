@@ -132,7 +132,8 @@ function onDownloadCreated(item) {
   // 2. hand the link to the app, with everything the session has.
   var capture = FG.buildCapture({
     url: item.finalUrl || item.url,
-    filename: item.filename || "",
+    // Chrome gives the whole path of the download: only the name travels.
+    filename: FG.baseName(item.filename) || "",
     referrer: item.referrer || "",
     pageUrl: item.referrer || "",
     contentType: item.mime || "",

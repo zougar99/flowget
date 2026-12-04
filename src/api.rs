@@ -323,6 +323,47 @@ pub fn help() -> Value {
 mod tests {
     use super::*;
 
+    /// The whole door, on a port of its own: a request without the token is
+    /// refused before the app ever sees it, and the help stays open.
+    #[test]
+    fn the_door_asks_for_the_token_before_the_app_sees_a_request() {
+        let (tx, rx) = std::sync::mpsc::channel::<ApiRequest>();
+        let app = std::thread::spawn(move || {
+            while let Ok(request) = rx.recv() {
+                let _ = request
+                    .reply
+                    .send(json!({ "ok": true, "path": request.path }));
+            }
+        });
+        let port = start_on(tx, 0).expect("the api must start");
+        let base = format!("http://127.0.0.1:{port}");
+        let token = crate::model::bridge_token();
+
+        // No token: 401, and the fake app never sees the request.
+        let refused = ureq::get(&format!("{base}/list")).call();
+        match refused {
+            Err(ureq::Error::Status(code, _)) => assert_eq!(code, 401),
+            other => panic!("a request without the token must be refused: {other:?}"),
+        }
+
+        // With the token: the app answers.
+        let answer = ureq::get(&format!("{base}/list"))
+            .set("X-FlowGet-Token", &token)
+            .call()
+            .expect("the answer must be a 200");
+        assert_eq!(answer.status(), 200);
+        let body = answer.into_string().expect("a json body");
+        assert!(body.contains("\"path\":\"/list\""), "{body}");
+
+        // The help is open (the user has to be able to discover the token).
+        let help = ureq::get(&format!("{base}/help"))
+            .call()
+            .expect("the help must answer without the token");
+        assert_eq!(help.status(), 200);
+
+        drop(app);
+    }
+
     #[test]
     fn the_body_is_read_in_both_forms() {
         let (tx, rx) = std::sync::mpsc::channel();
