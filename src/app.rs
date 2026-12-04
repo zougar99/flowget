@@ -4180,10 +4180,20 @@ impl FlowGetApp {
                         let (pill, _) =
                             ui.allocate_exact_size(Vec2::new(pill_width, 26.0), Sense::hover());
                         ui.painter().rect_filled(pill, 13.0, mix(color, WHITE, 0.88));
+                        // The dot of the pill breathes while something runs.
+                        let pulse = {
+                            let time = ctx.input(|input| input.time) as f32;
+                            ((time * 2.2).sin() * 0.5 + 0.5).clamp(0.0, 1.0)
+                        };
+                        let dot_color = if active > 0 {
+                            mix(panel_fill(self.prefs.theme), color, 0.45 + 0.55 * pulse)
+                        } else {
+                            color
+                        };
                         ui.painter().circle_filled(
                             egui::pos2(pill.left() + 12.0, pill.center().y),
                             3.5,
-                            color,
+                            dot_color,
                         );
                         ui.painter().text(
                             egui::pos2(pill.left() + 21.0, pill.center().y),
@@ -4351,6 +4361,39 @@ impl FlowGetApp {
         let mut start_all = false;
         let mut pause_all = false;
 
+        // The numbers ease towards their new value instead of jumping; the
+        // frame keeps being repainted, so the animation is smooth.
+        let ctx = ui.ctx().clone();
+        let active_shown = ctx.animate_value_with_time(
+            egui::Id::new("dash-active"),
+            data.active as f32,
+            0.35,
+        );
+        let queued_shown = ctx.animate_value_with_time(
+            egui::Id::new("dash-queued"),
+            data.queued as f32,
+            0.35,
+        );
+        let finished_shown = ctx.animate_value_with_time(
+            egui::Id::new("dash-finished"),
+            data.finished as f32,
+            0.35,
+        );
+        let total_shown = ctx.animate_value_with_time(
+            egui::Id::new("dash-total"),
+            data.total as f32,
+            0.6,
+        ) as u64;
+        let speed_shown = ctx.animate_value_with_time(
+            egui::Id::new("dash-speed"),
+            data.speed as f32,
+            0.3,
+        ) as f64;
+        let pulse = {
+            let time = ctx.input(|input| input.time) as f32;
+            (time * 2.2).sin() * 0.5 + 0.5
+        };
+
         // The page is a shade darker than the cards: the central panel paints
         // the colour of the list, so the dashboard paints its own background.
         let background = ui.max_rect();
@@ -4404,15 +4447,35 @@ impl FlowGetApp {
                 let card_h = 88.0;
                 ui.horizontal(|ui| {
                     dashboard_card(ui, theme, card_w, card_h, "Active now", |ui| {
-                        ui.label(
-                            RichText::new(data.active.to_string())
+                        ui.horizontal(|ui| {
+                            let (dot, _) = ui.allocate_exact_size(
+                                Vec2::new(11.0, 11.0),
+                                Sense::hover(),
+                            );
+                            // A live dot: it breathes while something downloads.
+                            let color = if data.active > 0 {
+                                mix(panel_fill(theme), ACCENT, 0.35 + 0.65 * pulse)
+                            } else {
+                                GREEN
+                            };
+                            ui.painter().circle_filled(dot.center(), 4.2, color);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}",
+                                    active_shown.round() as u64
+                                ))
                                 .size(26.0)
                                 .strong()
                                 .color(if data.active > 0 { ACCENT } else { GREEN }),
-                        );
+                            );
+                        });
                         ui.label(
                             RichText::new(if data.active > 0 {
-                                format!("{} · {} unfinished", format_speed(data.speed), data.unfinished)
+                                format!(
+                                    "{} · {} unfinished",
+                                    format_speed(speed_shown),
+                                    data.unfinished
+                                )
                             } else {
                                 "nothing running".to_string()
                             })
@@ -4423,7 +4486,7 @@ impl FlowGetApp {
                     ui.add_space(gap);
                     dashboard_card(ui, theme, card_w, card_h, "Queued", |ui| {
                         ui.label(
-                            RichText::new(data.queued.to_string())
+                            RichText::new(format!("{}", queued_shown.round() as u64))
                                 .size(26.0)
                                 .strong()
                                 .color(text_color()),
@@ -4437,7 +4500,7 @@ impl FlowGetApp {
                     ui.add_space(gap);
                     dashboard_card(ui, theme, card_w, card_h, "Finished", |ui| {
                         ui.label(
-                            RichText::new(data.finished.to_string())
+                            RichText::new(format!("{}", finished_shown.round() as u64))
                                 .size(26.0)
                                 .strong()
                                 .color(GREEN),
@@ -4451,7 +4514,7 @@ impl FlowGetApp {
                     ui.add_space(gap);
                     dashboard_card(ui, theme, card_w, card_h, "Downloaded", |ui| {
                         ui.label(
-                            RichText::new(short_bytes(data.total))
+                            RichText::new(short_bytes(total_shown))
                                 .size(26.0)
                                 .strong()
                                 .color(text_color()),
@@ -4465,12 +4528,66 @@ impl FlowGetApp {
                 });
                 ui.add_space(10.0);
 
+                // Nothing in the list: the page explains where a download
+                // comes from instead of showing empty cards.
+                if self.rows.is_empty() {
+                    let width = ui.available_width();
+                    dashboard_card(ui, theme, width, 196.0, "Welcome", |ui| {
+                        ui.label(
+                            RichText::new("No download yet.")
+                                .size(16.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(
+                                "Copy a link, take one over from the browser, or add one right here.",
+                            )
+                            .size(11.0)
+                            .color(muted_color()),
+                        );
+                        ui.add_space(10.0);
+                        if ui
+                            .add(egui::Button::new(
+                                RichText::new("Add a URL").size(12.0).strong(),
+                            ))
+                            .clicked()
+                        {
+                            add_url = true;
+                        }
+                        ui.add_space(8.0);
+                        for tip in [
+                            "The browser companion sends a download here as soon as it starts.",
+                            "A copied link shows up in the corner of the window.",
+                            "Failed downloads are retried by the queue, with the activity log here.",
+                        ] {
+                            ui.label(
+                                RichText::new(format!("·  {tip}"))
+                                    .size(10.5)
+                                    .color(muted_color()),
+                            );
+                        }
+                    });
+                    ui.add_space(14.0);
+                    if add_url {
+                        self.open_add();
+                    }
+                    if start_all {
+                        self.start_all();
+                    }
+                    if pause_all {
+                        self.pause_all();
+                    }
+                    return;
+                }
+
                 // The live graph and the categories.
                 let wide = (ui.available_width() * 0.58).max(280.0);
                 let narrow = (ui.available_width() - wide - gap).max(190.0);
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(wide, 156.0), Sense::hover());
-                    draw_speed_card(ui.painter(), rect, &self.speed_history, data.speed, theme);
+                    draw_speed_card(ui.painter(), rect, &self.speed_history, speed_shown, theme);
                     ui.add_space(gap);
                     dashboard_card(ui, theme, narrow, 156.0, "By category", |ui| {
                         if data.categories.is_empty() {
@@ -10793,6 +10910,12 @@ fn draw_empty_state(ui: &mut egui::Ui, add_clicked: &mut bool, theme: Theme) {
         ui.label(
             RichText::new("Paste a web address and FlowGet will take it from there.")
                 .size(11.5)
+                .color(card_muted(theme)),
+        );
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new("The browser companion can also hand a download over, and a copied link shows up in the corner.")
+                .size(10.0)
                 .color(card_muted(theme)),
         );
         ui.add_space(12.0);
