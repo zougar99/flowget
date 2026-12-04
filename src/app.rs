@@ -2502,6 +2502,10 @@ impl FlowGetApp {
                         row.d.retries += 1;
                         let wait = 30u64 * 2u64.pow(row.d.retries.min(5) - 1);
                         row.d.retry_at = Some(now_seconds() + wait as i64);
+                        new_notices.push((
+                            NoticeKind::Warn,
+                            format!("{} retries in {wait}s", row.d.filename),
+                        ));
                     } else if self.prefs.windows_toast {
                         let name = row.d.filename.clone();
                         crate::toast::show(
