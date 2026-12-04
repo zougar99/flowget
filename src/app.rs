@@ -2467,11 +2467,21 @@ impl FlowGetApp {
                         ));
                     }
                     // The download is tried again a little later, when the
-                    // user asked for it.
-                    if self.prefs.auto_retry && row.d.retries < self.prefs.auto_retry_times {
+                    // user asked for it. Only the last failure reaches the
+                    // notification of Windows.
+                    let will_retry =
+                        self.prefs.auto_retry && row.d.retries < self.prefs.auto_retry_times;
+                    if will_retry {
                         row.d.retries += 1;
                         let wait = 30u64 * 2u64.pow(row.d.retries.min(5) - 1);
                         row.d.retry_at = Some(now_seconds() + wait as i64);
+                    } else if self.prefs.windows_toast {
+                        let name = row.d.filename.clone();
+                        crate::toast::show(
+                            crate::toast::APP_TITLE,
+                            &format!("Download failed: {name}"),
+                            None,
+                        );
                     }
                     terminal.push(index);
                 }
