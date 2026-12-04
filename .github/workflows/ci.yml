@@ -31,16 +31,15 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - name: Build the two browser folders from shared/
+        run: pwsh -File extension-v2/build.ps1
       - name: Syntax check extension scripts
         run: |
-          node --check extension/chrome/background.js
-          node --check extension/chrome/content.js
-          node --check extension/chrome/options.js
-          node --check extension/chrome/popup.js
-          node --check extension/firefox/background.js
-          node --check extension/firefox/content.js
-          node --check extension/firefox/options.js
-          node --check extension/firefox/popup.js
-      - name: Background tests
-        working-directory: extension
-        run: node test-background.mjs
+          node --check extension-v2/chrome/core.js
+          node --check extension-v2/chrome/background.js
+          node --check extension-v2/chrome/content.js
+          node --check extension-v2/chrome/popup.js
+          node --check extension-v2/firefox/core.js
+          node --check extension-v2/firefox/background.js
+      - name: Unit tests
+        run: node --test extension-v2/tests/core.test.mjs

@@ -21,7 +21,7 @@ $ErrorActionPreference = "Stop"
 
 # Configuration  the repository root IS the app folder (Cargo.toml lives here).
 $AppDir = $PSScriptRoot
-$ExtensionDir = Join-Path $AppDir "extension"
+$ExtensionDir = Join-Path $AppDir "extension-v2"
 $TargetDir = Join-Path $env:LOCALAPPDATA "FlowGet"
 $DataDir = Join-Path $env:APPDATA "FlowGet"
 $HostName = "com.flowget.host"
@@ -77,10 +77,10 @@ if ($Uninstall) {
 }
 
 # --- Extension id -----------------------------------------------------------
-$extensionId = & (Join-Path $ExtensionDir "extension-id.ps1")
-if (-not $extensionId) {
-    throw "Could not compute the extension id from chrome\manifest.json"
-}
+# The id is pinned by the public `key` of extension-v2/chrome/manifest.json, so
+# it never changes and the browser registration below stays valid. Paste a
+# different id here only when a different key is used.
+$extensionId = "lipnnafdccpiiccngcfnmcadeapcolah"
 Write-Host "Extension id: $extensionId" -ForegroundColor Cyan
 
 # --- Build ------------------------------------------------------------------
@@ -184,7 +184,6 @@ $firefoxProject = Join-Path $ExtensionDir "firefox\flowget-host-manifest.json"
 Copy-Item $ChromeManifest $chromeProject -Force
 Copy-Item $FirefoxManifest $firefoxProject -Force
 Write-Host "Updated the project copies of the manifests" -ForegroundColor Green
-
 # --- Registry ---------------------------------------------------------------
 Write-Host "`nRegistering the native messaging host..." -ForegroundColor Yellow
 

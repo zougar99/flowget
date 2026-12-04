@@ -32,7 +32,18 @@ foreach ($exe in @("flowget.exe", "flowget-host.exe")) {
     if (-not (Test-Path $src)) { throw "Missing $src" }
     Copy-Item $src (Join-Path $Payload $exe) -Force
 }
-Copy-Item (Join-Path $Root "extension") (Join-Path $Payload "extension") -Recurse -Force
+# The browser extension (v2) is built from its shared sources first, so the
+# payload always ships the current files.
+$ExtensionRoot = Join-Path $Root "extension-v2"
+Push-Location $ExtensionRoot
+& powershell -ExecutionPolicy Bypass -File (Join-Path $ExtensionRoot "build.ps1") | Out-Null
+Pop-Location
+$ExtensionPayload = Join-Path $Payload "extension"
+New-Item -ItemType Directory -Path $ExtensionPayload -Force | Out-Null
+foreach ($browser in @("chrome", "firefox")) {
+    Copy-Item (Join-Path $ExtensionRoot "$browser") (Join-Path $ExtensionPayload $browser) -Recurse -Force
+}
+Copy-Item (Join-Path $ExtensionRoot "README.md") (Join-Path $ExtensionPayload "README.md") -Force
 $version = (Select-String -Path (Join-Path $Root "Cargo.toml") -Pattern '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
 $version | Out-File -FilePath (Join-Path $Payload "version.txt") -Encoding ascii -NoNewline
 Write-Host "Payload ready (version $version)" -ForegroundColor Green

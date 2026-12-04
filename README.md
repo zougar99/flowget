@@ -1,4 +1,4 @@
-﻿# FlowGet
+# FlowGet
 
 A download manager for Windows (Rust + egui) with a browser extension that hands
 links over to the app. Hosted as a private repository.
@@ -40,7 +40,7 @@ cargo run --release --bin make-icons
 
 writes:
 
-- `extension/chrome/icons/icon{16,32,48,64,128}.png` and the same for Firefox
+- `extension-v2/chrome/icons/icon{16,32,48,64,128}.png` and the same for Firefox
 - `assets/flowget-{16,24,32,48,64,256}.png` and `assets/flowget.ico`
 - the icon inside `flowget.exe` (the taskbar and the Explorer show it)
 
@@ -121,14 +121,16 @@ paths and registers the host for Chrome, Edge and Firefox.
 
 Then load the extension:
 
-- **Chrome / Edge**: `chrome://extensions` → *Developer mode* → *Load unpacked* →
-  `extension\chrome`.
+- **Chrome / Edge**: build the extension first
+  (`powershell -ExecutionPolicy Bypass -File extension-v2\build.ps1`), then
+  `chrome://extensions` → *Developer mode* → *Load unpacked* →
+  `extension-v2\chrome`.
   The id must be `lipnnafdccpiiccngcfnmcadeapcolah` — it is pinned by the
   `key` field of the manifest, so it never changes.
 - **Firefox**: `about:debugging` → *This Firefox* → *Load Temporary Add-on* →
-  `extension\firefox\manifest.json`.
+  `extension-v2\firefox\manifest.json`.
 
-Details and troubleshooting: [`extension/README.md`](extension/README.md).
+Details and troubleshooting: [`extension-v2/README.md`](extension-v2/README.md).
 
 ## Test the bridge without a browser
 
@@ -223,12 +225,12 @@ The app exposes control surfaces for local scripts and remote desktop/VPS-style 
 | `src/toast.rs` | Windows toast notifications |
 | `src/thumbs.rs` | image thumbnail cache/render helpers |
 | `src/logo.rs` | programmatic app/extension branding assets |
-| `extension/` | Chrome/Edge and Firefox extensions |
+| `extension-v2/` | Chrome/Edge (MV3) and Firefox (MV2) integration, one shared core |
 | `install.ps1` | installs the app and registers the browser bridge |
 | `package.ps1` | builds a portable release zip (binaries + extension + notes) |
 | `test-bridge.ps1` | sends a real native message to the host |
 | `test-websocket.mjs` | talks to the app over WebSocket |
-| `extension/test-background.mjs` | checks extension background/capture logic |
+| `extension-v2/tests/core.test.mjs` | unit tests of the capture core (`node --test`) |
 | `RELEASE-CHECKLIST.md` | manual validation and release/roadmap checklist |
 
 ## Other notes

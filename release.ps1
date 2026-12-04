@@ -37,8 +37,8 @@ Replace-InFile (Join-Path $AppDir "Cargo.toml") "version = `"$current`"" "versio
 Replace-InFile (Join-Path $AppDir "package.ps1") "`$Version = `"$current`"" "`$Version = `"$Version`""
 # The extension is published at the same time as the app.
 $manifestFiles = @(
-    (Join-Path $AppDir "extension\chrome\manifest.json"),
-    (Join-Path $AppDir "extension\firefox\manifest.json")
+    (Join-Path $AppDir "extension-v2\chrome\manifest.json"),
+    (Join-Path $AppDir "extension-v2\firefox\manifest.json")
 )
 $extPattern = '"version": "\d+\.\d+\.\d+"'
 foreach ($m in $manifestFiles) {

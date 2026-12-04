@@ -1,26 +1,26 @@
-﻿# FlowGet release checklist (v0.2.0 / extension v1.3.0)
+# FlowGet release checklist (v0.4.x / extension v2.0.0)
 
-Use this on a Windows machine with Chrome/Edge and optionally Firefox installed. Automated checks in this repo: `cargo build`, `cargo test` (58 passed), `node extension/test-background.mjs` (28 passed).
+Use this on a Windows machine with Chrome/Edge and optionally Firefox installed. Automated checks in this repo: `cargo build`, `cargo test` (81 passed), `pwsh -File extension-v2/build.ps1`, `node --test extension-v2/tests/core.test.mjs` (8 passed).
 
 ## 1. Build and install
 
 - [ ] Build release binaries:
   ```powershell
-  cd app
+  cd "C:\Users\werlist99\Documents\Craft Anything\flowget"
   cargo build --release
   ```
 - [ ] Install/register native host + manifests (or run portable exe):
   ```powershell
-  powershell -ExecutionPolicy Bypass -File app\install.ps1
+  powershell -ExecutionPolicy Bypass -File install.ps1
   ```
 - [ ] Start app: `%LOCALAPPDATA%\FlowGet\flowget.exe` (or `flowget.exe --portable` to keep runtime data beside the exe).
 - [ ] Reload extension:
-  - Chrome/Edge: `chrome://extensions` → Developer mode → Reload unpacked `extension\chrome` (ID must remain `lipnnafdccpiiccngcfnmcadeapcolah`).
-  - Firefox: `about:debugging` → This Firefox → Load Temporary Add-on `extension\firefox\manifest.json`.
+  - Chrome/Edge: `chrome://extensions` → Developer mode → Reload unpacked `extension-v2\chrome` (ID must remain `lipnnafdccpiiccngcfnmcadeapcolah`).
+  - Firefox: `about:debugging` → This Firefox → Load Temporary Add-on `extension-v2\firefox\manifest.json`.
 
 ## 2. Bridge and capture validation
 
-- [ ] `powershell -File app\test-bridge.ps1 -Action ping` returns app running.
+- [ ] `powershell -File test-bridge.ps1 -Action ping` returns app running.
 - [ ] Extension popup shows connected/running state; "Open FlowGet" focuses app.
 - [ ] Normal file download is captured (per settings/file types) and appears in app.
 - [ ] YouTube: MP4/audio options/icon/panel appear as expected; chosen download starts and completes visibly.

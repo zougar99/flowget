@@ -45,8 +45,14 @@ foreach ($exe in @("flowget.exe", "flowget-host.exe")) {
     Write-Host "Included: $exe" -ForegroundColor Green
 }
 
-# The browser extension, ready to load unpacked from the package.
-Copy-Item (Join-Path $AppDir "extension") (Join-Path $PackageDir "extension") -Recurse -Force
+# The browser extension (built by extension-v2/build.ps1), ready to load
+# unpacked from the package.
+$ExtensionRoot = Join-Path $AppDir "extension-v2"
+$ExtensionOut = Join-Path $PackageDir "extension"
+New-Item -ItemType Directory -Path $ExtensionOut -Force | Out-Null
+foreach ($browser in @("chrome", "firefox")) {
+    Copy-Item (Join-Path $ExtensionRoot "$browser") (Join-Path $ExtensionOut $browser) -Recurse -Force
+}
 
 $note = @"
 FlowGet portable $Version
@@ -61,10 +67,9 @@ Browser bridge:
   * in Firefox use about:debugging -> Load Temporary Add-on ->
     extension\firefox\manifest.json.
 
-  The native messaging host (flowget-host.exe) is only needed for the
-  fallback channel. For a signed/portable setup the WebSocket on
-  127.0.0.1:1002 is enough; native messaging registration is done by
-  app\install.ps1 on a normal install.
+  The browser companion talks to the app through the native messaging host
+  (flowget-host.exe), so no local port is opened. app\install.ps1 registers
+  the host for a normal install; the setup.exe does it too.
 
 Local control (app must be running):
   flowget.exe status | list | add <url> [--name N] [--folder D] [--mirror URL]

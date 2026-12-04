@@ -208,7 +208,10 @@
       content_type: String(f.contentType || ""),
       content_length: Number(f.contentLength) > 0 ? Number(f.contentLength) : 0,
       is_media: !!(f.isMedia || f.stream),
-      via: String(f.via || "")
+      via: String(f.via || ""),
+      // The capture starts right away, the way the IDM integration does: the
+      // app does not park it behind the "Download file info" window.
+      ask: f.ask === true
     };
     if (f.stream) {
       capture.stream = {

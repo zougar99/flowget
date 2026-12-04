@@ -16,7 +16,7 @@ const APP_SIZES: [u32; 6] = [16, 24, 32, 48, 64, 256];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let project = project_dir()?;
-    let extension = project.join("extension");
+    let extension = project.join("extension-v2");
     let assets = project.join("assets");
     fs::create_dir_all(&assets)?;
 
