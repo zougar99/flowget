@@ -4977,6 +4977,8 @@ impl FlowGetApp {
                             d.fraction(),
                             d.status,
                             9.0,
+                            self.prefs.theme,
+                            ui.input(|input| input.time) as f32,
                         );
                         ui.add_space(2.0);
                         let detail = if d.status == Status::Error {
@@ -9361,6 +9363,11 @@ impl eframe::App for FlowGetApp {
         // Keep the UI (and the browser command channel) alive even when the
         // window is idle, so the extension is answered right away.
         ctx.request_repaint_after(Duration::from_millis(250));
+        // While something downloads the bars and the numbers move: the frames
+        // are asked for continuously, then the window goes back to 4 a second.
+        if !self.demo && (self.active_count() > 0 || self.unread_notices() > 0 && self.show_notices) {
+            ctx.request_repaint();
+        }
 
         // Clipboard monitoring: a copied link waits for a decision in the
         // corner of the window, the way FlowGet asks.
@@ -9874,9 +9881,21 @@ fn paint_file_icon(
     );
 }
 
-fn paint_progress(painter: &egui::Painter, rect: Rect, fraction: f32, status: Status, height: f32) {
+fn paint_progress(
+    painter: &egui::Painter,
+    rect: Rect,
+    fraction: f32,
+    status: Status,
+    height: f32,
+    theme: Theme,
+    time: f32,
+) {
     let radius = height / 2.0;
-    painter.rect_filled(rect, radius, Color32::from_rgb(0xDF, 0xE5, 0xED));
+    let track = match theme {
+        Theme::Light => Color32::from_rgb(0xDF, 0xE5, 0xED),
+        Theme::Dark => Color32::from_rgb(0x2A, 0x2F, 0x3A),
+    };
+    painter.rect_filled(rect, radius, track);
     let color = match status {
         Status::Complete => GREEN,
         Status::Error => RED,
@@ -9884,10 +9903,33 @@ fn paint_progress(painter: &egui::Painter, rect: Rect, fraction: f32, status: St
         Status::Queued => Color32::from_rgb(0x9A, 0xA6, 0xB6),
         Status::Downloading => ACCENT,
     };
-    if fraction > 0.0 {
-        let width = (rect.width() * fraction.clamp(0.0, 1.0)).max(2.0);
-        let filled = Rect::from_min_size(rect.min, Vec2::new(width, rect.height()));
-        painter.rect_filled(filled, radius, color);
+    if fraction <= 0.0 {
+        // Nothing yet: a faint hint that the bar is waiting for the first byte.
+        if status == Status::Downloading {
+            let pulse = ((time * 1.6).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+            painter.rect_filled(rect, radius, mix(track, color, 0.10 + 0.18 * pulse));
+        }
+        return;
+    }
+    let width = (rect.width() * fraction.clamp(0.0, 1.0)).max(2.0);
+    let filled = Rect::from_min_size(rect.min, Vec2::new(width, rect.height()));
+    painter.rect_filled(filled, radius, color);
+    // A soft band runs along the filled part while the file is moving: the
+    // window says "this is alive" without a number that jumps around.
+    if status == Status::Downloading {
+        let span = (filled.width() * 0.65).clamp(36.0, 140.0);
+        let travel = filled.width() + span;
+        let phase = (time * 0.45).fract();
+        let x = filled.left() - span + travel * phase;
+        let left = x.max(filled.left() + 1.0);
+        let right = (x + span).min(filled.right() - 1.0);
+        if right - left > 1.0 {
+            let band = Rect::from_min_max(
+                egui::pos2(left, filled.top() + 1.0),
+                egui::pos2(right, filled.bottom() - 1.0),
+            );
+            painter.rect_filled(band, radius, mix(color, Color32::WHITE, 0.25));
+        }
     }
 }
 
@@ -10539,7 +10581,15 @@ fn draw_download_row(
             egui::pos2(cols.progress_x + bar_width / 2.0, cy),
             Vec2::new(bar_width, 6.0),
         );
-        paint_progress(&painter, bar_rect, d.fraction(), d.status, 6.0);
+        paint_progress(
+            &painter,
+            bar_rect,
+            d.fraction(),
+            d.status,
+            6.0,
+            theme,
+            ui.input(|input| input.time) as f32,
+        );
         let percent = if d.status == Status::Complete {
             "100%".to_string()
         } else if d.total_bytes == 0 {
