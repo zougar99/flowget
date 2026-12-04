@@ -4197,31 +4197,34 @@ impl FlowGetApp {
                     }
 
                     ui.add_space(4.0);
-                    if tool_button(ui, "Start", can_start) {
+                    // The actions of a download: only icons, with a tooltip, the
+                    // way the toolbar of IDM is built (it leaves room for the
+                    // rest of the window).
+                    if icon_tool_button(ui, ToolIcon::Play, "Start / resume", can_start) {
                         action = Some(Action::StartSelected);
                     }
-                    if tool_button(ui, "Pause", can_pause) {
+                    if icon_tool_button(ui, ToolIcon::Pause, "Pause", can_pause) {
                         action = Some(Action::PauseSelected);
                     }
-                    if tool_button(ui, "Remove", can_remove) {
+                    if icon_tool_button(ui, ToolIcon::Remove, "Remove from the list", can_remove) {
                         action = Some(Action::RemoveSelected);
                     }
                     ui.add_space(4.0);
                     vertical_separator(ui);
                     ui.add_space(4.0);
-                    if tool_button(ui, "Options", true) {
+                    if icon_tool_button(ui, ToolIcon::Gear, "Options", true) {
                         action = Some(Action::Options);
                     }
-                    if tool_button(ui, "Browser", true) {
+                    if icon_tool_button(ui, ToolIcon::Globe, "Browser integration", true) {
                         action = Some(Action::Browser);
                     }
-                    if tool_button(ui, "Scheduler", true) {
+                    if icon_tool_button(ui, ToolIcon::Clock, "Scheduler", true) {
                         action = Some(Action::Scheduler);
                     }
-                    if tool_button(ui, "Page Grabber", true) {
+                    if icon_tool_button(ui, ToolIcon::Grabber, "Page Grabber", true) {
                         action = Some(Action::Grabber);
                     }
-                    if tool_button(ui, "Media Sniffer", true) {
+                    if icon_tool_button(ui, ToolIcon::Media, "Media Sniffer", true) {
                         action = Some(Action::MediaSniffer);
                     }
 
@@ -7617,7 +7620,7 @@ impl FlowGetApp {
                     } else if form.start_now {
                         "Start download".to_string()
                     } else {
-                        "Add to list".to_string()
+                        "Download Later".to_string()
                     };
                     if action_button(ui, &primary, true, 124.0) {
                         outcome = Some(if form.batch {
@@ -10242,16 +10245,133 @@ fn ellipsize(text: &str, max_chars: usize) -> String {
     out
 }
 
-fn tool_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    let button = egui::Button::new(
-        RichText::new(label)
-            .size(12.5)
-            .color(if enabled { text_color() } else { disabled_text() }),
-    )
-    .min_size(Vec2::new(0.0, 32.0))
-    .corner_radius(8.0)
-    .fill(control_fill());
-    ui.add_enabled(enabled, button).clicked()
+/// The icon of a toolbar button, drawn with lines and shapes (no icon font).
+#[derive(Clone, Copy)]
+enum ToolIcon {
+    Play,
+    Pause,
+    Remove,
+    Gear,
+    Globe,
+    Clock,
+    Grabber,
+    Media,
+}
+
+fn paint_tool_icon(painter: &egui::Painter, rect: Rect, icon: ToolIcon, color: Color32) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height()) / 2.0;
+    match icon {
+        ToolIcon::Play => {
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(c.x - s * 0.5, c.y - s * 0.78),
+                    egui::pos2(c.x - s * 0.5, c.y + s * 0.78),
+                    egui::pos2(c.x + s * 0.8, c.y),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        ToolIcon::Pause => {
+            let width = s * 0.34;
+            let height = s * 1.5;
+            painter.rect_filled(
+                Rect::from_center_size(egui::pos2(c.x - s * 0.36, c.y), Vec2::new(width, height)),
+                1.0,
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_center_size(egui::pos2(c.x + s * 0.36, c.y), Vec2::new(width, height)),
+                1.0,
+                color,
+            );
+        }
+        ToolIcon::Remove => {
+            let d = s * 0.7;
+            let stroke = Stroke::new(1.6_f32, color);
+            painter.line_segment([egui::pos2(c.x - d, c.y - d), egui::pos2(c.x + d, c.y + d)], stroke);
+            painter.line_segment([egui::pos2(c.x - d, c.y + d), egui::pos2(c.x + d, c.y - d)], stroke);
+        }
+        ToolIcon::Gear => {
+            painter.circle_stroke(c, s * 0.62, Stroke::new(1.4_f32, color));
+            for tooth in 0..8 {
+                let angle = tooth as f32 * std::f32::consts::TAU / 8.0;
+                painter.line_segment(
+                    [
+                        egui::pos2(c.x + angle.cos() * s * 0.78, c.y + angle.sin() * s * 0.78),
+                        egui::pos2(c.x + angle.cos() * s, c.y + angle.sin() * s),
+                    ],
+                    Stroke::new(1.4_f32, color),
+                );
+            }
+        }
+        ToolIcon::Globe => {
+            painter.circle_stroke(c, s * 0.82, Stroke::new(1.3_f32, color));
+            painter.line_segment(
+                [egui::pos2(c.x - s * 0.82, c.y), egui::pos2(c.x + s * 0.82, c.y)],
+                Stroke::new(1.2_f32, color),
+            );
+            painter.line_segment(
+                [egui::pos2(c.x, c.y - s * 0.82), egui::pos2(c.x, c.y + s * 0.82)],
+                Stroke::new(1.2_f32, color),
+            );
+        }
+        ToolIcon::Clock => {
+            painter.circle_stroke(c, s * 0.82, Stroke::new(1.3_f32, color));
+            painter.line_segment([c, egui::pos2(c.x, c.y - s * 0.5)], Stroke::new(1.3_f32, color));
+            painter.line_segment(
+                [c, egui::pos2(c.x + s * 0.42, c.y + s * 0.2)],
+                Stroke::new(1.3_f32, color),
+            );
+        }
+        ToolIcon::Grabber => {
+            painter.circle_stroke(
+                egui::pos2(c.x - s * 0.2, c.y - s * 0.2),
+                s * 0.58,
+                Stroke::new(1.4_f32, color),
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x + s * 0.22, c.y + s * 0.22),
+                    egui::pos2(c.x + s * 0.82, c.y + s * 0.82),
+                ],
+                Stroke::new(1.8_f32, color),
+            );
+        }
+        ToolIcon::Media => {
+            let body = Rect::from_center_size(c, Vec2::new(s * 1.8, s * 1.25));
+            painter.rect_stroke(
+                body,
+                2.0,
+                Stroke::new(1.3_f32, color),
+                egui::StrokeKind::Inside,
+            );
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(c.x - s * 0.22, c.y - s * 0.32),
+                    egui::pos2(c.x - s * 0.22, c.y + s * 0.32),
+                    egui::pos2(c.x + s * 0.36, c.y),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+    }
+}
+
+/// A toolbar button that is only an icon (the tooltip says what it does), the
+/// way the toolbar of IDM is built.
+fn icon_tool_button(ui: &mut egui::Ui, icon: ToolIcon, tooltip: &str, enabled: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+    let painter = ui.painter();
+    if enabled && response.hovered() {
+        painter.rect_filled(rect, 8.0, control_fill());
+    }
+    let color = if enabled { text_color() } else { disabled_text() };
+    paint_tool_icon(painter, rect.shrink(8.0), icon, color);
+    let response = response.on_hover_text(tooltip);
+    response.clicked() && enabled
 }
 
 /// The fill of a secondary control (a toolbar button, a dialog button).

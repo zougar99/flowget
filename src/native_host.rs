@@ -84,20 +84,6 @@ fn write_message<W: Write>(w: &mut W, v: &Value) -> io::Result<()> {
 
 /// Leaves the download in the inbox and starts the desktop app, so the app
 /// picks it up (it owns the download list and decides what starts).
-fn queue_in_inbox(capture_id: &str, msg: &Value) -> Value {
-    if let Err(err) = write_inbox(capture_id, msg) {
-        return json!({ "status": "error", "message": err });
-    }
-    // The app is closed: open it so the download starts right away.
-    start_gui(&["--show"]);
-    json!({
-        "status": "ok",
-        "action": "download",
-        "queued": capture_id,
-        "delivered": "queue",
-    })
-}
-
 /// Writes the capture to the inbox without starting the app.
 ///
 /// It is the write-ahead copy: it exists before the app is asked, so a crash of
