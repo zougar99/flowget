@@ -101,15 +101,19 @@ fn queue_in_inbox(capture_id: &str, msg: &Value) -> Value {
 /// Writes the capture to the inbox without starting the app.
 ///
 /// It is the write-ahead copy: it exists before the app is asked, so a crash of
-/// the app between its answer and its next save cannot lose the link.
-fn write_inbox(capture_id: &str, msg: &Value) -> Result<(), String> {
-    let url = msg.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+/// the app between its answer and its next save cannot lose the link. The whole
+/// command is kept (cookies, user agent, size), so a capture that waits here is
+/// downloaded exactly like one that arrived with the app running.
+fn write_inbox(capture_id: &str, command: &Value) -> Result<(), String> {
+    let url = command
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
     if url.is_empty() {
         return Err("missing url".to_string());
     }
-    let filename = msg.get("filename").and_then(|v| v.as_str()).unwrap_or("");
-    let referrer = msg.get("referrer").and_then(|v| v.as_str()).unwrap_or("");
-    inbox::write_entry(capture_id, url, filename, referrer)
+    inbox::write_capture(capture_id, command)
         .map(|_path| ())
         .map_err(|err| format!("could not queue the download: {err}"))
 }

@@ -2983,18 +2983,45 @@ impl FlowGetApp {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            // The rest of the capture travels with the entry: the cookies, the
+            // browser and the size are applied exactly like a capture that
+            // arrived while the app was running.
+            let cookies = value
+                .get("cookies")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|cookies| !cookies.is_empty())
+                .map(str::to_string);
+            let user_agent = value
+                .get("user_agent")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|agent| !agent.is_empty())
+                .map(str::to_string);
+            let total_bytes = value
+                .get("content_length")
+                .and_then(|v| v.as_u64())
+                .filter(|size| *size > 0);
             let category = Category::from_filename(&filename);
             let folder = self.prefs.default_folder.clone();
             let start_now = self.prefs.auto_start;
+            let overrides = AddOverrides {
+                // The referrer is a header, never the note of the user.
+                referrer: Some(referrer),
+                cookies,
+                user_agent,
+                total_bytes,
+                ..Default::default()
+            };
             match self.insert_download(NewDownload {
                 url,
                 folder,
                 filename,
-                description: referrer,
+                description: String::new(),
                 category,
                 start_now,
                 quiet: true,
-            }, AddOverrides::default()) {
+            }, overrides) {
                 Ok(download_id) => {
                     if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == download_id) {
                         row.d.source_id = Some(id.clone());

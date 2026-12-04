@@ -34,16 +34,27 @@ pub fn write_entry(
     filename: &str,
     referrer: &str,
 ) -> std::io::Result<String> {
+    write_capture(
+        id,
+        &json!({
+            "url": url,
+            "filename": filename,
+            "referrer": referrer,
+        }),
+    )
+}
+
+/// Writes one entry with the whole command of the capture.
+///
+/// The cookies, the user agent and the size of the browser session travel with
+/// the link: a capture that arrives while the app is closed must be downloaded
+/// with the same session as one that arrives while it runs.
+pub fn write_capture(id: &str, command: &Value) -> std::io::Result<String> {
     let dir = inbox_dir();
     std::fs::create_dir_all(&dir)?;
-    let body = json!({
-        "url": url,
-        "filename": filename,
-        "referrer": referrer,
-    });
     let final_path = dir.join(format!("{id}.json"));
     let temp_path = dir.join(format!("{id}.tmp"));
-    std::fs::write(&temp_path, serde_json::to_vec(&body)?)?;
+    std::fs::write(&temp_path, serde_json::to_vec(command)?)?;
     std::fs::rename(&temp_path, &final_path)?;
     Ok(id.to_string())
 }
@@ -160,5 +171,28 @@ mod tests {
 
         remove_entry(&id);
         assert!(!pending_entries().iter().any(|(entry_id, _)| entry_id == &id));
+    }
+
+    #[test]
+    fn the_session_of_the_capture_travels_with_the_entry() {
+        let id = new_capture_id();
+        let command = json!({
+            "action": "download",
+            "url": "https://example.com/protected.zip",
+            "filename": "protected.zip",
+            "referrer": "https://example.com/page",
+            "cookies": "sid=secret",
+            "user_agent": "Mozilla/5.0 test",
+            "content_length": 4096,
+        });
+        write_capture(&id, &command).expect("the entry must be written");
+        let found = pending_entries()
+            .into_iter()
+            .find(|(entry_id, _)| entry_id == &id)
+            .expect("the entry must be listed");
+        assert_eq!(found.1["cookies"], "sid=secret");
+        assert_eq!(found.1["user_agent"], "Mozilla/5.0 test");
+        assert_eq!(found.1["content_length"], 4096);
+        remove_entry(&id);
     }
 }
