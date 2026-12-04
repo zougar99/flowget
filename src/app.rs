@@ -837,10 +837,14 @@ struct DashData {
     queued: usize,
     finished: usize,
     unfinished: usize,
-    total: u64,
     speed: f64,
     /// Size and count per category, biggest first.
     categories: Vec<(Category, u64, usize)>,
+    /// The bytes and files of today, and over the life of the list.
+    today_bytes: u64,
+    today_files: u64,
+    all_bytes: u64,
+    all_files: u64,
     /// The last events: kind, text, "3 minutes ago".
     recent: Vec<(NoticeKind, String, String)>,
     /// The biggest files of the list.
@@ -929,6 +933,8 @@ pub struct FlowGetApp {
     last_history_pass: Instant,
     speed_history: VecDeque<f32>,
     last_sample: Instant,
+    /// The bytes and files finished today and over the life of the list.
+    stats: DayStats,
     /// Which page the main area shows (the list or the dashboard).
     view: View,
     /// The activity centre: the last things that happened, newest first.
@@ -1081,8 +1087,17 @@ impl FlowGetApp {
         // screenshots. It wins over the stored preference for this run.
         theme_override: Option<Theme>,
     ) -> Self {
-        let (rows, prefs, next_id) = if demo {
-            (demo_rows(), Prefs::default(), 20)
+        let (rows, prefs, next_id, stats) = if demo {
+            // The screenshots show a day of work.
+            let mut stats = DayStats {
+                day: DayStats::today(),
+                bytes: 3_986_000_000,
+                files: 9,
+                total_bytes: 48_600_000_000,
+                total_files: 132,
+            };
+            stats.roll_over();
+            (demo_rows(), Prefs::default(), 20, stats)
         } else {
             let state = load_state();
             (
@@ -1099,6 +1114,7 @@ impl FlowGetApp {
                     .collect(),
                 state.prefs,
                 state.next_id,
+                state.stats,
             )
         };
         // A theme asked for on the command line wins over the preference, but
@@ -1233,6 +1249,7 @@ impl FlowGetApp {
             last_history_pass: Instant::now() - Duration::from_secs(3600),
             speed_history,
             last_sample: Instant::now(),
+            stats,
             view: start_view,
             notices: VecDeque::new(),
             notices_seen: 0,
@@ -1509,6 +1526,13 @@ impl FlowGetApp {
             format!("FlowGet - {} finished", self.finished_count)
         } else {
             "FlowGet Download Manager".to_string()
+        };
+        // The events that were not looked at yet are worth a word.
+        let unread = self.unread_notices();
+        let text = if unread > 0 {
+            format!("{text} - {unread} new event(s)")
+        } else {
+            text
         };
         let _ = tray.set_tooltip(Some(text));
     }
@@ -2362,6 +2386,8 @@ impl FlowGetApp {
         // The lines of the activity centre are collected here and added after
         // the loop, so the rows are not borrowed twice.
         let mut new_notices: Vec<(NoticeKind, String)> = Vec::new();
+        // The size of every file that finished on this frame.
+        let mut completed_sizes: Vec<u64> = Vec::new();
         for (index, row) in self.rows.iter_mut().enumerate() {
             let Some(rt) = row.rt.clone() else {
                 continue;
@@ -2410,6 +2436,7 @@ impl FlowGetApp {
                     // archive start now.
                     if !was_complete {
                         just_finished.push(row.d.id);
+                        completed_sizes.push(row.d.total_bytes);
                         new_notices.push((
                             NoticeKind::Done,
                             format!("{} finished", row.d.filename),
@@ -2504,6 +2531,10 @@ impl FlowGetApp {
         }
         for (kind, text) in new_notices {
             self.notice(kind, text);
+        }
+        for size in completed_sizes {
+            self.stats.record(size);
+            self.dirty = true;
         }
         // A restart that was waiting for the previous worker to stop runs now.
         if let Some(id) = self.pending_start.take() {
@@ -2838,6 +2869,7 @@ impl FlowGetApp {
             downloads: self.rows.iter().map(|r| r.d.clone()).collect(),
             prefs: self.prefs.clone(),
             next_id: self.next_id,
+            stats: self.stats.clone(),
         };
         match save_state(&state) {
             Ok(()) => {
@@ -4341,8 +4373,11 @@ impl FlowGetApp {
             queued: self.count_for(Filter::Queued),
             finished: self.count_for(Filter::Finished),
             unfinished: self.count_for(Filter::Unfinished),
-            total: self.total_saved(),
             speed: self.total_speed(),
+            today_bytes: self.stats.bytes,
+            today_files: self.stats.files,
+            all_bytes: self.stats.total_bytes,
+            all_files: self.stats.total_files,
             categories,
             recent,
             largest,
@@ -4381,7 +4416,7 @@ impl FlowGetApp {
         );
         let total_shown = ctx.animate_value_with_time(
             egui::Id::new("dash-total"),
-            data.total as f32,
+            data.today_bytes as f32,
             0.6,
         ) as u64;
         let speed_shown = ctx.animate_value_with_time(
@@ -4520,10 +4555,18 @@ impl FlowGetApp {
                                 .color(text_color()),
                         );
                         ui.label(
-                            RichText::new("across this list")
-                                .size(10.0)
-                                .color(muted_color()),
-                        );
+                            RichText::new(format!(
+                                "{} file(s) today · {} all time",
+                                data.today_files,
+                                short_bytes(data.all_bytes)
+                            ))
+                            .size(10.0)
+                            .color(muted_color()),
+                        )
+                        .on_hover_text(format!(
+                            "{} files finished since the list was started",
+                            data.all_files
+                        ));
                     });
                 });
                 ui.add_space(10.0);

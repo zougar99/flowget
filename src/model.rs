@@ -803,6 +803,52 @@ pub struct PersistedState {
     pub downloads: Vec<Download>,
     pub prefs: Prefs,
     pub next_id: u64,
+    pub stats: DayStats,
+}
+
+/// What was downloaded on one day, and over the life of the list.
+///
+/// The dashboard shows "today" and "all time"; the numbers are written with
+/// the list, so they survive a restart.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DayStats {
+    /// The day the daily numbers belong to ("2026-12-04", local time).
+    pub day: String,
+    /// The bytes finished that day.
+    pub bytes: u64,
+    /// How many files finished that day.
+    pub files: u64,
+    /// The bytes finished over the whole life of the list.
+    pub total_bytes: u64,
+    /// How many files finished over the whole life of the list.
+    pub total_files: u64,
+}
+
+impl DayStats {
+    /// The date of today, the way it is stored.
+    pub fn today() -> String {
+        chrono::Local::now().format("%Y-%m-%d").to_string()
+    }
+
+    /// Starts the day again when the clock has moved to another one.
+    pub fn roll_over(&mut self) {
+        let today = Self::today();
+        if self.day != today {
+            self.day = today;
+            self.bytes = 0;
+            self.files = 0;
+        }
+    }
+
+    /// Records one finished file.
+    pub fn record(&mut self, bytes: u64) {
+        self.roll_over();
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.files = self.files.saturating_add(1);
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.total_files = self.total_files.saturating_add(1);
+    }
 }
 
 pub fn default_download_folder() -> String {
@@ -1121,6 +1167,9 @@ pub fn load_state() -> PersistedState {
             if state.prefs.default_folder.is_empty() {
                 state.prefs.default_folder = default_download_folder();
             }
+            // A list written yesterday keeps its all-time numbers but starts
+            // the daily ones at zero.
+            state.stats.roll_over();
             return state;
         }
     }
@@ -1128,6 +1177,7 @@ pub fn load_state() -> PersistedState {
         downloads: Vec::new(),
         prefs: Prefs::default(),
         next_id: 1,
+        stats: DayStats::default(),
     }
 }
 
@@ -1621,6 +1671,25 @@ mod tests {
         assert_eq!(first.len(), 40);
         assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
         assert!(bridge_token_path().is_file());
+    }
+
+    #[test]
+    fn the_daily_numbers_roll_over() {
+        let mut stats = DayStats::default();
+        stats.record(100);
+        assert_eq!(stats.bytes, 100);
+        assert_eq!(stats.files, 1);
+        assert_eq!(stats.total_bytes, 100);
+        assert_eq!(stats.total_files, 1);
+        assert_eq!(stats.day, DayStats::today());
+
+        // A list written yesterday starts the day again but keeps the total.
+        stats.day = "2000-01-01".to_string();
+        stats.roll_over();
+        assert_eq!(stats.bytes, 0);
+        assert_eq!(stats.files, 0);
+        assert_eq!(stats.total_bytes, 100);
+        assert_eq!(stats.total_files, 1);
     }
 
     #[test]
