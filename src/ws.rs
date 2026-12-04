@@ -38,9 +38,21 @@ impl Hub {
             Ok(clients) => clients.clone(),
             Err(_) => return,
         };
-        for client in clients {
-            if let Ok(mut stream) = client.lock() {
-                let _ = write_frame(&mut stream, 0x1, text.as_bytes());
+        // A connection that cannot be written to any more (the browser closed
+        // the tab, the socket died) is dropped from the list.
+        let mut dead: Vec<Arc<Mutex<TcpStream>>> = Vec::new();
+        for client in &clients {
+            let broken = match client.lock() {
+                Ok(mut stream) => write_frame(&mut stream, 0x1, text.as_bytes()).is_err(),
+                Err(_) => true,
+            };
+            if broken {
+                dead.push(client.clone());
+            }
+        }
+        if !dead.is_empty() {
+            if let Ok(mut clients) = self.clients.lock() {
+                clients.retain(|client| !dead.iter().any(|gone| Arc::ptr_eq(client, gone)));
             }
         }
     }
@@ -50,7 +62,21 @@ impl Hub {
             clients.push(stream);
         }
     }
+
+    /// Forgets a connection when it goes away, so the list does not grow with
+    /// the connections that are already closed.
+    fn remove(&self, stream: &Arc<Mutex<TcpStream>>) {
+        if let Ok(mut clients) = self.clients.lock() {
+            clients.retain(|client| !Arc::ptr_eq(client, stream));
+        }
+    }
 }
+
+/// How many connections may be open at the same time.
+const MAX_CONNECTIONS: usize = 16;
+
+/// The connections that are open right now.
+static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Starts the WebSocket server. Returns false when the port is taken (the
 /// native messaging still works then).
@@ -63,10 +89,16 @@ pub fn start(port: u16, tx: Sender<IpcRequest>) -> std::io::Result<Hub> {
         .spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
+                if OPEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= MAX_CONNECTIONS {
+                    OPEN.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    continue;
+                }
                 let tx = tx.clone();
                 let hub = hub_for_thread.clone();
                 std::thread::spawn(move || {
                     let _ = handle_connection(stream, tx, hub);
+                    OPEN.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                 });
             }
         })?;
@@ -85,7 +117,15 @@ fn handle_connection(
     // that is dropped would lose the bytes it read ahead.
     let mut reader = BufReader::new(read_half);
 
-    let (key, protocol) = handshake(&mut reader)?;
+    let (key, protocol, origin) = handshake(&mut reader)?;
+    // A page of the browser always sends an Origin and is not the companion:
+    // only the extension may talk here. A local tool (the tests, curl) sends
+    // none and is allowed; the door itself is off unless `--ws` is given.
+    if !origin_allowed(origin.as_deref()) {
+        let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n");
+        let _ = stream.flush();
+        return Ok(());
+    }
     let mut response = String::from(
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n",
     );
@@ -146,16 +186,36 @@ fn handle_connection(
             }
         }
     }
+    // The connection is over: it must not stay in the list of the hub.
+    hub.remove(&writer);
     Ok(())
+}
+
+/// True when a connection may talk to the app.
+///
+/// The companion says where it comes from in its `Origin`; a page of the
+/// browser says `https://...` and is refused. A local tool (the tests, curl)
+/// sends no `Origin` at all and is allowed, because the door only opens when
+/// the app is started with `--ws`.
+fn origin_allowed(origin: Option<&str>) -> bool {
+    match origin {
+        Some(origin) => {
+            origin.starts_with("chrome-extension://") || origin.starts_with("moz-extension://")
+        }
+        None => true,
+    }
 }
 
 /// Reads the handshake and returns the key and the requested sub protocol.
 ///
 /// The header names are not case sensitive (RFC 6455): a browser sends them
 /// in lower case.
-fn handshake(reader: &mut BufReader<TcpStream>) -> std::io::Result<(String, Option<String>)> {
+fn handshake(
+    reader: &mut BufReader<TcpStream>,
+) -> std::io::Result<(String, Option<String>, Option<String>)> {
     let mut key = String::new();
     let mut protocol = None;
+    let mut origin = None;
     loop {
         let mut line = String::new();
         let read = reader.read_line(&mut line)?;
@@ -176,6 +236,7 @@ fn handshake(reader: &mut BufReader<TcpStream>) -> std::io::Result<(String, Opti
         match name.trim().to_ascii_lowercase().as_str() {
             "sec-websocket-key" => key = value,
             "sec-websocket-protocol" => protocol = Some(value),
+            "origin" => origin = Some(value),
             _ => {}
         }
     }
@@ -185,7 +246,7 @@ fn handshake(reader: &mut BufReader<TcpStream>) -> std::io::Result<(String, Opti
             "no websocket key",
         ));
     }
-    Ok((key, protocol))
+    Ok((key, protocol, origin))
 }
 
 /// Reads one frame: the opcode and the payload.
@@ -343,6 +404,18 @@ fn base64(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_companion_may_talk() {
+        assert!(origin_allowed(Some(
+            "chrome-extension://lipnnafdccpiiccngcfnmcadeapcolah"
+        )));
+        assert!(origin_allowed(Some("moz-extension://flowget@flowget.app")));
+        assert!(!origin_allowed(Some("https://evil.test")));
+        assert!(!origin_allowed(Some("http://127.0.0.1:8080")));
+        // A local tool sends no origin; the door is opt-in already.
+        assert!(origin_allowed(None));
+    }
 
     #[test]
     fn the_handshake_answer_is_the_one_of_the_standard() {
