@@ -252,7 +252,7 @@ fn describe_ago(elapsed: Duration) -> String {
     }
 }
 
-const BG: Color32 = Color32::from_rgb(0xF6, 0xF8, 0xFB);
+const BG: Color32 = Color32::from_rgb(0xED, 0xF1, 0xF7);
 const WHITE: Color32 = Color32::WHITE;
 
 fn panel_fill(theme: Theme) -> Color32 {
@@ -1017,6 +1017,9 @@ impl FlowGetApp {
         ipc_rx: Receiver<crate::ipc::IpcRequest>,
         api_rx: Receiver<crate::api::ApiRequest>,
         ws_hub: Option<crate::ws::Hub>,
+        // A theme asked for on the command line (`--theme dark`), used by the
+        // screenshots. It wins over the stored preference for this run.
+        theme_override: Option<Theme>,
     ) -> Self {
         let (rows, prefs, next_id) = if demo {
             (demo_rows(), Prefs::default(), 20)
@@ -1038,6 +1041,12 @@ impl FlowGetApp {
                 state.next_id,
             )
         };
+        // A theme asked for on the command line wins over the preference, but
+        // only for this run (nothing is written back).
+        let mut prefs = prefs;
+        if let Some(theme) = theme_override {
+            prefs.theme = theme;
+        }
         let clipboard_monitor = prefs.clipboard_monitor;
         let close_to_tray = prefs.close_to_tray;
         let theme = prefs.theme;
@@ -8730,6 +8739,42 @@ fn apply_style(ctx: &egui::Context, theme: Theme) {
     visuals.widgets.hovered.corner_radius = 8.0.into();
     visuals.widgets.active.corner_radius = 8.0.into();
     visuals.widgets.open.corner_radius = 8.0.into();
+
+    // Edges and depth. In the light theme a card and the panel used to be two
+    // whites a few steps apart, so the window looked flat: the page is a shade
+    // darker, the cards keep a hairline, and the windows get a soft shadow.
+    match theme {
+        Theme::Light => {
+            let line = Color32::from_rgb(0xDD, 0xE4, 0xEE);
+            visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, line);
+            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, line);
+            visuals.widgets.hovered.bg_stroke =
+                Stroke::new(1.0_f32, Color32::from_rgb(0xC2, 0xCD, 0xDD));
+            visuals.window_stroke = Stroke::new(1.0_f32, line);
+            visuals.window_shadow = egui::epaint::Shadow {
+                offset: [0, 3],
+                blur: 16,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0x0F, 0x17, 0x2A, 26),
+            };
+            visuals.popup_shadow = visuals.window_shadow;
+        }
+        Theme::Dark => {
+            let line = Color32::from_rgb(0x25, 0x2B, 0x36);
+            visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, line);
+            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, line);
+            visuals.widgets.hovered.bg_stroke =
+                Stroke::new(1.0_f32, Color32::from_rgb(0x33, 0x3C, 0x4B));
+            visuals.window_stroke = Stroke::new(1.0_f32, line);
+            visuals.window_shadow = egui::epaint::Shadow {
+                offset: [0, 4],
+                blur: 18,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 130),
+            };
+            visuals.popup_shadow = visuals.window_shadow;
+        }
+    }
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();

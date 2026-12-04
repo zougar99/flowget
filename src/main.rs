@@ -19,6 +19,7 @@ fn main() {
     let mut sniff_media: Option<String> = None;
     let mut show_window = false;
     let mut portable = false;
+    let mut theme: Option<flowget::model::Theme> = None;
     let mut api_port: u16 = api::API_PORT;
     let args: Vec<String> = std::env::args().collect();
 
@@ -43,6 +44,18 @@ fn main() {
                 }
             }
             "--demo" => demo = true,
+            "--theme" => {
+                // Used by the screenshots and by anyone who wants one theme
+                // without opening Preferences.
+                if let Some(value) = args.get(index + 1) {
+                    theme = match value.to_ascii_lowercase().as_str() {
+                        "dark" => Some(flowget::model::Theme::Dark),
+                        "light" => Some(flowget::model::Theme::Light),
+                        _ => theme,
+                    };
+                    index += 1;
+                }
+            }
             "--dialog" => {
                 if let Some(name) = args.get(index + 1) {
                     dialog = Some(name.clone());
@@ -225,6 +238,7 @@ fn main() {
                 ipc_rx,
                 api_rx,
                 ws_hub.clone(),
+                theme,
             )))
         }),
     ) {
