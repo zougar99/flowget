@@ -352,8 +352,26 @@ pub struct Download {
     #[serde(default)]
     pub archived: bool,
     /// The fingerprint of the file (SHA-256), computed when it is finished.
+    ///
+    /// It is the same idea as aria2's `--checksum`, but with no flag to turn
+    /// on: the hash is taken *while* the file is being finished, in the same
+    /// pass that already reads every byte to join the pieces, so a finished
+    /// file always carries a fingerprint and it costs no second read.
     #[serde(default)]
     pub checksum: Option<String>,
+    /// The fingerprint the *server* gave (the `Digest` header, `sha-256=…`),
+    /// or the one the user asked for. It is compared with `checksum` when the
+    /// file finishes: a mismatch means the bytes arrived from a cache, a proxy
+    /// or a mirror that served another file, and FlowGet says so instead of
+    /// keeping a corrupt file.
+    #[serde(default)]
+    pub expected_checksum: Option<String>,
+    /// Put the date of the server on the finished file (aria2's
+    /// `--remote-time`). It comes from the `Last-Modified` of the response, so
+    /// the file in the folder reads "the date of the site", not "the date I
+    /// downloaded it" — what a backup tool needs to skip it next time.
+    #[serde(default)]
+    pub remote_time: bool,
     /// The folder the archive was opened in.
     #[serde(default)]
     pub extracted_to: Option<String>,
@@ -689,6 +707,10 @@ pub struct Prefs {
     /// The fingerprint (SHA-256) of the file is computed when it is
     /// finished.
     pub verify_checksum: bool,
+    /// Every new download puts the date of the server on its finished file
+    /// (the `--remote-time` of aria2). A download can turn it off for itself
+    /// in the "Download file info" window.
+    pub remote_time: bool,
     /// A small picture of the image files is shown in the list.
     pub show_thumbnails: bool,
     pub auto_start: bool,
@@ -772,6 +794,7 @@ impl Default for Prefs {
             auto_extract: false,
             delete_archive_after_extract: false,
             verify_checksum: true,
+            remote_time: false,
             show_thumbnails: true,
             auto_start: true,
             show_details: true,
@@ -1625,6 +1648,9 @@ mod tests {
         assert!(!prefs.auto_extract);
         assert!(!prefs.delete_archive_after_extract);
         assert!(prefs.verify_checksum);
+        // `--remote-time` is off by default: the date of a finished file stays
+        // the date of the download, the way Windows shows it.
+        assert!(!prefs.remote_time);
         assert!(!prefs.speed_schedule.enabled);
     }
 

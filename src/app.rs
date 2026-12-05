@@ -624,6 +624,13 @@ struct FileInfoForm {
     name_template: String,
     /// The other addresses of the same file (the mirrors).
     mirrors: String,
+    /// The bytes of this file are checked against this SHA-256 when the
+    /// download finishes (the `--checksum=sha-256=…` of aria2, and the
+    /// `Digest: sha-256=…` header of the server, filled by the engine when
+    /// the server announces it).
+    checksum: String,
+    /// Write the date of the server on the finished file (`--remote-time`).
+    remote_time: bool,
     /// The page of the window that is open.
     tab: FileInfoTab,
 }
@@ -660,6 +667,8 @@ impl Default for FileInfoForm {
             proxy: String::new(),
             name_template: String::new(),
             mirrors: String::new(),
+            checksum: String::new(),
+            remote_time: false,
             tab: FileInfoTab::File,
         }
     }
@@ -705,6 +714,8 @@ impl FileInfoForm {
             proxy: d.proxy.clone(),
             name_template: d.name_template.clone(),
             mirrors: d.mirrors.join("\n"),
+            checksum: d.expected_checksum.clone().unwrap_or_default(),
+            remote_time: d.remote_time,
             tab: FileInfoTab::File,
         }
     }
@@ -942,6 +953,9 @@ pub struct FlowGetApp {
     /// The window with the numbers of the downloads.
     show_stats: bool,
     complete_dialog: Option<u64>,
+    /// The ids whose background jobs (the fingerprint, the archive) have
+    /// already been started once: a finished row is swept only one time.
+    post_jobs_started: std::collections::HashSet<u64>,
     /// The file info window that shows the details of a file before it is
     /// fetched. It holds the id of the download it belongs to.
     file_info: Option<u64>,
@@ -1135,6 +1149,12 @@ struct AddOverrides {
     auth: Option<String>,
     /// The proxy of the download ("host:port"), when a command gave one.
     proxy: Option<String>,
+    /// The SHA-256 the file must have (`--checksum` of aria2). A capture may
+    /// carry it from the page it came from; a mirror list is what makes it
+    /// useful (the wrong mirror is caught at once).
+    checksum: Option<String>,
+    /// Put the date of the server on the finished file (`--remote-time`).
+    remote_time: bool,
 }
 
 impl FlowGetApp {
@@ -1298,6 +1318,7 @@ impl FlowGetApp {
             duplicate_dialog: None,
             show_stats: false,
             complete_dialog: None,
+            post_jobs_started: std::collections::HashSet::new(),
             file_info,
             file_info_form: None,
             new_category_name: String::new(),
@@ -2414,6 +2435,16 @@ impl FlowGetApp {
             proxy: overrides.proxy.clone().unwrap_or_default(),
             // Remember which name template was used for this download.
             name_template: self.prefs.name_template.clone(),
+            // The checksum the capture (or a command) knows: normalized once,
+            // so the comparison at the end is a plain string compare.
+            expected_checksum: overrides
+                .checksum
+                .as_deref()
+                .map(engine::normalize_checksum)
+                .filter(|hash| !hash.is_empty()),
+            // The date of the site on the file, when the capture asked for it
+            // or when the preference of the app turns it on for everything.
+            remote_time: overrides.remote_time || self.prefs.remote_time,
             ..Default::default()
         };
         self.rows.insert(
@@ -2562,6 +2593,54 @@ impl FlowGetApp {
                     } else {
                         row.d.total_bytes = row.d.downloaded_bytes;
                     }
+                    // The checks and the date are done once, on the frame the
+                    // download is seen complete: the branch runs every frame
+                    // and a notice per frame would fill the activity centre.
+                    if !was_complete {
+                        // The fingerprint the engine took while it joined the
+                        // pieces: kept on the download, so a file always
+                        // carries its SHA-256 (aria2 needs `--checksum`).
+                        if row.d.checksum.is_none() {
+                            row.d.checksum = live.sha256.clone();
+                        }
+                        // `Digest: sha-256=…` of the server, or the hash the
+                        // user asked for: compared with the one that was
+                        // computed. A mismatch means the bytes came from
+                        // another file (a mirror, a cache, a proxy) — the app
+                        // says so instead of pretending it is fine.
+                        if row.d.expected_checksum.is_none() {
+                            row.d.expected_checksum = live.expected_sha256.clone();
+                        }
+                        // Owned copies: the message is written after the
+                        // borrow of the two fields is done (`row.d.error` is
+                        // written on the same row).
+                        let expected = row
+                            .d
+                            .expected_checksum
+                            .as_deref()
+                            .map(|text| text.trim().to_ascii_lowercase())
+                            .filter(|text| !text.is_empty());
+                        let actual = live.sha256.clone();
+                        if let (Some(expected), Some(actual)) = (expected, actual) {
+                            if expected != actual {
+                                row.d.error = Some(format!(
+                                    "The checksum of the file does not match (expected {expected}, the file is {actual})."
+                                ));
+                                new_notices.push((
+                                    NoticeKind::Error,
+                                    format!("{}: checksum mismatch", row.d.filename),
+                                ));
+                            }
+                        }
+                        // `--remote-time`: the date of the site goes on the
+                        // file, so the folder reads "the date of the server"
+                        // and a backup tool can skip what it already has.
+                        if row.d.remote_time {
+                            if let Some(seconds) = live.remote_modified {
+                                set_file_modified(&row.d.path(), seconds);
+                            }
+                        }
+                    }
                     // The file is new: the fingerprint and the opening of the
                     // archive start now.
                     if !was_complete {
@@ -2687,9 +2766,34 @@ impl FlowGetApp {
             self.last_segments = Instant::now();
         }
         // The jobs of the background (the fingerprint, the archive) start
-        // when a file is finished.
-        for id in just_finished {
+        // when a file is finished. A file that arrived already finished
+        // (imported, a capture of a file the browser had) never goes through
+        // the loop above with `rt`, so it gets its jobs here too.
+        // A cleared history leaves ids behind: they are dropped after the
+        // sweep (below), so the set never grows with the sessions.
+        let mut with_jobs = just_finished.clone();
+        for row in &self.rows {
+            if row.d.status == Status::Complete && row.rt.is_none() {
+                if self.post_jobs_started.contains(&row.d.id) {
+                    continue;
+                }
+                let checksum_missing = row.d.checksum.is_none()
+                    && (self.prefs.verify_checksum || row.d.expected_checksum.is_some());
+                let archive_waiting = self.prefs.auto_extract
+                    && row.d.extracted_to.is_none()
+                    && is_archive(&row.d.path());
+                if (checksum_missing || archive_waiting) && !with_jobs.contains(&row.d.id) {
+                    with_jobs.push(row.d.id);
+                }
+            }
+        }
+        for id in with_jobs {
+            self.post_jobs_started.insert(id);
             self.start_post_jobs(id);
+        }
+        if self.post_jobs_started.len() > self.rows.len() {
+            let ids: std::collections::HashSet<u64> = self.rows.iter().map(|r| r.d.id).collect();
+            self.post_jobs_started.retain(|id| ids.contains(id));
         }
         // The note of the tray is written when the loop of the downloads is
         // finished, so the list is not borrowed twice.
@@ -2711,7 +2815,15 @@ impl FlowGetApp {
         if !path.is_file() {
             return;
         }
-        let want_checksum = self.prefs.verify_checksum;
+        // The engine hashes the file while it writes it, so a file that came
+        // from the engine already carries its SHA-256: reading it again here
+        // would be the second pass that aria2 and Prism pay for. Only a file
+        // with no fingerprint yet (an old state, a download made by hand) is
+        // read again.
+        // A file the server (or the user) gave a checksum for is always
+        // hashed: the comparison is the whole point of the answer.
+        let want_checksum = row.d.checksum.is_none()
+            && (self.prefs.verify_checksum || row.d.expected_checksum.is_some());
         let want_extract = self.prefs.auto_extract && is_archive(&path);
         let delete_archive = self.prefs.delete_archive_after_extract;
 
@@ -2755,7 +2867,24 @@ impl FlowGetApp {
             match job {
                 Job::Checksum { id, hash } => {
                     if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
-                        row.d.checksum = Some(hash);
+                        row.d.checksum = Some(hash.clone());
+                        // The same answer as the one the engine gives when it
+                        // hashes while it joins: the `Digest` of the server, or
+                        // the hash the user typed, is compared here too.
+                        let expected = row
+                            .d
+                            .expected_checksum
+                            .as_deref()
+                            .map(|text| text.trim().to_ascii_lowercase())
+                            .filter(|text| !text.is_empty());
+                        if let Some(expected) = expected {
+                            if expected != hash {
+                                row.d.error = Some(format!(
+                                    "The checksum of the file does not match (expected {expected}, the file is {hash})."
+                                ));
+                                note = Some(format!("{}: checksum mismatch", row.d.filename));
+                            }
+                        }
                         self.dirty = true;
                     }
                 }
@@ -3247,12 +3376,31 @@ impl FlowGetApp {
                         .body_field("mirrors")
                         .and_then(|v| v.as_array().cloned())
                         .unwrap_or_default();
+                    // The checksum and the date of the site travel with the
+                    // request when a script gives them: `curl -d
+                    // "url=…&checksum=…&remote_time=true"`.
+                    let checksum = request.field("checksum").unwrap_or_default();
+                    let remote_time = request
+                        .body_field("remote_time")
+                        .map(|value| match value {
+                            serde_json::Value::Bool(flag) => flag,
+                            serde_json::Value::String(text) => {
+                                matches!(text.as_str(), "true" | "1" | "yes")
+                            }
+                            serde_json::Value::Number(number) => {
+                                number.as_i64().map(|n| n != 0).unwrap_or(false)
+                            }
+                            _ => false,
+                        })
+                        .unwrap_or(false);
                     let mut payload = serde_json::json!({
                         "action": "download",
                         "url": url,
                         "filename": filename,
                         "folder": folder,
                         "mirrors": mirrors,
+                        "checksum": checksum,
+                        "remote_time": remote_time,
                         // The API is a script: the file starts right away.
                         "ask": false,
                     });
@@ -3803,6 +3951,16 @@ impl FlowGetApp {
                 .map(str::trim)
                 .filter(|proxy| !proxy.is_empty())
                 .map(str::to_string),
+            // The checksum of the file, when the page the link came from gave
+            // one (a release page, a mirror index): the file is checked
+            // against it as soon as it finishes.
+            checksum: request
+                .str_field("checksum")
+                .map(str::trim)
+                .filter(|hash| !hash.is_empty())
+                .map(str::to_string),
+            // The date of the server on the finished file (`--remote-time`).
+            remote_time: request.bool_field("remote_time").unwrap_or(false),
         };
         match self.add_link(&url, &filename, &referrer, &capture_id, ask, overrides) {
             Ok(id) => {
@@ -7284,6 +7442,26 @@ impl FlowGetApp {
                                     .desired_rows(2),
                             );
                             ui.end_row();
+
+                            // --- the checksum of the file -----------------------
+                            ui.label(
+                                RichText::new("Checksum").size(11.0).color(muted_color()),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut form.checksum)
+                                        .hint_text("SHA-256 (empty = the one of the server)")
+                                        .desired_width(330.0),
+                                );
+                            });
+                            ui.end_row();
+
+                            // --- the date of the server --------------------------
+                            ui.label(
+                                RichText::new("Date of the site").size(11.0).color(muted_color()),
+                            );
+                            ui.checkbox(&mut form.remote_time, "Put it on the finished file");
+                            ui.end_row();
                         });
 
                     ui.label(
@@ -7474,6 +7652,9 @@ impl FlowGetApp {
             form.folder.trim().to_string()
         };
 
+        // The checksum of a finished file changed: its jobs run again after
+        // the borrow of the row is done.
+        let mut recheck = false;
         {
             let row = &mut self.rows[index];
             row.d.filename = filename;
@@ -7497,6 +7678,22 @@ impl FlowGetApp {
     row.d.auth = form.auth.trim().to_string();
     row.d.proxy = form.proxy.trim().to_string();
             row.d.name_template = form.name_template.trim().to_string();
+            // The checksum of the file: a SHA-256, or a `Digest` line of a
+            // server (`sha-256=…`); it is compared when the file finishes.
+            let wanted = form.checksum.trim().to_string();
+            let wanted = if wanted.is_empty() {
+                None
+            } else {
+                Some(engine::normalize_checksum(&wanted))
+            };
+            // A new checksum on a file that is already here is checked again:
+            // the old fingerprint belongs to the old answer.
+            if row.d.expected_checksum != wanted {
+                row.d.checksum = None;
+                recheck = true;
+            }
+            row.d.expected_checksum = wanted;
+            row.d.remote_time = form.remote_time;
             // The other addresses of the same file (the mirrors).
             row.d.mirrors = form
                 .mirror_list()
@@ -7523,6 +7720,12 @@ impl FlowGetApp {
                     rt.request_pause();
                 }
             }
+        }
+
+        // A new checksum was given to a file that is already finished: the
+        // sweep of the background jobs may start the hash again.
+        if recheck {
+            self.post_jobs_started.remove(&form.id);
         }
 
         // The folder of the category is remembered for the next file.
@@ -8310,8 +8513,21 @@ impl FlowGetApp {
                         ui.add_space(4.0);
                         ui.checkbox(
                             &mut prefs.verify_checksum,
-                            "Compute the fingerprint (SHA-256) of the finished files",
+                            "Keep the fingerprint (SHA-256) of the finished files",
                         );
+                        ui.checkbox(
+                            &mut prefs.remote_time,
+                            "Put the date of the server on the finished files (remote time)",
+                        );
+                        if prefs.remote_time {
+                            ui.label(
+                                RichText::new(
+                                    "The file keeps the date the site gave it, so a backup tool can skip it next time.",
+                                )
+                                .size(10.0)
+                                .color(muted_color()),
+                            );
+                        }
                         ui.checkbox(
                             &mut prefs.auto_extract,
                             "Open the zip archives when the download is finished",
@@ -10314,6 +10530,23 @@ pub fn now_seconds() -> i64 {
         .unwrap_or(0)
 }
 
+/// Puts a date (seconds since 1970) on a file: the `--remote-time` of aria2.
+///
+/// The file keeps its name, only its modified time changes. The setting of
+/// the file is optional on purpose: a filesystem that refuses it (a FAT
+/// volume with a date out of range, a folder that became read-only) must not
+/// turn a finished download into a failure.
+fn set_file_modified(path: &Path, seconds: i64) {
+    let Ok(stamp) = std::time::SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(
+        seconds.max(0) as u64,
+    )) else {
+        return;
+    };
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(stamp);
+    }
+}
+
 /// The sound of Windows when a download is finished.
 ///
 /// The sound of the system is used, so there is no file to carry with the
@@ -12075,6 +12308,36 @@ fn save_png(path: &Path, image: &egui::ColorImage) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_capture_can_carry_the_checksum_and_the_date_of_the_site() {
+        // What the API/extension puts in the payload reaches the download, and
+        // the checksum comes out in the shape the comparison uses (hex).
+        let hex = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let request = crate::ipc::IpcRequest {
+            payload: serde_json::json!({
+                "action": "download",
+                "url": "https://example.com/hello.bin",
+                "checksum": "sha-256=LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=",
+                "remote_time": "yes",
+            }),
+            reply: tx,
+        };
+        assert_eq!(
+            engine::normalize_checksum(request.str_field("checksum").unwrap()),
+            hex
+        );
+        assert_eq!(request.bool_field("remote_time"), Some(true));
+        // No field: the download keeps the defaults (no check, local date).
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let empty = crate::ipc::IpcRequest {
+            payload: serde_json::json!({ "action": "download" }),
+            reply: tx,
+        };
+        assert!(empty.str_field("checksum").is_none());
+        assert_eq!(empty.bool_field("remote_time"), None);
+    }
 
     #[test]
     fn only_a_link_that_can_never_be_added_is_refused_for_good() {

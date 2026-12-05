@@ -55,6 +55,12 @@ transfer window with the map of the pieces, and hover actions on every row.
   up, or start it at a given time. "Stop after N bytes" cuts a file.
 - **Per-download login and proxy** — a `user:password` (Basic header) and a `host:port` proxy
   can travel with one download, next to the cookies and the referrer captured by the browser.
+- **Checksums that cost nothing** — the SHA-256 of a finished file is taken *while* the
+  pieces are joined, so a file always carries a fingerprint and the check adds no second read
+  (aria2 needs `--checksum` and reads the whole file again). A `Digest: sha-256=…` announced
+  by the server (RFC 3230) is verified against it, a checksum can be typed per file or sent
+  with a capture, and the date of the site can be written on the file (`--remote-time`).
+  See [`docs/ARIA2-IDEAS.md`](docs/ARIA2-IDEAS.md).
 - **Checksums and archives** — SHA-256 of a finished file, and optional auto-extract of a zip.
 
 ### The IDM-style window
@@ -212,11 +218,14 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:1004/add `
 
 `GET /status`, `GET /list`, `GET /help`; mutating calls are `POST /add`, `/pause`,
 `/resume`, `/remove`, `/open`. Every request except `/` and `/help` must carry the token.
+`/add` also takes `checksum` (a SHA-256 in hex, in base64 or as a `sha-256=…` line) and
+`remote_time` (`true` to put the date of the server on the finished file).
 
 ### CLI
 
 ```powershell
 flowget add https://example.com/file.zip --name file.zip --folder "D:\Downloads"
+flowget add https://example.com/file.iso --checksum sha-256=LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ= --remote-time
 flowget list
 flowget status
 flowget token
@@ -239,6 +248,7 @@ and the app takes it on its next start.
 | `src/hls.rs` | the `.m3u8` reader (segments, key, IV, map, byte ranges) |
 | `src/model.rs` | the download, the settings, the statistics, the state file |
 | `src/logo.rs` | the mark, drawn once for every size |
+| `src/design.rs` | the design layer: motion, the spectrum of the pieces, the sparkline |
 | `src/native_host.rs`, `src/inbox.rs`, `src/ws.rs` | the browser bridge (host, inbox, optional WebSocket) |
 | `src/api.rs`, `src/cli.rs` | the local HTTP API and the command line |
 | `src/media_merge.rs`, `src/torrent.rs` | ffmpeg merge and torrent handoff |

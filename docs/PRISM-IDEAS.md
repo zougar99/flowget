@@ -959,3 +959,11 @@ l-khedma l-mzyana hiya: **nqadso had l-m9yassat f `design.rs`** (bda, kayn), w m
 trteeb: density/motion/accent → selection → mini/tray → sounds/post-action → dynamic segmentation.
 
 L-3ada l-wa7ida: **fikra bla code = 0**. Kolchi f had l-waraqa 3ndo blassa m7dda f l-kode w test.
+
+---
+
+## 11. L-akher: l-moqarana m3a aria2
+
+Had l-waraqa hiya l-jiha l-**UI** dyal l-moqarana. L-jiha l-**engine** (checksum bla flag,
+`Digest` dyal RFC 3230, `--remote-time`, l-roadmap dyal l-mirroirs w `--netrc`) mktouba f
+`docs/ARIA2-IDEAS.md` — 3ndha nafs l-format: file:line + chno kayn + chno mazal.

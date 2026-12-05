@@ -43,6 +43,18 @@ pub struct LiveProgress {
     pub status: LiveStatus,
     pub error: Option<String>,
     pub connections: usize,
+    /// The `Last-Modified` of the answer (seconds since 1970), when the
+    /// server gave one: the app writes it on the finished file when the
+    /// download asks for `remote_time` (aria2's `--remote-time`).
+    pub remote_modified: Option<i64>,
+    /// The SHA-256 of the finished file, taken *while* the pieces were
+    /// joined (no second read). The app keeps it as the fingerprint of the
+    /// download.
+    pub sha256: Option<String>,
+    /// The SHA-256 the *server* announced in `Digest: sha-256=…`. The app
+    /// compares it with [`LiveProgress::sha256`]; a difference means a
+    /// mirror, a cache or a proxy served another file.
+    pub expected_sha256: Option<String>,
 }
 
 impl Default for LiveProgress {
@@ -54,6 +66,9 @@ impl Default for LiveProgress {
             status: LiveStatus::Running,
             error: None,
             connections: 1,
+            remote_modified: None,
+            sha256: None,
+            expected_sha256: None,
         }
     }
 }
@@ -596,6 +611,15 @@ struct RangeProbe {
     resumable: bool,
     etag: Option<String>,
     last_modified: Option<String>,
+    /// The date of the file on the server (seconds since 1970), from the
+    /// `Last-Modified` of the probe. It is what `--remote-time` writes on the
+    /// finished file.
+    remote_modified: Option<i64>,
+    /// The SHA-256 the server announced in `Digest: sha-256=…`, when it did.
+    /// Most servers do not (it costs them a full read of the file), but the
+    /// mirrors of a big project sometimes do — and then a download can be
+    /// checked without a local read.
+    digest_sha256: Option<String>,
 }
 
 /// True when the version of the file on the server is still the one the parts
@@ -717,6 +741,144 @@ fn parse_content_range_total(value: &str) -> Option<u64> {
         return None;
     }
     slash.parse::<u64>().ok()
+}
+
+/// The date of a `Last-Modified` header, as seconds since 1970.
+///
+/// The header is an HTTP-date (`Wed, 21 Oct 2015 07:28:00 GMT`), which is
+/// always English and always GMT, so it can be parsed without the locale of
+/// the machine. The result is what `--remote-time` (aria2) writes on the
+/// finished file.
+pub fn parse_http_date(value: &str) -> Option<i64> {
+    let value = value.trim();
+    // Drop the day name ("Wed, "): it is not needed and its abbreviation is
+    // not stable in every server.
+    let rest = value.split_once(',').map(|(_, r)| r.trim()).unwrap_or(value);
+    let mut parts = rest.split_whitespace();
+    let day: u32 = parts.next()?.parse().ok()?;
+    let month = match parts.next()? {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i32 = parts.next()?.parse().ok()?;
+    let clock = parts.next()?;
+    let mut clock = clock.split(':');
+    let hour: u32 = clock.next()?.parse().ok()?;
+    let minute: u32 = clock.next()?.parse().ok()?;
+    let second: u32 = clock.next()?.parse().ok()?;
+    let date = chrono::NaiveDate::from_ymd_opt(year, month, day)?;
+    let time = chrono::NaiveTime::from_hms_opt(hour, minute, second)?;
+    Some(date.and_time(time).and_utc().timestamp())
+}
+
+/// The SHA-256 a `Digest` header announces, if it announces one.
+///
+/// The shape is `sha-256=<base64>` (RFC 3230: several digests, comma
+/// separated). Only `sha-256` is read; a server that gives `md5` only is
+/// ignored, because the app compares a SHA-256 and nothing else.
+pub fn parse_digest_sha256(value: &str) -> Option<String> {
+    for part in value.split(',') {
+        // A part with no `=` is not a digest: it is skipped, not the end of
+        // the loop (a server that appends a comment would otherwise hide its
+        // own hash).
+        let Some((name, encoded)) = part.split_once('=') else {
+            continue;
+        };
+        let name = name.trim().to_ascii_lowercase();
+        if name != "sha-256" && name != "sha256" {
+            continue;
+        }
+        let encoded = encoded.trim().trim_matches('"');
+        // The digest of RFC 3230 is base64, but some servers already send the
+        // hex of the SHA-256: both are accepted.
+        if encoded.len() == 64 && encoded.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(encoded.to_ascii_lowercase());
+        }
+        // A value that is not 32 bytes is not the hash of this file: the next
+        // part of the header is looked at instead of giving up.
+        if let Some(hex) = base64_to_hex(encoded) {
+            return Some(hex);
+        }
+    }
+    None
+}
+
+/// Turns what the user typed in "Checksum" into the hex of a SHA-256.
+///
+/// Three shapes are accepted, because a checksum is copied from a page that
+/// does not say which one it is:
+///
+/// * the 64 hex of the digest (`2cf24dba…`), the usual one;
+/// * a `Digest` line (`sha-256=lpJNul+wow4m…`), what a server prints;
+/// * the bare base64 of the digest, which is what `Digest` carries.
+///
+/// Anything else is kept as it was typed (trimmed): the comparison fails and
+/// the app says so, which is better than silently dropping what the user
+/// asked to check.
+pub fn normalize_checksum(value: &str) -> String {
+    let text = value.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    // `TYPE=…` of RFC 3230: only a SHA-256 is read; a full `Digest` header can
+    // carry several digests, comma separated.
+    if text.contains('=') {
+        if let Some(hex) = parse_digest_sha256(text) {
+            return hex;
+        }
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.len() == 64 && lower.chars().all(|c| c.is_ascii_hexdigit()) {
+        return lower;
+    }
+    // The bare base64 of a 32-byte digest (44 characters with padding).
+    let stripped = text.trim_matches('"');
+    if stripped.len() == 44 && stripped.ends_with('=') {
+        if let Some(hex) = base64_to_hex(stripped) {
+            return hex;
+        }
+    }
+    text.to_string()
+}
+
+/// Base64 → hex. Only what a digest header can carry: no line breaks, no
+/// padding rules beyond the two `=` at the end.
+fn base64_to_hex(encoded: &str) -> Option<String> {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bits = 0u32;
+    let mut count = 0u8;
+    let mut bytes = Vec::with_capacity(32);
+    for symbol in encoded.bytes() {
+        if symbol == b'=' {
+            break;
+        }
+        let value = TABLE.iter().position(|c| *c == symbol)? as u32;
+        bits = (bits << 6) | value;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            bytes.push((bits >> count) as u8);
+        }
+    }
+    if bytes.len() != 32 {
+        return None;
+    }
+    let mut hex = String::with_capacity(64);
+    for byte in bytes {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    Some(hex)
 }
 
 /// The first byte of a `Content-Range` answer ("bytes 200-1000/67589").
@@ -879,6 +1041,25 @@ pub fn address_list(task: &Download) -> Vec<String> {
     addresses
 }
 
+/// Keeps what the headers of the answer know about the file: the date of the
+/// server (`Last-Modified`) and the digest it announced (`Digest`).
+///
+/// The app reads them when the download finishes: the date goes on the file
+/// (`remote_time`) and the digest is compared with the SHA-256 the app takes
+/// while it joins the pieces.
+fn announce_headers(rt: &Arc<TaskRuntime>, probe: &RangeProbe) {
+    let remote = probe.remote_modified;
+    let digest = probe.digest_sha256.clone();
+    update_live(rt, |p| {
+        if remote.is_some() {
+            p.remote_modified = remote;
+        }
+        if digest.is_some() {
+            p.expected_sha256 = digest;
+        }
+    });
+}
+
 /// One attempt at the download, with the address that is given.
 fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
     let path = task.path();
@@ -911,6 +1092,9 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
         let still_the_same = resumable
             && match probe_ranges(&task.url, task.referrer(), &options.profile) {
                 Ok(probe) => {
+                    // The date and the digest of this answer are the newest
+                    // ones: a resume must write the date too.
+                    announce_headers(rt, &probe);
                     effective_total(probe.total, options.stop_at_bytes) == meta.total
                         && same_file_version(&probe, &meta)
                 }
@@ -946,6 +1130,10 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
                         last_modified: probe.last_modified.clone(),
                     };
                     save_meta(&path, &meta);
+                    // The probe has just read the headers of the file: its date
+                    // and its digest are kept for the end of the download
+                    // (`--remote-time` and the `Digest` check of aria2).
+                    announce_headers(rt, &probe);
                     let ranges_refused =
                         run_segmented(task.clone(), rt, wanted, ranges, options);
                     fall_back_to_single(task, rt, options, &path, ranges_refused);
@@ -1211,13 +1399,20 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
             }
         }
     }
-    if let Err(message) = merge_parts(&target, &ranges, expected) {
-        update_live(rt, |p| {
-            p.status = LiveStatus::Error;
-            p.error = Some(message);
-            p.speed = 0.0;
-        });
-        return;
+    match merge_parts_hashed(&target, &ranges, expected) {
+        Ok((_, hash)) => update_live(rt, |p| {
+            // The hash was taken while the pieces were joined: a finished file
+            // always carries its fingerprint (no `--checksum` flag to set).
+            p.sha256 = Some(hash);
+        }),
+        Err(message) => {
+            update_live(rt, |p| {
+                p.status = LiveStatus::Error;
+                p.error = Some(message);
+                p.speed = 0.0;
+            });
+            return;
+        }
     }
     cleanup_parts(&target, total_segments);
 
@@ -1361,6 +1556,8 @@ fn probe_ranges(
     };
     let etag = response.header("ETag").map(|v| v.trim().to_string());
     let last_modified = response.header("Last-Modified").map(|v| v.trim().to_string());
+    let remote_modified = last_modified.as_deref().and_then(parse_http_date);
+    let digest_sha256 = response.header("Digest").and_then(parse_digest_sha256);
     let _ = response
         .header("Content-Disposition")
         .and_then(filename_from_disposition);
@@ -1369,6 +1566,8 @@ fn probe_ranges(
         resumable: status == 206,
         etag,
         last_modified,
+        remote_modified,
+        digest_sha256,
     })
 }
 
@@ -1556,12 +1755,18 @@ fn run_segmented(
         p.status = LiveStatus::Running;
         p.error = None;
     });
-    if let Err(message) = merge_parts(&path, &ranges, total) {
-        update_live(rt, |p| {
-            p.status = LiveStatus::Error;
-            p.error = Some(message);
-        });
-        return false;
+    match merge_parts_hashed(&path, &ranges, total) {
+        Ok((_, hash)) => update_live(rt, |p| {
+            // The fingerprint of the whole file, taken during the merge.
+            p.sha256 = Some(hash);
+        }),
+        Err(message) => {
+            update_live(rt, |p| {
+                p.status = LiveStatus::Error;
+                p.error = Some(message);
+            });
+            return false;
+        }
     }
     cleanup_parts(&path, count);
     update_live(rt, |p| {
@@ -1804,31 +2009,79 @@ pub fn extract_archive(archive: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn merge_parts(target: &Path, ranges: &[SegRange], expected: u64) -> Result<(), String> {
+/// The SHA-256 that a block of bytes has, as lower-case hex.
+///
+/// It exists so a file can be hashed *while* it is copied: the merge below
+/// already reads every byte of every piece, so the fingerprint rides on that
+/// pass and the finished file costs no second read (aria2 and Prism both read
+/// the file again for `--checksum`).
+pub fn sha256_of(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut text = String::with_capacity(64);
+    for byte in digest {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}
+
+/// Joins the pieces into the final file and takes its SHA-256 in the same
+/// pass.
+///
+/// The merge already copies every byte; hashing the copy costs one hash per
+/// block and no second read of a file that can be tens of gigabytes. The
+/// result is `(bytes, sha256)`.
+fn merge_parts_hashed(
+    target: &Path,
+    ranges: &[SegRange],
+    expected: u64,
+) -> Result<(u64, String), String> {
+    use sha2::{Digest, Sha256};
     let temp = sidecar(target, ".flowget-merge");
     let _ = fs::remove_file(&temp);
     let mut output = File::create(&temp).map_err(|e| format!("Cannot build the final file: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1024 * 1024];
+    let mut built = 0u64;
     for index in 0..ranges.len() {
         let part = part_path(target, index);
         let mut input =
             File::open(&part).map_err(|e| format!("A temporary piece is missing: {e}"))?;
-        std::io::copy(&mut input, &mut output)
-            .map_err(|e| format!("Cannot join the temporary pieces: {e}"))?;
+        loop {
+            let read = input
+                .read(&mut buffer)
+                .map_err(|e| format!("Cannot read a temporary piece: {e}"))?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            output
+                .write_all(&buffer[..read])
+                .map_err(|e| format!("Cannot join the temporary pieces: {e}"))?;
+            built += read as u64;
+        }
     }
     let _ = output.flush();
     drop(output);
     // A piece that is short (a killed worker, a full disk, a virus scanner)
     // must never be reported as a finished file.
-    let built = fs::metadata(&temp).map(|m| m.len()).unwrap_or(0);
-    if expected > 0 && built != expected {
+    let on_disk = fs::metadata(&temp).map(|m| m.len()).unwrap_or(0);
+    if expected > 0 && (on_disk != expected || built != expected) {
         let _ = fs::remove_file(&temp);
         return Err(format!(
-            "The file was built short ({built} of {expected} bytes)."
+            "The file was built short ({on_disk} of {expected} bytes)."
         ));
     }
     let _ = fs::remove_file(target);
     fs::rename(&temp, target).map_err(|e| format!("Cannot place the finished file: {e}"))?;
-    Ok(())
+    let digest = hasher.finalize();
+    let mut text = String::with_capacity(64);
+    for byte in digest {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    Ok((built, text))
 }
 
 // ---------------------------------------------------------------------------
@@ -1947,6 +2200,23 @@ fn run_single(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
     if resumed && total == 0 {
         total = task.total_bytes;
     }
+    // The headers of this answer are the only ones a single-connection
+    // download sees: the date of the server and the digest it announces are
+    // kept here, the way `announce_headers` does it for the probe.
+    {
+        let remote = response
+            .header("Last-Modified")
+            .and_then(parse_http_date);
+        let digest = response.header("Digest").and_then(parse_digest_sha256);
+        update_live(rt, |p| {
+            if remote.is_some() {
+                p.remote_modified = remote;
+            }
+            if digest.is_some() {
+                p.expected_sha256 = digest;
+            }
+        });
+    }
     // The file is not cut into parts, but the map still shows the one piece
     // that grows.
     if total > 0 {
@@ -1985,6 +2255,14 @@ fn run_single(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
         p.error = None;
         p.connections = 1;
     });
+    // The bytes of a single-connection download go through this loop, so the
+    // SHA-256 rides on them: no second read of the file when it finishes, and
+    // the `Digest` of the server can be checked at once. The parts of a
+    // resumed file are not all here (they were written by an earlier run), so
+    // the hash starts at the offset only when the file starts at zero.
+    use sha2::{Digest as _, Sha256};
+    let mut hasher = Sha256::new();
+    let hashing = offset == 0 && !resumed;
 
     let mut reader = response.into_reader();
     let mut buffer = vec![0u8; 64 * 1024];
@@ -2060,6 +2338,13 @@ fn run_single(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
             });
             return;
         }
+        // The hash of the file in the same pass as the write. A resumed file
+        // started at an offset, so its earlier bytes are not in the hasher:
+        // `hashing` is turned off there and the app hashes the file at the end
+        // (as it always did) instead of trusting half a fingerprint.
+        if hashing {
+            hasher.update(&buffer[..read]);
+        }
         downloaded += read as u64;
         rt.account(read as u64);
 
@@ -2089,12 +2374,24 @@ fn run_single(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
     if total == 0 {
         total = downloaded;
     }
+    // `finalize` empties the hasher, so it is taken once, outside the closure.
+    let fingerprint = hashing.then(|| {
+        let digest = hasher.finalize();
+        let mut text = String::with_capacity(64);
+        for byte in digest {
+            text.push_str(&format!("{byte:02x}"));
+        }
+        text
+    });
     update_live(rt, |p| {
         p.downloaded = downloaded;
         p.total = total;
         p.speed = 0.0;
         p.status = LiveStatus::Complete;
         p.connections = 1;
+        if let Some(hash) = fingerprint {
+            p.sha256 = Some(hash);
+        }
     });
 }
 
@@ -3588,7 +3885,8 @@ mod tests {
     }
 
     #[test]
-    fn a_regenerated_file_is_not_resumed() {        let meta = PartMeta {
+    fn a_regenerated_file_is_not_resumed() {
+        let meta = PartMeta {
             url: "https://a.test/f.bin".to_string(),
             total: 10,
             segments: Vec::new(),
@@ -3600,6 +3898,8 @@ mod tests {
             resumable: true,
             etag: Some("\"v1\"".to_string()),
             last_modified: None,
+            remote_modified: None,
+            digest_sha256: None,
         };
         assert!(same_file_version(&same, &meta));
 
@@ -3608,6 +3908,8 @@ mod tests {
             resumable: true,
             etag: Some("\"v2\"".to_string()),
             last_modified: None,
+            remote_modified: None,
+            digest_sha256: None,
         };
         assert!(!same_file_version(&changed, &meta));
 
@@ -3617,6 +3919,8 @@ mod tests {
             resumable: true,
             etag: None,
             last_modified: None,
+            remote_modified: None,
+            digest_sha256: None,
         };
         assert!(same_file_version(&unknown, &meta));
     }
@@ -3632,13 +3936,13 @@ mod tests {
             SegRange { start: 0, end: 3 },
             SegRange { start: 4, end: 7 },
         ];
-        let error = merge_parts(&target, &ranges, 8).expect_err("a short piece must fail");
+        let error = merge_parts_hashed(&target, &ranges, 8).expect_err("a short piece must fail");
         assert!(error.contains("short"), "{error}");
         assert!(!target.exists(), "no file may be reported as finished");
 
         // The same two pieces, complete, make the file.
         std::fs::write(part_path(&target, 1), [5u8, 6, 7, 8]).unwrap();
-        merge_parts(&target, &ranges, 8).expect("a complete file must merge");
+        merge_parts_hashed(&target, &ranges, 8).expect("a complete file must merge");
         assert_eq!(fs::metadata(&target).unwrap().len(), 8);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -4040,5 +4344,79 @@ mod tests {
         assert_eq!(live.status, LiveStatus::Complete, "{:?}", live.error);
         assert_eq!(fs::read(task.path()).expect("the file"), body);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------
+    // The checksum and the date: the two answers of aria2 that FlowGet
+    // takes with no flag (`--checksum`, `--remote-time`).
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn a_sha256_taken_while_the_pieces_are_joined_is_the_hash_of_the_file() {
+        let dir = test_dir("hashed_merge");
+        fs::create_dir_all(&dir).expect("the folder");
+        let target = dir.join("joined.bin");
+        let body: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+        // Two pieces, the way the engine writes them.
+        fs::write(part_path(&target, 0), &body[..170_000]).expect("piece 0");
+        fs::write(part_path(&target, 1), &body[170_000..]).expect("piece 1");
+        let ranges = [SegRange { start: 0, end: 169_999 }, SegRange { start: 170_000, end: 299_999 }];
+        let (built, hash) = merge_parts_hashed(&target, &ranges, body.len() as u64)
+            .expect("the pieces are joined");
+        assert_eq!(built, body.len() as u64);
+        assert_eq!(fs::read(&target).expect("the file"), body);
+        assert_eq!(hash, sha256_of(&body), "the hash of the merge is the hash of the file");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_digest_header_is_read_in_its_three_shapes() {
+        // `sha256("hello")`, as base64 (what RFC 3230 carries).
+        let base64 = "LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=";
+        let hex = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        assert_eq!(parse_digest_sha256(&format!("sha-256={base64}")).as_deref(), Some(hex));
+        assert_eq!(parse_digest_sha256(&format!("SHA-256={hex}")).as_deref(), Some(hex));
+        assert_eq!(
+            parse_digest_sha256(&format!("md5=abc, sha-256=\"{base64}\"")).as_deref(),
+            Some(hex)
+        );
+        // A server that only signs with md5 is ignored: the app compares a
+        // SHA-256 and nothing else.
+        assert_eq!(parse_digest_sha256("md5=abc"), None);
+        assert_eq!(parse_digest_sha256(""), None);
+    }
+
+    #[test]
+    fn a_checksum_typed_by_the_user_is_normalized() {
+        let hex = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        assert_eq!(normalize_checksum(hex), hex);
+        assert_eq!(normalize_checksum(&format!("  {}  ", hex.to_uppercase())), hex);
+        assert_eq!(
+            normalize_checksum("sha-256=LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ="),
+            hex
+        );
+        assert_eq!(normalize_checksum("LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ="), hex);
+        // What cannot be read is kept: the comparison fails and the user sees
+        // why, instead of the check being dropped without a word.
+        assert_eq!(
+            normalize_checksum("md5=abc, sha-256=LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ="),
+            hex
+        );
+        assert_eq!(normalize_checksum("not a hash"), "not a hash");
+        assert_eq!(normalize_checksum("   "), "");
+    }
+
+    #[test]
+    fn the_date_of_the_server_is_read_from_last_modified() {
+        assert_eq!(
+            parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT"),
+            Some(1_445_412_480)
+        );
+        assert_eq!(
+            parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT"),
+            Some(784_111_777)
+        );
+        assert_eq!(parse_http_date("not a date"), None);
+        assert_eq!(parse_http_date(""), None);
     }
 }
