@@ -9851,22 +9851,18 @@ impl FlowGetApp {
                             .show(ui, |ui| {
                                 ui.label("At the same time");
                                 ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::Slider::new(&mut prefs.max_concurrent, 1..=8)
-                                            .show_value(true),
-                                    );
+                                    design::slider(ui, &mut prefs.max_concurrent, 1..=8, "");
                                     ui.label("files");
                                 });
                                 ui.end_row();
 
                                 ui.label("Pieces per file");
                                 ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::Slider::new(
-                                            &mut prefs.connections,
-                                            1..=engine::MAX_CONNECTIONS,
-                                        )
-                                        .show_value(true),
+                                    design::slider(
+                                        ui,
+                                        &mut prefs.connections,
+                                        1..=engine::MAX_CONNECTIONS,
+                                        "",
                                     );
                                     ui.label("parallel connections");
                                     // A preview of the spectrum: the number of
@@ -10616,11 +10612,7 @@ impl FlowGetApp {
                                 ui.label("Countdown");
                                 ui.horizontal(|ui| {
                                     let mut delay = prefs.post_action_delay as i32;
-                                    ui.add(
-                                        egui::Slider::new(&mut delay, 0..=300)
-                                            .suffix(" s")
-                                            .clamping(egui::SliderClamping::Always),
-                                    );
+                                    design::slider(ui, &mut delay, 0..=300, " s");
                                     prefs.post_action_delay = delay.max(0) as u32;
                                     ui.label(
                                         RichText::new("0 runs it at once")

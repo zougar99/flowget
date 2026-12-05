@@ -605,9 +605,8 @@ pub const SLIDER_THUMB: f32 = 14.0;
 ///
 /// egui's own `Slider` paints its track with the widget visuals, which are the
 /// same grey for every accent; Prism's `.slider` fills the left part with the
-/// accent and leaves a 4 px track under it. This is the painting, not the
-/// widget: the caller keeps using `egui::Slider` for the drag and calls this
-/// only to replace the look (see `mix` for the gradient).
+/// accent and leaves a 4 px track under it. `slider()` below is the widget
+/// built on this painting.
 pub fn paint_slider_track(painter: &egui::Painter, rect: Rect, fraction: f32, dark: bool) {
     let fraction = fraction.clamp(0.0, 1.0);
     let track = Rect::from_center_size(
@@ -642,6 +641,135 @@ pub fn paint_slider_track(painter: &egui::Painter, rect: Rect, fraction: f32, da
     let center = egui::pos2(x, track.center().y);
     painter.circle_filled(center, SLIDER_THUMB / 2.0, Color32::WHITE);
     painter.circle_stroke(center, SLIDER_THUMB / 2.0, Stroke::new(2.0_f32, accent()));
+}
+
+/// The value a slider takes when its thumb sits at `fraction` of the track:
+/// rounded to the step of the range (1), then clamped into it.
+///
+/// The rounding is why a slider of 1…=8 can never show 3.6: every range of the
+/// window is a count of files, connections or seconds.
+pub fn slider_value(lo: f64, hi: f64, fraction: f32) -> f64 {
+    let fraction = f64::from(fraction.clamp(0.0, 1.0));
+    let raw = lo + (hi - lo) * fraction;
+    raw.round().clamp(lo.min(hi), lo.max(hi))
+}
+
+/// Prism's slider: the 4 px track with the accent on the filled part, a white
+/// thumb with an accent ring, the value to its right.
+///
+/// egui's own `Slider` is not used because it cannot paint a gradient rail and
+/// its thumb is as tall as the row (24 px here, 14 in `tokens.css`). The
+/// interactions are the ones expected of a slider: click a point of the track
+/// to jump there, drag the thumb, and the arrow keys when the slider has the
+/// focus (with Shift for five steps at a time).
+/// The value of a slider, moved by `steps` whole steps and kept inside the
+/// range. A negative `steps` moves the thumb left.
+pub fn stepped(lo: f64, hi: f64, value: f64, steps: f64) -> f64 {
+    (value + steps).clamp(lo.min(hi), lo.max(hi))
+}
+
+/// Prism's slider: the 4 px track with the accent on the filled part, a white
+/// thumb with an accent ring, the value to its right.
+///
+/// egui's own `Slider` is not used because its thumb is as tall as the row and
+/// its rail is a flat grey of the widget visuals. The interactions here are
+/// the ones expected of a slider: click a point of the track to jump there,
+/// drag the thumb, and the arrows when the slider has the focus (Shift moves
+/// five steps at a time).
+pub fn slider<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    range: std::ops::RangeInclusive<T>,
+    suffix: &str,
+) -> egui::Response {
+    let lo = range.start().to_f64();
+    let hi = range.end().to_f64();
+    let span = (hi - lo).abs().max(f64::MIN_POSITIVE);
+    let (track_wide, value_wide, gap) = (132.0_f32, 34.0_f32, 8.0_f32);
+    let height = SLIDER_THUMB + 8.0;
+    let (rect, mut response) = ui.allocate_exact_size(
+        Vec2::new(track_wide + gap + value_wide, height),
+        egui::Sense::click_and_drag(),
+    );
+    let track = Rect::from_min_size(rect.min, Vec2::new(track_wide, height));
+
+    // A click or a drag jumps the thumb to the pointer; the keyboard moves it
+    // one step (five with Shift) and only while the slider has the focus.
+    let mut wanted: Option<f64> = None;
+    let pointer = if response.clicked() || response.dragged() {
+        // Only the track moves the thumb: a click on the number to the right is
+        // not a request to jump to the end of the range.
+        response
+            .interact_pointer_pos()
+            .filter(|pos| pos.x <= track.right() + 6.0)
+    } else {
+        None
+    };
+    if let Some(pos) = pointer {
+        let at = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        wanted = Some(slider_value(lo, hi, at));
+    } else if response.has_focus() {
+        let step = if ui.input(|input| input.modifiers.shift) {
+            5.0
+        } else {
+            1.0
+        };
+        let mut moves = 0.0_f64;
+        ui.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
+            {
+                moves += step;
+            }
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+            {
+                moves -= step;
+            }
+        });
+        if moves != 0.0 {
+            wanted = Some(stepped(lo, hi, value.to_f64(), moves));
+        }
+    }
+    if let Some(next) = wanted {
+        if next != value.to_f64() {
+            *value = T::from_f64(next);
+            response.mark_changed();
+        }
+    }
+
+    if ui.is_rect_visible(rect) {
+        let dark = dark();
+        let shown = (((value.to_f64() - lo) / span) as f32).clamp(0.0, 1.0);
+        paint_slider_track(ui.painter(), track, shown, dark);
+        if response.has_focus() {
+            // The ring of the keyboard focus: the accent, at 18 %.
+            ui.painter().rect_stroke(
+                track.expand(3.0),
+                SLIDER_TRACK,
+                Stroke::new(2.0_f32, accent().gamma_multiply(0.18)),
+                egui::StrokeKind::Outside,
+            );
+        }
+        let label = if T::INTEGRAL {
+            format!("{}{suffix}", value.to_f64().round() as i64)
+        } else {
+            format!("{:.1}{suffix}", value.to_f64())
+        };
+        let ink = if dark {
+            Color32::from_rgb(0xC9, 0xCD, 0xD8)
+        } else {
+            Color32::from_rgb(0x3A, 0x3F, 0x4B)
+        };
+        ui.painter().text(
+            egui::pos2(rect.right(), rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            label,
+            egui::FontId::proportional(11.5),
+            ink,
+        );
+    }
+    response
 }
 
 // ---------------------------------------------------------------------------
@@ -782,6 +910,19 @@ pub fn around(center: Pos2, radius: f32) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slider_lands_on_a_whole_step() {
+        // 1…=8: the middle of the track is 4.5 and rounds to 5, never 3.6.
+        assert_eq!(slider_value(1.0, 8.0, 0.0), 1.0);
+        assert_eq!(slider_value(1.0, 8.0, 0.5), 5.0);
+        assert_eq!(slider_value(1.0, 8.0, 1.0), 8.0);
+        // A fraction outside the track stays on the range.
+        assert_eq!(slider_value(1.0, 8.0, -3.0), 1.0);
+        assert_eq!(slider_value(0.0, 300.0, 4.0), 300.0);
+        assert_eq!(stepped(1.0, 8.0, 8.0, 5.0), 8.0);
+        assert_eq!(stepped(1.0, 8.0, 2.0, -5.0), 1.0);
+    }
 
     #[test]
     fn the_easings_start_at_zero_and_land_at_one() {
