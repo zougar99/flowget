@@ -248,10 +248,15 @@ impl Density {
     }
 
     /// The height of one row of the list, in pixels.
+    ///
+    /// 44 and 30 are the two numbers Prism uses (`--row-h-comfortable`,
+    /// `--row-h-compact`); FlowGet's comfortable row used to be 58, which put
+    /// four rows in the space of six. A two-line row still fits: the name, the
+    /// bar and the numbers share 44 px, and the compact 30 px is one line.
     pub fn row_height(self) -> f32 {
         match self {
-            Density::Comfortable => 58.0,
-            Density::Compact => 40.0,
+            Density::Comfortable => 44.0,
+            Density::Compact => 30.0,
         }
     }
 

@@ -41,13 +41,41 @@ use std::sync::atomic::{AtomicU8, Ordering};
 /// The first one is FlowGet's own indigo; the other five are the ones Prism
 /// offers in Settings → Appearance.
 pub const ACCENTS: [Color32; 6] = [
-    Color32::from_rgb(0x4F, 0x46, 0xE5), // indigo (FlowGet's)
-    Color32::from_rgb(0x8B, 0x7B, 0xFF), // violet
-    Color32::from_rgb(0x46, 0xA8, 0xFF), // blue
-    Color32::from_rgb(0x2F, 0xCB, 0xE6), // cyan
-    Color32::from_rgb(0x2E, 0xD3, 0xA9), // teal
-    Color32::from_rgb(0xFF, 0x7F, 0x8F), // rose
+    Color32::from_rgb(0x8E, 0x8C, 0xFF), // prism: the signature violet-blue
+    Color32::from_rgb(0x4F, 0xD3, 0xEE), // cyan
+    Color32::from_rgb(0x46, 0xD9, 0x9C), // emerald
+    Color32::from_rgb(0xF5, 0xBD, 0x55), // amber
+    Color32::from_rgb(0xFF, 0x8A, 0xA5), // rose
+    Color32::from_rgb(0xD6, 0xD9, 0xE2), // graphite: no colour in the chrome
 ];
+
+/// The light-theme value of each accent, from the same table of Prism
+/// (`tokens.css` §4 — the light value is darker, so it stays readable on a
+/// sheet of near-white). A pair, not a formula: the two are picked by eye, and
+/// a formula that guessed one from the other would not pass a contrast check.
+pub const ACCENTS_LIGHT: [Color32; 6] = [
+    Color32::from_rgb(0x4F, 0x4B, 0xE0), // prism
+    Color32::from_rgb(0x0A, 0x78, 0x99), // cyan
+    Color32::from_rgb(0x08, 0x7F, 0x53), // emerald
+    Color32::from_rgb(0xA3, 0x5F, 0x00), // amber
+    Color32::from_rgb(0xC4, 0x2D, 0x58), // rose
+    Color32::from_rgb(0x2B, 0x2F, 0x38), // graphite
+];
+
+/// The ink that sits on a filled accent button. The dark accents are light
+/// enough that white would be a 2:1 smudge: Prism gives each one its own
+/// contrast colour, and this is the same table.
+pub const ACCENT_INK: [Color32; 6] = [
+    Color32::from_rgb(0x11, 0x11, 0x18), // prism (dark theme: a light violet)
+    Color32::from_rgb(0x03, 0x14, 0x1B), // cyan
+    Color32::from_rgb(0x04, 0x15, 0x0E), // emerald
+    Color32::from_rgb(0x1A, 0x12, 0x03), // amber
+    Color32::from_rgb(0x1A, 0x06, 0x0C), // rose
+    Color32::from_rgb(0x11, 0x13, 0x18), // graphite
+];
+
+/// The same six inks for the light theme, where every accent is dark.
+pub const ACCENT_INK_LIGHT: [Color32; 6] = [Color32::WHITE; 6];
 
 static ACCENT_INDEX: AtomicU8 = AtomicU8::new(0);
 
@@ -55,7 +83,43 @@ static ACCENT_INDEX: AtomicU8 = AtomicU8::new(0);
 /// the chosen row, the primary button). The status colours never come from
 /// here — a finished file stays green whatever the accent is.
 pub fn accent() -> Color32 {
-    ACCENTS[(ACCENT_INDEX.load(Ordering::Relaxed) as usize) % ACCENTS.len()]
+    let table = if dark() { &ACCENTS } else { &ACCENTS_LIGHT };
+    table[(ACCENT_INDEX.load(Ordering::Relaxed) as usize) % table.len()]
+}
+
+/// The soft shadow under a raised card (`--shadow-2` of Prism, approximated):
+/// egui has no blur, so a stack of rounded rectangles, each a little larger
+/// and a little fainter, is the pen. Four passes is enough to read as a
+/// shadow at the sizes of the window and cheap enough to run per frame.
+pub fn paint_shadow(painter: &egui::Painter, rect: Rect, radius: f32, dark: bool) {
+    // The farthest pass is the faintest: the outermost rect is drawn first,
+    // then each smaller (and stronger) one covers the middle of it, which
+    // leaves a gradient of four steps around the card.
+    let alpha = if dark { 6 } else { 5 };
+    let layers = 5;
+    for step in (1..=layers).rev() {
+        let grow = step as f32 * 1.8;
+        let faded = Rect::from_min_max(
+            egui::pos2(rect.left() - grow, rect.top() - grow + 3.0),
+            egui::pos2(rect.right() + grow, rect.bottom() + grow + 3.0),
+        );
+        painter.rect_filled(
+            faded,
+            radius + grow,
+            Color32::from_rgba_unmultiplied(8, 10, 18, alpha),
+        );
+    }
+}
+
+/// The ink of a filled accent surface (a primary button, a filled chip). Both
+/// themes have one: white on the dark accents, near-black on the light ones.
+pub fn on_accent() -> Color32 {
+    let table = if dark() {
+        &ACCENT_INK
+    } else {
+        &ACCENT_INK_LIGHT
+    };
+    table[(ACCENT_INDEX.load(Ordering::Relaxed) as usize) % table.len()]
 }
 
 /// Registers the accent picked in Preferences. Called once per frame by the
@@ -205,29 +269,68 @@ pub fn looped(time: f32, period: f32, ease: Ease) -> f32 {
 /// The brand spectrum of Prism, dark theme (`--spectrum-1…8`). The connections
 /// of a download take these colours in order.
 pub const SPECTRUM_DARK: [Color32; 8] = [
-    Color32::from_rgb(0x8B, 0x7B, 0xFF),
-    Color32::from_rgb(0x6A, 0x8C, 0xFF),
-    Color32::from_rgb(0x46, 0xA8, 0xFF),
-    Color32::from_rgb(0x2F, 0xCB, 0xE6),
-    Color32::from_rgb(0x2E, 0xD3, 0xA9),
-    Color32::from_rgb(0x7A, 0xD6, 0x6A),
-    Color32::from_rgb(0xF2, 0xC1, 0x4E),
-    Color32::from_rgb(0xFF, 0x7F, 0x8F),
+    Color32::from_rgb(0x8B, 0x7B, 0xFF), // violet
+    Color32::from_rgb(0x6A, 0x8C, 0xFF), // indigo
+    Color32::from_rgb(0x46, 0xA8, 0xFF), // blue
+    Color32::from_rgb(0x2F, 0xCB, 0xE6), // cyan
+    Color32::from_rgb(0x2E, 0xD3, 0xA9), // teal
+    Color32::from_rgb(0x7A, 0xD6, 0x6A), // green
+    Color32::from_rgb(0xF2, 0xC1, 0x4E), // amber
+    Color32::from_rgb(0xFF, 0x7F, 0x8F), // rose
 ];
 
-/// The colour of the connection `index` (0-based). Prism keeps a second,
-/// hand-picked set for the light theme in `tokens.css`; FlowGet starts from the
-/// same eight hues and deepens them so they still read on a white card.
+/// The light-theme spectrum: the same eight, darkened to hold their contrast
+/// on a near-white sheet.
+pub const SPECTRUM_LIGHT: [Color32; 8] = [
+    Color32::from_rgb(0x7A, 0x68, 0xF5),
+    Color32::from_rgb(0x52, 0x77, 0xF5),
+    Color32::from_rgb(0x2A, 0x8F, 0xF0),
+    Color32::from_rgb(0x12, 0xAC, 0xD0),
+    Color32::from_rgb(0x10, 0xB4, 0x8D),
+    Color32::from_rgb(0x4C, 0xB4, 0x3C),
+    Color32::from_rgb(0xE0, 0xA2, 0x1C),
+    Color32::from_rgb(0xF0, 0x5D, 0x72),
+];
+
+/// The colour of connection `index`: the beam, split. The argument is the
+/// number of the connection, and the table loops, so a download with sixteen
+/// connections still gets a colour for each.
 pub fn spectrum(index: usize, dark: bool) -> Color32 {
-    let base = SPECTRUM_DARK[index % SPECTRUM_DARK.len()];
-    if dark {
-        base
+    let table = if dark {
+        &SPECTRUM_DARK
     } else {
-        mix(base, Color32::BLACK, 0.28)
+        &SPECTRUM_LIGHT
+    };
+    table[index % table.len()]
+}
+
+/// The colour of a file type, from the same table (`--type-*` in Prism): the
+/// tile of an icon in the list, and the tint of its thumbnail.
+pub fn type_color(category: crate::model::Category, dark: bool) -> Color32 {
+    use crate::model::Category;
+    let dark_values = |c: Category| match c {
+        Category::Video => Color32::from_rgb(0x8B, 0x7B, 0xFF),
+        Category::Music => Color32::from_rgb(0xFF, 0x7F, 0x8F),
+        Category::Other => Color32::from_rgb(0x2E, 0xD3, 0xA9),
+        Category::Compressed => Color32::from_rgb(0xF2, 0xC1, 0x4E),
+        Category::Documents => Color32::from_rgb(0x46, 0xA8, 0xFF),
+        Category::Programs => Color32::from_rgb(0xA3, 0xA7, 0xB5),
+    };
+    let light_values = |c: Category| match c {
+        Category::Video => Color32::from_rgb(0x6B, 0x5B, 0xF0),
+        Category::Music => Color32::from_rgb(0xE0, 0x48, 0x66),
+        Category::Other => Color32::from_rgb(0x0D, 0x9A, 0x78),
+        Category::Compressed => Color32::from_rgb(0xB7, 0x77, 0x00),
+        Category::Documents => Color32::from_rgb(0x1F, 0x7F, 0xE0),
+        Category::Programs => Color32::from_rgb(0x5B, 0x60, 0x70),
+    };
+    if dark {
+        dark_values(category)
+    } else {
+        light_values(category)
     }
 }
 
-/// Blends two colours: `t = 0` is `a`, `t = 1` is `b`.
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     Color32::from_rgb(
@@ -389,35 +492,60 @@ pub fn paint_sparkline(
 // ---------------------------------------------------------------------------
 
 /// The rim of a "glass" card: egui has no backdrop blur, so the material of
-/// Prism (`.glass::before` — a 1 px gradient border, bright at the top left) is
-/// approximated by a hairline plus a lighter top edge. On a solid window this
-/// is what still reads as depth.
+/// Prism's `.glass` is told with its edge — the 1 px gradient border that goes
+/// from a bright top-left corner to a quiet bottom-right one.
+///
+/// egui cannot paint a gradient stroke, so the rim is a few segments: the top
+/// edge is the key light (brightest at the left, fading right), the sides are
+/// quiet, and the bottom edge is the shadow of the pane rather than a
+/// highlight. That is what a light coming from above leaves on a sheet of glass.
 pub fn paint_glass_rim(painter: &egui::Painter, rect: Rect, radius: f32, dark: bool) {
-    let outer = if dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+    let white = |alpha: u8| Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
+    let quiet = if dark {
+        white(8)
     } else {
-        Color32::from_rgba_unmultiplied(15, 23, 42, 22)
+        Color32::from_rgba_unmultiplied(16, 20, 40, 12)
     };
-    let highlight = if dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 34)
-    } else {
-        Color32::WHITE
-    };
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0_f32, outer),
-        egui::StrokeKind::Inside,
-    );
-    // The key light: a short line on the top edge, inset from both corners so
-    // it follows the round corner instead of crossing it.
-    let inset = radius.min(rect.width() / 2.0);
+    let inset = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let top = rect.top() + 0.5;
+    let bottom = rect.bottom() - 0.5;
     painter.line_segment(
         [
-            egui::pos2(rect.left() + inset, rect.top() + 0.5),
-            egui::pos2(rect.right() - inset, rect.top() + 0.5),
+            egui::pos2(rect.left() + 0.5, rect.top() + inset),
+            egui::pos2(rect.left() + 0.5, rect.bottom() - inset),
         ],
-        Stroke::new(1.0_f32, fade(highlight, if dark { 0.30 } else { 0.75 })),
+        Stroke::new(1.0_f32, quiet),
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.right() - 0.5, rect.top() + inset),
+            egui::pos2(rect.right() - 0.5, rect.bottom() - inset),
+        ],
+        Stroke::new(1.0_f32, quiet),
+    );
+    let width = (rect.width() - 2.0 * inset).max(0.0);
+    if width > 0.0 {
+        let steps = 3u32;
+        for step in 0..steps {
+            let from = rect.left() + inset + width * step as f32 / steps as f32;
+            let to = rect.left() + inset + width * (step + 1) as f32 / steps as f32;
+            let alpha = match step {
+                0 => 40,
+                1 => 24,
+                _ => 12,
+            };
+            painter.line_segment(
+                [egui::pos2(from, top), egui::pos2(to, top)],
+                Stroke::new(1.0_f32, white(alpha)),
+            );
+        }
+    }
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + inset, bottom),
+            egui::pos2(rect.right() - inset, bottom),
+        ],
+        Stroke::new(1.0_f32, quiet),
     );
 }
 
@@ -613,6 +741,53 @@ mod tests {
         assert!(nice_max(900.0 * 1024.0 * 1024.0) >= 900.0 * 1024.0 * 1024.0);
     }
 
+    /// The colours of the palette are picked by eye; the two things that can be
+    /// checked without a screen are that every ink has a contrast on its accent
+    /// (WCAG 4.5:1 for text, so the label of a primary button is readable), and
+    /// that no two accents are the same colour.
+    fn luminance(color: Color32) -> f32 {
+        let channel = |value: u8| {
+            let v = value as f32 / 255.0;
+            if v <= 0.039_28 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let (la, lb) = (luminance(a), luminance(b));
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn the_ink_of_every_accent_button_is_readable() {
+        for index in 0..ACCENTS.len() {
+            let dark_ink = contrast(ACCENTS[index], ACCENT_INK[index]);
+            let light_ink = contrast(ACCENTS_LIGHT[index], ACCENT_INK_LIGHT[index]);
+            assert!(
+                dark_ink >= 4.5,
+                "accent {index} on the dark theme: {dark_ink:.2}:1"
+            );
+            assert!(
+                light_ink >= 4.5,
+                "accent {index} on the light theme: {light_ink:.2}:1"
+            );
+        }
+    }
+
+    #[test]
+    fn no_two_accents_are_the_same_colour() {
+        for (index, accent) in ACCENTS.iter().enumerate() {
+            for (other, second) in ACCENTS.iter().enumerate().skip(index + 1) {
+                assert_ne!(accent, second, "the accents {index} and {other} match");
+            }
+        }
+    }
+
     #[test]
     fn every_connection_gets_its_own_colour() {
         let first = spectrum(0, true);
@@ -672,11 +847,33 @@ mod tests {
 
     #[test]
     fn the_accent_is_one_of_the_six_presets() {
+        // Both themes have a value for every preset: the painter asks for the
+        // accent of the theme in force, and neither table may be short.
+        assert_eq!(ACCENTS.len(), ACCENTS_LIGHT.len());
+        assert_eq!(ACCENTS.len(), ACCENT_INK.len());
+        set_dark(true);
         for index in 0..12u8 {
             set_accent(index);
-            assert!(ACCENTS.contains(&accent()), "index {index} wraps into the list");
+            assert!(
+                ACCENTS.contains(&accent()),
+                "index {index} wraps into the dark table"
+            );
+            assert!(
+                ACCENT_INK.contains(&on_accent()),
+                "the ink of index {index} is one of the six"
+            );
+        }
+        set_dark(false);
+        for index in 0..12u8 {
+            set_accent(index);
+            assert!(
+                ACCENTS_LIGHT.contains(&accent()),
+                "index {index} wraps into the light table"
+            );
+            assert_eq!(on_accent(), Color32::WHITE, "the light theme writes in white");
         }
         set_accent(0);
+        set_dark(true);
     }
 
     #[test]

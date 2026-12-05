@@ -203,6 +203,57 @@ fn accent_text_color() -> Color32 {
     }
 }
 
+/// The accent as a gradient: `--gradient-accent` and `--progress-fill` of
+/// Prism. The second stop is the accent mixed a quarter towards white on the
+/// dark theme (a beam has a bright end) and towards black on the light one.
+///
+/// It is drawn as a horizontal gradient in two bands; egui has no mesh
+/// gradient on a rectangle without a texture, and two bands at this size read
+/// as one smooth ramp.
+fn paint_accent_gradient(painter: &egui::Painter, rect: Rect, radius: f32) {
+    let start = accent();
+    let end = design::mix(start, if dark_mode() { WHITE } else { Color32::BLACK }, 0.22);
+    let middle = design::mix(start, end, 0.5);
+    let half = rect.width() / 2.0;
+    painter.rect_filled(
+        Rect::from_min_size(rect.min, Vec2::new(half, rect.height())),
+        egui::CornerRadius {
+            nw: radius as u8,
+            sw: radius as u8,
+            ne: 0,
+            se: 0,
+        },
+        start,
+    );
+    painter.rect_filled(
+        Rect::from_min_size(
+            egui::pos2(rect.left() + half, rect.top()),
+            Vec2::new(half, rect.height()),
+        ),
+        egui::CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: radius as u8,
+            se: radius as u8,
+        },
+        middle,
+    );
+    // A soft cap at the far end, so the ramp does not stop on a hard edge.
+    painter.rect_filled(
+        Rect::from_min_size(
+            egui::pos2(rect.right() - 3.0, rect.top()),
+            Vec2::new(3.0, rect.height()),
+        ),
+        egui::CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: radius as u8,
+            se: radius as u8,
+        },
+        end,
+    );
+}
+
 /// The colour of the quiet text in the window.
 fn muted_color() -> Color32 {
     if DARK_MODE.load(Ordering::Relaxed) {
@@ -302,41 +353,53 @@ fn describe_ago(elapsed: Duration) -> String {
     }
 }
 
-const BG: Color32 = Color32::from_rgb(0xED, 0xF1, 0xF7);
+// ---------------------------------------------------------------------------
+// The palette: Prism's "Obsidian" (dark) and "Porcelain" (light), from
+// `app/src/design/tokens.css`. The names below are the semantic tokens of that
+// file, not hex values picked here: a painter asks for a *role* (a sheet, a
+// raised card, a quiet line), so the two themes can move together and a third
+// one would only be a new block.
+// ---------------------------------------------------------------------------
+
+/// The window behind everything: the canvas the glass sits on.
+const BG: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEE);
+/// A raised sheet (the light theme's cards are white porcelain).
 const WHITE: Color32 = Color32::WHITE;
 
 fn panel_fill(theme: Theme) -> Color32 {
     match theme {
         Theme::Light => BG,
-        Theme::Dark => Color32::from_rgb(0x0F, 0x11, 0x17),
+        Theme::Dark => Color32::from_rgb(0x0D, 0x0E, 0x13), // --surface-base
     }
 }
 
 fn card_fill(theme: Theme) -> Color32 {
     match theme {
-        Theme::Light => WHITE,
-        Theme::Dark => Color32::from_rgb(0x17, 0x1A, 0x22),
+        Theme::Light => WHITE, // --surface-raised
+        Theme::Dark => Color32::from_rgb(0x14, 0x15, 0x1C), // --surface-raised
     }
 }
 
 fn card_text(theme: Theme) -> Color32 {
     match theme {
         Theme::Light => TEXT,
-        Theme::Dark => Color32::from_rgb(0xE7, 0xEA, 0xF0),
+        Theme::Dark => Color32::from_rgb(0xEC, 0xEE, 0xF4), // --text-primary
     }
 }
 
 fn card_muted(theme: Theme) -> Color32 {
     match theme {
         Theme::Light => MUTED,
-        Theme::Dark => Color32::from_rgb(0x9A, 0xA3, 0xB4),
+        Theme::Dark => Color32::from_rgb(0xA3, 0xA7, 0xB5), // --text-secondary
     }
 }
 
 fn card_border(theme: Theme) -> Color32 {
     match theme {
         Theme::Light => BORDER,
-        Theme::Dark => Color32::from_rgb(0x26, 0x2B, 0x36),
+        // --border-default is white at 10 %: a translucent line over whatever
+        // the card sits on, which egui paints as a solid here.
+        Theme::Dark => Color32::from_rgb(0x26, 0x28, 0x32),
     }
 }
 
@@ -352,13 +415,18 @@ fn card_border_stroke(theme: Theme) -> Color32 {
 fn menu_fill(theme: Theme) -> Color32 {
     match theme {
         Theme::Light => MENU_BG,
-        Theme::Dark => Color32::from_rgb(0x1B, 0x1F, 0x28),
+        Theme::Dark => Color32::from_rgb(0x1A, 0x1B, 0x23), // --surface-overlay
     }
 }
 
+/// The sidebar is the one surface that is a *material* rather than a solid: in
+/// Prism it is the glass panel over the ambient canvas. egui cannot blur what
+/// is behind a panel, so the glass is approximated by the tint of that panel
+/// (light: the white of the sheet, a little cooler; dark: a shade above the
+/// canvas) plus the glass rim that `design::paint_glass_rim` draws on its edge.
 fn sidebar_fill(dark: bool) -> Color32 {
     if dark {
-        Color32::from_rgb(0x12, 0x14, 0x1C)
+        Color32::from_rgb(0x14, 0x15, 0x1C) // --glass-tint over --bg-canvas
     } else {
         SIDEBAR
     }
@@ -366,38 +434,38 @@ fn sidebar_fill(dark: bool) -> Color32 {
 
 fn toolbar_fill(theme: Theme) -> Color32 {
     match theme {
-        Theme::Light => WHITE,
-        Theme::Dark => Color32::from_rgb(0x17, 0x1A, 0x22),
+        Theme::Light => Color32::from_rgb(0xFB, 0xFB, 0xFD), // --surface-base
+        Theme::Dark => Color32::from_rgb(0x14, 0x15, 0x1C),  // --glass-tint
     }
 }
 
 fn status_bar_fill(theme: Theme) -> Color32 {
     match theme {
-        Theme::Light => Color32::from_rgb(0xF1, 0xF5, 0xF9),
-        Theme::Dark => Color32::from_rgb(0x13, 0x16, 0x1D),
+        Theme::Light => Color32::from_rgb(0xF0, 0xF1, 0xF5), // --surface-sunken
+        Theme::Dark => Color32::from_rgb(0x09, 0x0A, 0x0E),  // --surface-sunken
     }
 }
 
 fn table_header_fill(theme: Theme) -> Color32 {
     match theme {
-        Theme::Light => Color32::from_rgb(0xF8, 0xFA, 0xFC),
-        Theme::Dark => Color32::from_rgb(0x1B, 0x1F, 0x28),
+        Theme::Light => Color32::from_rgb(0xFF, 0xFF, 0xFF), // --surface-raised
+        Theme::Dark => Color32::from_rgb(0x14, 0x15, 0x1C),  // --surface-raised
     }
 }
 
 fn grid_fill(theme: Theme) -> Color32 {
     match theme {
         Theme::Light => GRID,
-        Theme::Dark => Color32::from_rgb(0x24, 0x29, 0x33),
+        Theme::Dark => Color32::from_rgb(0x1A, 0x1B, 0x23), // --surface-overlay
     }
 }
 
-const SIDEBAR: Color32 = Color32::from_rgb(0xF8, 0xFA, 0xFC);
-const MENU_BG: Color32 = Color32::from_rgb(0xF1, 0xF5, 0xF9);
-const BORDER: Color32 = Color32::from_rgb(0xE3, 0xE8, 0xEF);
-const GRID: Color32 = Color32::from_rgb(0xEE, 0xF2, 0xF7);
-const TEXT: Color32 = Color32::from_rgb(0x0F, 0x17, 0x2A);
-const MUTED: Color32 = Color32::from_rgb(0x5E, 0x6E, 0x84);
+const SIDEBAR: Color32 = Color32::from_rgb(0xF8, 0xF9, 0xFC); // --glass-tint, light
+const MENU_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF); // --surface-overlay
+const BORDER: Color32 = Color32::from_rgb(0xE3, 0xE5, 0xEB); // --border-default, light
+const GRID: Color32 = Color32::from_rgb(0xF0, 0xF1, 0xF5); // --divider, light
+const TEXT: Color32 = Color32::from_rgb(0x11, 0x13, 0x18); // --text-primary, light
+const MUTED: Color32 = Color32::from_rgb(0x5E, 0x63, 0x73); // --text-tertiary, light
 /// The accent in force (the one the user picked in Preferences). It is a
 /// function and not a constant since Prism's six presets arrived: the painters
 /// ask [`design::accent`], which the window registers once per frame.
@@ -4791,7 +4859,7 @@ impl FlowGetApp {
         let selection_count = self.selection.len();
 
         egui::TopBottomPanel::top("toolbar")
-            .exact_height(56.0)
+            .exact_height(52.0) // --toolbar-h
             .frame(
                 egui::Frame::NONE
                     .fill(toolbar_fill(self.prefs.theme))
@@ -4803,7 +4871,10 @@ impl FlowGetApp {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
                     paint_logo(ui.painter(), rect, &self.logo);
                     ui.add_space(10.0);
-                    ui.vertical(|ui| {
+                        ui.vertical(|ui| {
+                        // The wordmark of Prism: 16 px semibold, and the line
+                        // under it in the quiet colour, 10 px with the caps
+                        // tracking of `tokens.css` §typography.
                         ui.label(
                             RichText::new(APP_NAME)
                                 .size(16.0)
@@ -4811,8 +4882,8 @@ impl FlowGetApp {
                                 .color(text_color()),
                         );
                         ui.label(
-                            RichText::new("Download Manager")
-                                .size(10.0)
+                            RichText::new("DOWNLOAD MANAGER")
+                                .size(9.5)
                                 .color(muted_color()),
                         );
                     });
@@ -4820,16 +4891,31 @@ impl FlowGetApp {
                     vertical_separator(ui);
                     ui.add_space(10.0);
 
+                    // The primary button of the shell: --control-h-lg (36) and
+                    // --radius-md (8), filled with the accent and a soft glow,
+                    // the way Prism draws the one action that matters.
                     let add = egui::Button::new(
                         RichText::new(format!("＋  {}", self.tr("add_url")))
                             .size(12.5)
                             .strong()
-                            .color(WHITE),
+                            .color(design::on_accent()),
                     )
-                    .min_size(Vec2::new(112.0, 36.0))
-                    .corner_radius(9.0)
+                    .min_size(Vec2::new(116.0, 36.0))
+                    .corner_radius(8.0)
                     .fill(accent());
-                    if ui.add(add).on_hover_text("Add a web address to download").clicked() {
+                    let add_hit = ui
+                        .add(add)
+                        .on_hover_text("Add a web address to download");
+                    if add_hit.hovered() {
+                        // --accent-glow: a ring of the accent, 35 %.
+                        ui.painter().rect_stroke(
+                            add_hit.rect,
+                            8.0,
+                            Stroke::new(2.0_f32, design::fade(accent(), 0.35)),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                    if add_hit.clicked() {
                         action = Some(Action::AddUrl);
                     }
 
@@ -5608,17 +5694,26 @@ impl FlowGetApp {
     fn draw_status(&mut self, ctx: &egui::Context) {
         let locale = self.prefs.locale;
         egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(28.0)
+            .exact_height(30.0) // --statusbar-h
             .frame(egui::Frame::NONE.fill(status_bar_fill(self.prefs.theme)))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
                 let painter = ui.painter();
+                // The top edge of the bar is the rim of the glass in Prism
+                // (`edge-top`): a hairline and the key light above it.
                 painter.line_segment(
                     [
-                        egui::pos2(rect.left(), rect.top()),
-                        egui::pos2(rect.right(), rect.top()),
+                        egui::pos2(rect.left(), rect.top() + 0.5),
+                        egui::pos2(rect.right(), rect.top() + 0.5),
                     ],
-                    Stroke::new(1.0_f32, card_border(self.prefs.theme)),
+                    Stroke::new(
+                        1.0_f32,
+                        if self.prefs.theme == Theme::Dark {
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+                        } else {
+                            Color32::from_rgba_unmultiplied(16, 20, 40, 14)
+                        },
+                    ),
                 );
                 let active = self.active_count();
                 let queued = self.count_for_queue(Filter::Queued);
@@ -6025,7 +6120,7 @@ impl FlowGetApp {
         let mut new_queue_name = String::new();
         let locale = self.prefs.locale;
         egui::SidePanel::left("categories_panel")
-            .exact_width(216.0)
+            .exact_width(236.0) // --sidebar-w
             .resizable(false)
             .frame(
                 egui::Frame::NONE
@@ -6033,6 +6128,26 @@ impl FlowGetApp {
                     .inner_margin(Margin::symmetric(12, 12)),
             )
             .show(ctx, |ui| {
+                // The edge of the glass panel, facing the content: a hairline
+                // that is a little stronger at the top, where the light is.
+                let panel = ui.max_rect();
+                let edge = panel.right() - 0.5;
+                let dark = self.prefs.theme == Theme::Dark;
+                for (from, to, alpha) in [(0.0, 0.35, 16u8), (0.35, 0.75, 10), (0.75, 1.0, 6)] {
+                    let top = panel.top() + panel.height() * from;
+                    let bottom = panel.top() + panel.height() * to;
+                    ui.painter().line_segment(
+                        [egui::pos2(edge, top), egui::pos2(edge, bottom)],
+                        Stroke::new(
+                            1.0_f32,
+                            if dark {
+                                Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
+                            } else {
+                                Color32::from_rgba_unmultiplied(16, 20, 40, alpha)
+                            },
+                        ),
+                    );
+                }
                 ui.add_space(4.0);
                 let dashboard_open = self.view == View::Dashboard;
                 if view_tab(ui, self.prefs.theme, "Dashboard", dashboard_open) {
@@ -10599,7 +10714,7 @@ impl FlowGetApp {
                                 Align2::CENTER_CENTER,
                                 format!("{}", index + 1),
                                 FontId::proportional(9.0),
-                                WHITE,
+                                design::on_accent(),
                             );
                         } else {
                             painter.circle_stroke(
@@ -10674,7 +10789,7 @@ impl FlowGetApp {
                         });
                     let scan = ui.add_enabled(
                         !grabber.scanning && is_web_url(&grabber.url),
-                        egui::Button::new(RichText::new("Scan page").size(13.0).color(WHITE))
+                        egui::Button::new(RichText::new("Scan page").size(13.0).color(design::on_accent()))
                             .min_size(Vec2::new(92.0, 30.0))
                             .fill(accent()),
                     );
@@ -10878,7 +10993,7 @@ impl FlowGetApp {
                     );
                     let scan = ui.add_enabled(
                         !sniffer.scanning && is_web_url(&sniffer.url),
-                        egui::Button::new(RichText::new("Scan for Media").size(13.0).color(WHITE))
+                        egui::Button::new(RichText::new("Scan for Media").size(13.0).color(design::on_accent()))
                             .min_size(Vec2::new(110.0, 30.0))
                             .fill(accent()),
                     );
@@ -11976,120 +12091,156 @@ fn apply_style(ctx: &egui::Context, theme: Theme) {
     };
 
     if theme == Theme::Dark {
-        visuals.panel_fill = Color32::from_rgb(0x0F, 0x11, 0x17);
-        visuals.window_fill = Color32::from_rgb(0x17, 0x1A, 0x22);
-        visuals.extreme_bg_color = Color32::from_rgb(0x0B, 0x0D, 0x12);
-        visuals.faint_bg_color = Color32::from_rgb(0x1B, 0x1F, 0x28);
-        visuals.code_bg_color = Color32::from_rgb(0x13, 0x16, 0x1D);
-        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(99, 102, 241, 60);
-        visuals.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x81, 0x8C, 0xF8));
-        visuals.override_text_color = Some(Color32::from_rgb(0xE7, 0xEA, 0xF0));
-        visuals.hyperlink_color = Color32::from_rgb(0x81, 0x8C, 0xF8);
-        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(0x1B, 0x1F, 0x28);
-        visuals.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(0x16, 0x19, 0x21);
+        // "Obsidian": near-black solids, cool neutral greys, a violet accent.
+        visuals.panel_fill = Color32::from_rgb(0x0D, 0x0E, 0x13); // --surface-base
+        visuals.window_fill = Color32::from_rgb(0x14, 0x15, 0x1C); // --surface-raised
+        visuals.extreme_bg_color = Color32::from_rgb(0x09, 0x0A, 0x0E); // --surface-sunken
+        visuals.faint_bg_color = Color32::from_rgb(0x1A, 0x1B, 0x23); // --surface-overlay
+        visuals.code_bg_color = Color32::from_rgb(0x09, 0x0A, 0x0E);
+        let accent = accent();
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            36,
+        );
+        visuals.selection.stroke = Stroke::new(1.0_f32, accent);
+        visuals.override_text_color = Some(text_color());
+        visuals.hyperlink_color = accent;
+        // --control-bg is white at 6 % on a raised surface; it is painted as a
+        // solid so a button does not darken twice where two surfaces overlap.
+        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(0x1A, 0x1B, 0x23);
+        visuals.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(0x14, 0x15, 0x1C);
         visuals.widgets.noninteractive.fg_stroke =
-            Stroke::new(1.0_f32, Color32::from_rgb(0x2C, 0x32, 0x3E));
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x1E, 0x23, 0x2D);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x26, 0x2C, 0x39);
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x22, 0x27, 0x32);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(0x2C, 0x33, 0x42);
+            Stroke::new(1.0_f32, Color32::from_rgb(0x26, 0x28, 0x32));
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x1C, 0x1E, 0x26);
+        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x1A, 0x1B, 0x23);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x23, 0x25, 0x2F);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x20, 0x22, 0x2B);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(0x2A, 0x2C, 0x38);
     } else {
-        visuals.panel_fill = BG;
-        visuals.window_fill = WHITE;
-        visuals.extreme_bg_color = WHITE;
-        visuals.faint_bg_color = Color32::from_rgb(0xF6, 0xF8, 0xFC);
-        visuals.code_bg_color = Color32::from_rgb(0xF4, 0xF6, 0xFA);
-        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(79, 70, 229, 40);
-        visuals.selection.stroke = Stroke::new(1.0_f32, accent());
+        // "Porcelain": cool off-white sheets, ink typography.
+        visuals.panel_fill = BG; // --bg-canvas
+        visuals.window_fill = WHITE; // --surface-raised
+        visuals.extreme_bg_color = Color32::from_rgb(0xFB, 0xFB, 0xFD); // --surface-base
+        visuals.faint_bg_color = Color32::from_rgb(0xF0, 0xF1, 0xF5); // --surface-sunken
+        visuals.code_bg_color = Color32::from_rgb(0xF0, 0xF1, 0xF5);
+        let accent = accent();
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            28,
+        );
+        visuals.selection.stroke = Stroke::new(1.0_f32, accent);
         visuals.override_text_color = Some(TEXT);
-        visuals.hyperlink_color = accent();
-        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(0xF8, 0xFA, 0xFC);
-        visuals.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(0xF3, 0xF6, 0xFA);
+        visuals.hyperlink_color = accent;
+        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        visuals.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(0xFB, 0xFB, 0xFD);
         visuals.widgets.noninteractive.fg_stroke =
-            Stroke::new(1.0_f32, Color32::from_rgb(0xE3, 0xE8, 0xEF));
-        visuals.widgets.inactive.bg_fill = WHITE;
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0xF3, 0xF5, 0xFC);
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xF7, 0xF9, 0xFC);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(0xEE, 0xF0, 0xFE);
+            Stroke::new(1.0_f32, Color32::from_rgb(0xE3, 0xE5, 0xEB));
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(0xFB, 0xFB, 0xFD);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0xF4, 0xF5, 0xFA);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xF8, 0xF9, 0xFC);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(0xEC, 0xEE, 0xF6);
     }
 
-    // The shapes are round: it is what makes the app look modern.
-    visuals.window_corner_radius = 12.0.into();
+    // The radii of `tokens.css` §radii, not numbers chosen here: a dialog is
+    // 16, a panel 12, a menu 10, a control 8, a small button 6.
+    visuals.window_corner_radius = 16.0.into();
     visuals.menu_corner_radius = 10.0.into();
-        visuals.widgets.noninteractive.corner_radius = 8.0.into();
+    visuals.widgets.noninteractive.corner_radius = 12.0.into();
     visuals.widgets.inactive.corner_radius = 8.0.into();
     visuals.widgets.hovered.corner_radius = 8.0.into();
     visuals.widgets.active.corner_radius = 8.0.into();
-    visuals.widgets.open.corner_radius = 8.0.into();
+    visuals.widgets.open.corner_radius = 10.0.into();
 
     // Edges and depth. In the light theme a card and the panel used to be two
     // whites a few steps apart, so the window looked flat: the page is a shade
     // darker, the cards keep a hairline, and the windows get a soft shadow.
     match theme {
         Theme::Light => {
-            let line = Color32::from_rgb(0xDD, 0xE4, 0xEE);
+            // --border-subtle 6 %, --border-default 10 %, --border-strong 17 %
+            // of ink on a white sheet.
+            let line = Color32::from_rgb(0xEE, 0xEF, 0xF3);
+            let strong = Color32::from_rgb(0xD4, 0xD6, 0xDF);
             visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, line);
-            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, line);
-            visuals.widgets.hovered.bg_stroke =
-                Stroke::new(1.0_f32, Color32::from_rgb(0xC2, 0xCD, 0xDD));
+            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, strong);
+            visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, strong);
             visuals.window_stroke = Stroke::new(1.0_f32, line);
+            // --shadow-3: two passes, a tight one and a wide one.
             visuals.window_shadow = egui::epaint::Shadow {
-                offset: [0, 3],
-                blur: 16,
+                offset: [0, 6],
+                blur: 24,
                 spread: 0,
-                color: Color32::from_rgba_unmultiplied(0x0F, 0x17, 0x2A, 26),
+                color: Color32::from_rgba_unmultiplied(16, 20, 40, 40),
             };
-            visuals.popup_shadow = visuals.window_shadow;
-        }
-        Theme::Dark => {
-            let line = Color32::from_rgb(0x25, 0x2B, 0x36);
-            visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, line);
-            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, line);
-            visuals.widgets.hovered.bg_stroke =
-                Stroke::new(1.0_f32, Color32::from_rgb(0x33, 0x3C, 0x4B));
-            visuals.window_stroke = Stroke::new(1.0_f32, line);
-            visuals.window_shadow = egui::epaint::Shadow {
+            visuals.popup_shadow = egui::epaint::Shadow {
                 offset: [0, 4],
                 blur: 18,
                 spread: 0,
-                color: Color32::from_rgba_unmultiplied(0, 0, 0, 130),
+                color: Color32::from_rgba_unmultiplied(16, 20, 40, 34),
             };
-            visuals.popup_shadow = visuals.window_shadow;
+        }
+        Theme::Dark => {
+            // The same borders as white at 6 % / 10 % / 16 % over #14151c.
+            let line = Color32::from_rgb(0x20, 0x21, 0x2A);
+            let strong = Color32::from_rgb(0x2C, 0x2E, 0x38);
+            visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, line);
+            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, strong);
+            visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, strong);
+            visuals.window_stroke = Stroke::new(1.0_f32, line);
+            // --shadow-4, which on an almost-black canvas is a black bloom.
+            visuals.window_shadow = egui::epaint::Shadow {
+                offset: [0, 10],
+                blur: 32,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 150),
+            };
+            visuals.popup_shadow = egui::epaint::Shadow {
+                offset: [0, 6],
+                blur: 22,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 120),
+            };
         }
     }
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
-    // The rhythm of the window: 8 px between blocks, 7 px inside a block, a
-    // control 30 px high. The same numbers everywhere, so the eye can rest.
-    style.spacing.item_spacing = Vec2::new(8.0, 7.0);
-    style.spacing.button_padding = Vec2::new(12.0, 6.0);
-    style.spacing.interact_size.y = 30.0;
+    // The rhythm of the window: 8 px between blocks, a control 30 px high.
+    // The numbers are `tokens.css` §spacing on a 4 px grid, so a patch that
+    // adds a block to a dialog lands on the same line as the one next to it.
+    style.spacing.item_spacing = Vec2::new(8.0, 6.0);
+    style.spacing.button_padding = Vec2::new(12.0, 5.0);
+    style.spacing.interact_size.y = 30.0; // --control-h
     style.spacing.scroll.bar_width = 9.0;
     // A solid scrollbar instead of a floating one: it reads as part of the
-    // window, not as a hint.
+    // window, not a hint. The thumb is a shade lighter than the track.
     style.spacing.scroll.floating = false;
-    style.spacing.menu_margin = Margin::symmetric(6, 6);
-    style.spacing.window_margin = Margin::symmetric(14, 13);
-    style.text_styles.insert(
-        egui::TextStyle::Body,
-        FontId::proportional(13.5),
-    );
+    style.spacing.menu_margin = Margin::symmetric(8, 8);
+    style.spacing.window_margin = Margin::symmetric(16, 16);
+    // The type scale of `tokens.css` §typography: 10 / 11 / 12 / 13 / 14 /
+    // 16 / 20 / 26. egui has five named styles, so the five used most get a
+    // step of that scale and the rest of the window asks for a size itself.
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, FontId::proportional(13.0));
     style
         .text_styles
         .insert(egui::TextStyle::Button, FontId::proportional(12.5));
-    style.text_styles.insert(
-        egui::TextStyle::Small,
-        FontId::proportional(11.5),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Heading,
-        FontId::proportional(20.0),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Monospace,
-        FontId::monospace(12.0),
-    );
+    style
+        .text_styles
+        .insert(egui::TextStyle::Small, FontId::proportional(11.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, FontId::proportional(20.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Monospace, FontId::monospace(12.0));
+    // The metrics of the shell (`tokens.css` §layout): the heights the panels
+    // below ask for are these, so a change lands in one place.
     ctx.set_style(style);
 }
 
@@ -12402,6 +12553,20 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
+/// The letter of the tile of a file: V for video, M for music, and so on. A
+/// letter is used instead of an icon because it survives every font and every
+/// language, and it is what the eye learns in a minute.
+fn kind_mark(category: Category) -> &'static str {
+    match category {
+        Category::Video => "V",
+        Category::Music => "M",
+        Category::Documents => "D",
+        Category::Programs => "P",
+        Category::Compressed => "Z",
+        Category::Other => "?",
+    }
+}
+
 fn ellipsize(text: &str, max_chars: usize) -> String {
     let count = text.chars().count();
     if count <= max_chars {
@@ -12620,7 +12785,7 @@ fn disabled_text() -> Color32 {
 /// a status, the square of a file kind).
 fn soft_tint(color: Color32, amount: f32) -> Color32 {
     let base = if dark_mode() {
-        Color32::from_rgb(0x1B, 0x20, 0x29)
+        Color32::from_rgb(0x14, 0x15, 0x1C) // --surface-raised
     } else {
         WHITE
     };
@@ -12628,17 +12793,19 @@ fn soft_tint(color: Color32, amount: f32) -> Color32 {
 }
 
 /// The empty part of a progress bar or of a piece of the segment map.
+/// `--track-bg` of the two themes: white at 7.5 % on the almost-black canvas,
+/// ink at 7.5 % on the near-white one.
 fn track_fill() -> Color32 {
     if dark_mode() {
-        Color32::from_rgb(0x2A, 0x2F, 0x3A)
+        Color32::from_rgb(0x1C, 0x1D, 0x24)
     } else {
-        Color32::from_rgb(0xDF, 0xE5, 0xED)
+        Color32::from_rgb(0xE8, 0xE9, 0xEE)
     }
 }
 
 fn action_button(ui: &mut egui::Ui, label: &str, primary: bool, width: f32) -> bool {
     let text = RichText::new(label).size(12.0).color(if primary {
-        WHITE
+        design::on_accent()
     } else {
         text_color()
     });
@@ -12702,11 +12869,10 @@ fn paint_progress(
     theme: Theme,
     time: f32,
 ) {
-    let radius = height / 2.0;
-    let track = match theme {
-        Theme::Light => Color32::from_rgb(0xDF, 0xE5, 0xED),
-        Theme::Dark => Color32::from_rgb(0x2A, 0x2F, 0x3A),
-    };
+    // --radius-xs, not a pill: Prism's bars are small rounded rectangles, and
+    // a pill on a 6 px bar rounds into a lens.
+    let radius = 3.0_f32.min(height / 2.0);
+    let track = track_fill();
     painter.rect_filled(rect, radius, track);
     let color = match status {
         Status::Complete => GREEN,
@@ -12725,7 +12891,12 @@ fn paint_progress(
     }
     let width = (rect.width() * fraction.clamp(0.0, 1.0)).max(2.0);
     let filled = Rect::from_min_size(rect.min, Vec2::new(width, rect.height()));
-    painter.rect_filled(filled, radius, color);
+    if status == Status::Downloading {
+        // --progress-fill: the accent into its bright end, not a flat colour.
+        paint_accent_gradient(painter, filled, radius);
+    } else {
+        painter.rect_filled(filled, radius, color);
+    }
     // A soft band runs along the filled part while the file is moving: the
     // window says "this is alive" without a number that jumps around. The
     // timing and the span come from the design layer (Prism's shimmer: 1.8 s,
@@ -12733,7 +12904,7 @@ fn paint_progress(
     if status == Status::Downloading {
         let band = design::shimmer_rect(filled, time);
         if band.width() > 1.0 {
-            painter.rect_filled(band, radius, mix(color, Color32::WHITE, 0.25));
+            painter.rect_filled(band, radius, mix(color, Color32::WHITE, 0.30));
         }
     }
 }
@@ -12803,6 +12974,13 @@ fn paint_segment_map(
         };
         if fraction > 0.0 {
             let colour = design::spectrum(index, dark);
+            // A done connection goes quiet (its colour at 55 %), the running
+            // one keeps the full beam: the eye finds the work left at a glance.
+            let colour = if fraction >= 1.0 {
+                design::fade(colour, 0.55)
+            } else {
+                colour
+            };
             let height = design::head_height(fraction, rect.height());
             let filled = Rect::from_min_size(
                 egui::pos2(block.left(), block.bottom() - height),
@@ -12845,15 +13023,17 @@ fn draw_stat_card(
     let border = card_border(theme);
     let text = card_text(theme);
     let muted = card_muted(theme);
-    painter.rect_filled(rect, 8.0, fill);
+    // A raised card: the shadow first, then the sheet on top of it.
+    design::paint_shadow(painter, rect, 12.0, matches!(theme, Theme::Dark));
+    painter.rect_filled(rect, 12.0, fill);
     painter.rect_stroke(
         rect,
-        8.0,
+        12.0,
         Stroke::new(1.0_f32, border),
         egui::StrokeKind::Inside,
     );
-    // The key light of the top edge, the way Prism's glass cards catch it.
-    design::paint_glass_rim(painter, rect, 8.0, matches!(theme, Theme::Dark));
+    // The rim of the glass, the way Prism's cards catch the light.
+    design::paint_glass_rim(painter, rect, 12.0, matches!(theme, Theme::Dark));
     painter.rect_filled(
         Rect::from_min_size(
             egui::pos2(rect.left() + 1.0, rect.top() + 12.0),
@@ -12897,25 +13077,27 @@ fn draw_speed_card(
     let text = card_text(theme);
     let muted = card_muted(theme);
     let graph_bg = match theme {
-        Theme::Light => Color32::from_rgb(0xF5, 0xF8, 0xFD),
-        Theme::Dark => Color32::from_rgb(0x1E, 0x20, 0x24),
+        Theme::Light => Color32::from_rgb(0xF0, 0xF1, 0xF5), // --surface-sunken
+        Theme::Dark => Color32::from_rgb(0x09, 0x0A, 0x0E),  // --surface-sunken
     };
     let graph_line = match theme {
-        Theme::Light => Color32::from_rgb(0xE8, 0xEE, 0xF7),
-        Theme::Dark => Color32::from_rgb(0x33, 0x36, 0x3C),
+        Theme::Light => Color32::from_rgb(0xEE, 0xEF, 0xF3), // --border-subtle
+        Theme::Dark => Color32::from_rgb(0x20, 0x21, 0x2A),  // --border-subtle
     };
     let max_label = match theme {
-        Theme::Light => Color32::from_rgb(0x9A, 0xA6, 0xB6),
-        Theme::Dark => Color32::from_rgb(0x8A, 0x8A, 0x8A),
+        Theme::Light => MUTED,                              // --text-tertiary
+        Theme::Dark => Color32::from_rgb(0x88, 0x8D, 0xA1), // --text-tertiary
     };
 
-    painter.rect_filled(rect, 8.0, fill);
+    design::paint_shadow(painter, rect, 12.0, matches!(theme, Theme::Dark));
+    painter.rect_filled(rect, 12.0, fill);
     painter.rect_stroke(
         rect,
-        8.0,
+        12.0,
         Stroke::new(1.0_f32, border),
         egui::StrokeKind::Inside,
     );
+    design::paint_glass_rim(painter, rect, 12.0, matches!(theme, Theme::Dark));
     let text_w = (rect.width() * 0.42).clamp(118.0, 156.0);
     painter.text(
         egui::pos2(rect.left() + 14.0, rect.top() + 15.0),
@@ -13032,7 +13214,7 @@ fn paint_table_header(
     );
     let cols = columns(rect.shrink2(Vec2::new(12.0, 0.0)), vis);
     let y = rect.center().y;
-    let font = FontId::proportional(10.0);
+    let font = FontId::proportional(10.5);
     // The headers are translated with the language chosen in Preferences.
     let l_name = locale.display("file_name").to_uppercase();
     let l_status = locale.display("status").to_uppercase();
@@ -13068,13 +13250,14 @@ fn paint_table_header(
             continue;
         }
         let active = sort == key;
+        // --text-tertiary, and the accent only on the sorted column.
         let color = if active {
             accent_text_color()
         } else if theme == Theme::Dark {
-            Color32::from_rgb(0x9A, 0x9A, 0x9A)
+            Color32::from_rgb(0x88, 0x8D, 0xA1)
         } else {
-            // 5.2:1 on the header band, so a 10 px label is still readable.
-            Color32::from_rgb(0x5C, 0x6B, 0x80)
+            // 5.8:1 on the header band, so a 10 px label is still readable.
+            MUTED
         };
         let align = if key == SortKey::Size {
             Align2::RIGHT_CENTER
@@ -13330,7 +13513,7 @@ fn draw_download_row(
     let height = row_height();
     // The compact row says one line instead of two and has no map of pieces:
     // three hundred downloads then fit on a screen (Prism's `data-density`).
-    let compact = height <= 44.0;
+    let compact = height <= design::ROW_COMPACT + 2.0;
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -13341,22 +13524,24 @@ fn draw_download_row(
         egui::pos2(rect.left() + 6.0, rect.top() + 2.0),
         egui::pos2(rect.right() - 6.0, rect.bottom() - 2.0),
     );
-    let radius = 10.0;
+    // --radius-md on a row; the selected row is --state-selected over the sheet.
+    let radius = 8.0;
     let surface = match theme {
-        Theme::Light => WHITE,
-        Theme::Dark => Color32::from_rgb(0x1A, 0x1E, 0x27),
+        Theme::Light => WHITE,                              // --surface-base
+        Theme::Dark => Color32::from_rgb(0x0D, 0x0E, 0x13), // --surface-base
     };
     let background = if selected {
-        accent_soft_color(theme)
+        accent_soft_color(theme) // --state-selected
     } else if response.hovered() {
+        // --state-hover: white at 4.5 % on the dark sheet, ink at 4 % on light.
         match theme {
-            Theme::Light => Color32::from_rgb(0xF8, 0xFA, 0xFD),
-            Theme::Dark => Color32::from_rgb(0x20, 0x25, 0x30),
+            Theme::Light => Color32::from_rgb(0xF7, 0xF8, 0xFA),
+            Theme::Dark => Color32::from_rgb(0x14, 0x15, 0x1B),
         }
     } else if striped {
         match theme {
-            Theme::Light => Color32::from_rgb(0xFB, 0xFC, 0xFE),
-            Theme::Dark => Color32::from_rgb(0x15, 0x18, 0x20),
+            Theme::Light => Color32::from_rgb(0xFB, 0xFB, 0xFD),
+            Theme::Dark => Color32::from_rgb(0x11, 0x12, 0x17),
         }
     } else {
         surface
@@ -13376,6 +13561,29 @@ fn draw_download_row(
 
     let cols = columns(card.shrink2(Vec2::new(12.0, 0.0)), vis);
     let cy = card.center().y;
+
+    // The tile of the kind of file: a rounded square in the colour of the
+    // category (`--type-*` of Prism), with the initial of the kind in it. It
+    // is what lets the eye sort a list of a hundred names before reading one.
+    let tile = Rect::from_center_size(
+        egui::pos2(card.left() + 52.0, cy),
+        Vec2::splat(26.0),
+    );
+    let kind_color = design::type_color(d.category, theme == Theme::Dark);
+    painter.rect_filled(tile, 6.0, mix(background, kind_color, 0.16));
+    painter.rect_stroke(
+        tile,
+        6.0,
+        Stroke::new(1.0_f32, mix(background, kind_color, 0.35)),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        tile.center(),
+        Align2::CENTER_CENTER,
+        kind_mark(d.category),
+        FontId::proportional(11.0),
+        kind_color,
+    );
 
     // The mark of the order: a double arrow for the important files, a small
     // one for the files that can wait.
@@ -14016,12 +14224,19 @@ fn category_row(
         painter.circle_filled(egui::pos2(x + 3.5, rect.center().y), 3.5, color);
         x += 14.0;
     }
+    // `.side-item` of Prism: --text-secondary (a step quieter than the text
+    // of a sheet), a medium weight, and the accent only on the icon/current
+    // item. A category is a place to go, not a headline.
     painter.text(
         egui::pos2(x, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(12.5),
-        if selected { accent() } else { card_text(theme) },
+        if selected {
+            accent()
+        } else {
+            card_muted(theme)
+        },
     );
     // The number of the items is a little badge.
     let number = count.to_string();
@@ -14036,7 +14251,8 @@ fn category_row(
         if selected {
             mix(accent_soft_color(theme), accent(), 0.18)
         } else {
-            mix(sidebar_fill(theme == Theme::Dark), card_text(theme), 0.10)
+            // `.count` has no fill of its own: it is the number, quietly.
+            Color32::TRANSPARENT
         },
     );
     painter.text(
@@ -14186,7 +14402,7 @@ fn draw_empty_state(
             RichText::new("+  Add your first download")
                 .size(12.5)
                 .strong()
-                .color(WHITE),
+                .color(design::on_accent()),
         )
         .min_size(Vec2::new(190.0, 34.0))
         .fill(accent());
