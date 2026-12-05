@@ -1,3 +1,4 @@
+use crate::design;
 use crate::engine::{self, GrabFilter, GrabLink, LiveStatus, TaskRuntime};
 use crate::i18n::Locale;
 use crate::media_merge::{self, DashPair};
@@ -6558,8 +6559,18 @@ impl FlowGetApp {
             .show(ctx, |ui| {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-                    paint_file_icon(ui.painter(), rect, d.category, &d.filename, 40.0);
+                    // The spectral burst of Prism (`shell.css` `.burst`): eight
+                    // arcs of the spectrum breathe around the file tile, so the
+                    // dialog says "this one is done" before a word is read.
+                    // The halo is painted *before* the tile and inside the 64 px
+                    // square it is allocated in (the frames are requested while
+                    // the dialog is open, see `update`); the phase comes from
+                    // `input.time`, so nothing is stored between frames.
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(64.0), Sense::hover());
+                    let time = ui.input(|input| input.time) as f32;
+                    design::paint_burst(ui.painter(), rect.center(), 30.0, time);
+                    let tile = Rect::from_center_size(rect.center(), Vec2::splat(46.0));
+                    paint_file_icon(ui.painter(), tile, d.category, &d.filename, 46.0);
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.label(
@@ -9935,7 +9946,13 @@ impl eframe::App for FlowGetApp {
         ctx.request_repaint_after(Duration::from_millis(250));
         // While something downloads the bars and the numbers move: the frames
         // are asked for continuously, then the window goes back to 4 a second.
-        if !self.demo && (self.active_count() > 0 || self.unread_notices() > 0 && self.show_notices) {
+        // The dialog of a finished file breathes (the spectral burst), so the
+        // frames keep coming while it is on the screen too.
+        if !self.demo
+            && (self.active_count() > 0
+                || self.unread_notices() > 0 && self.show_notices
+                || self.complete_dialog.is_some())
+        {
             ctx.request_repaint();
         }
 
@@ -10707,7 +10724,7 @@ fn paint_progress(
     if fraction <= 0.0 {
         // Nothing yet: a faint hint that the bar is waiting for the first byte.
         if status == Status::Downloading {
-            let pulse = ((time * 1.6).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+            let pulse = design::pulse_amount(time);
             painter.rect_filled(rect, radius, mix(track, color, 0.10 + 0.18 * pulse));
         }
         return;
@@ -10716,19 +10733,12 @@ fn paint_progress(
     let filled = Rect::from_min_size(rect.min, Vec2::new(width, rect.height()));
     painter.rect_filled(filled, radius, color);
     // A soft band runs along the filled part while the file is moving: the
-    // window says "this is alive" without a number that jumps around.
+    // window says "this is alive" without a number that jumps around. The
+    // timing and the span come from the design layer (Prism's shimmer: 1.8 s,
+    // eased, never over the empty track).
     if status == Status::Downloading {
-        let span = (filled.width() * 0.65).clamp(36.0, 140.0);
-        let travel = filled.width() + span;
-        let phase = (time * 0.45).fract();
-        let x = filled.left() - span + travel * phase;
-        let left = x.max(filled.left() + 1.0);
-        let right = (x + span).min(filled.right() - 1.0);
-        if right - left > 1.0 {
-            let band = Rect::from_min_max(
-                egui::pos2(left, filled.top() + 1.0),
-                egui::pos2(right, filled.bottom() - 1.0),
-            );
+        let band = design::shimmer_rect(filled, time);
+        if band.width() > 1.0 {
             painter.rect_filled(band, radius, mix(color, Color32::WHITE, 0.25));
         }
     }
@@ -10736,9 +10746,12 @@ fn paint_progress(
 
 /// Draws the map of the pieces of the file.
 ///
-/// Every piece of the file is a small block, and the block fills as the
-/// piece comes in. It is the map of the connections that FlowGet draws under
-/// the progress bar.
+/// Every piece of the file is a block whose **width** follows its share of the
+/// file, and the block fills as the piece comes in — Prism's `FileMap`
+/// (`components/Visuals.tsx`), where the width is the byte range and the colour
+/// is the connection. The hue of a block comes from [`design::spectrum`], which
+/// is the one place the eight "spectrum" colours are meant for; a piece that is
+/// done keeps its colour but goes quiet, so the eye finds the running ones.
 fn paint_segment_map(
     painter: &egui::Painter,
     rect: Rect,
@@ -10748,32 +10761,80 @@ fn paint_segment_map(
     if count == 0 {
         return;
     }
-    let gap = 2.0;
-    let size = ((rect.width() - gap * (count as f32 - 1.0)) / count as f32).clamp(3.0, 11.0);
+    let dark = dark_mode();
+    let total: u64 = segments.iter().map(|s| s.len).sum();
+    let track = track_fill();
+    // The gap of Prism (2 px) is dropped on the flows where the blocks would be
+    // thinner than the gap itself (the 64 pieces of a big file), and the widths
+    // become equal there: a 1 px gap still says "separate connections".
+    let gap = if rect.width() / count as f32 > 6.0 { 2.0 } else { 1.0 };
+    let usable = (rect.width() - gap * (count as f32 - 1.0)).max(1.0);
+    // A block is at least 2 px, so a piece of a file with a few kilobytes is
+    // still visible next to a piece of a gigabyte.
+    let mut widths: Vec<f32> = Vec::with_capacity(count);
+    for segment in segments {
+        let share = if total == 0 {
+            1.0 / count as f32
+        } else {
+            segment.len as f32 / total as f32
+        };
+        widths.push((usable * share).max(2.0));
+    }
+    let sum: f32 = widths.iter().sum();
+    if sum > 0.0 && (sum - usable).abs() > 0.5 {
+        let scale = usable / sum;
+        for width in &mut widths {
+            *width = (*width * scale).max(1.0);
+        }
+    }
+
+    let mut x = rect.left();
     for (index, segment) in segments.iter().enumerate() {
-        let x = rect.left() + index as f32 * (size + gap);
-        if x + size > rect.right() {
+        let size = widths[index];
+        if x >= rect.right() {
             break;
         }
+        // `max(0.5)`: a rect of a negative width would be "inside out" and
+        // egui would draw nothing (or a warning in debug); half a pixel is
+        // the smallest piece that still reads as "a connection is here".
         let block = Rect::from_min_size(
             egui::pos2(x, rect.top()),
-            Vec2::new(size, rect.height()),
+            Vec2::new((rect.right() - x).min(size).max(0.5), rect.height()),
         );
-        painter.rect_filled(block, 2.0, track_fill());
+        painter.rect_filled(block, 2.0, track);
         let fraction = if segment.len == 0 {
             0.0
         } else {
             (segment.done as f32 / segment.len as f32).clamp(0.0, 1.0)
         };
         if fraction > 0.0 {
-            let height = (rect.height() * fraction).max(2.0);
+            let colour = design::spectrum(index, dark);
+            let height = design::head_height(fraction, rect.height());
             let filled = Rect::from_min_size(
                 egui::pos2(block.left(), block.bottom() - height),
-                Vec2::new(size, height),
+                Vec2::new(block.width(), height),
             );
-            let color = if fraction >= 0.999 { GREEN } else { ACCENT };
-            painter.rect_filled(filled, 2.0, color);
+            let colour = if fraction >= 0.999 {
+                design::mix(colour, track, 0.55)
+            } else {
+                colour
+            };
+            painter.rect_filled(filled, 2.0, colour);
+            // The write head of Prism's lanes: a 1 px line where the bytes stop
+            // right now, so two connections at 48 % are told apart from one at
+            // 96 % without reading a number.
+            if fraction < 0.999 && height > 3.0 {
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        egui::pos2(filled.left(), filled.top() - 1.0),
+                        egui::pos2(filled.right(), filled.top()),
+                    ),
+                    0.0,
+                    design::mix(colour, Color32::WHITE, 0.5),
+                );
+            }
         }
+        x += block.width() + gap;
     }
 }
 
@@ -10847,11 +10908,6 @@ fn draw_speed_card(
         Theme::Light => Color32::from_rgb(0xE8, 0xEE, 0xF7),
         Theme::Dark => Color32::from_rgb(0x33, 0x36, 0x3C),
     };
-    let fill_alpha = match theme {
-        Theme::Light => 26,
-        Theme::Dark => 72,
-    };
-    let fill_color = Color32::from_rgba_unmultiplied(31, 111, 208, fill_alpha);
     let max_label = match theme {
         Theme::Light => Color32::from_rgb(0x9A, 0xA6, 0xB6),
         Theme::Dark => Color32::from_rgb(0x8A, 0x8A, 0x8A),
@@ -10911,31 +10967,14 @@ fn draw_speed_card(
         .copied()
         .fold(0.0_f32, f32::max)
         .max(4096.0);
-    let mut points: Vec<egui::Pos2> = Vec::with_capacity(history.len());
-    let count = history.len();
-    for (index, value) in history.iter().enumerate() {
-        let x = if count <= 1 {
-            graph.right()
-        } else {
-            graph.left() + graph.width() * index as f32 / (count - 1) as f32
-        };
-        let fraction = (value / max).clamp(0.0, 1.0);
-        let y = graph.bottom() - 3.0 - fraction * (graph.height() - 6.0);
-        points.push(egui::pos2(x, y));
-    }
-    if points.len() >= 2 {
-        let mut fill = points.clone();
-        fill.push(egui::pos2(points[points.len() - 1].x, graph.bottom()));
-        fill.push(egui::pos2(points[0].x, graph.bottom()));
-        painter.add(egui::Shape::convex_polygon(
-            fill,
-            fill_color,
-            Stroke::NONE,
-        ));
-        painter.add(egui::Shape::line(
-            points,
-            Stroke::new(2.0_f32, ACCENT),
-        ));
+    // The curve itself comes from the design layer: Catmull-Rom, the area
+    // faded by a mesh. It replaces the hand-built `convex_polygon` of the old
+    // card — a speed graph goes up *and down*, and a convex polygon is only
+    // right for shapes that do not bend inwards (the valleys were filled
+    // wrong on a busy line).
+    let samples: Vec<f32> = history.iter().copied().collect();
+    if samples.len() >= 2 {
+        design::paint_sparkline(painter, graph, &samples, max, ACCENT, 2.0);
     } else {
         painter.line_segment(
             [

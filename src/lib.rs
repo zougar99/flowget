@@ -7,6 +7,7 @@
 pub mod api;
 pub mod app;
 pub mod cli;
+pub mod design;
 pub mod engine;
 pub mod hls;
 pub mod i18n;
