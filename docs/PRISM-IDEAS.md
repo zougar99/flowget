@@ -759,7 +759,14 @@ W `paint_glass_rim` f `draw_stat_card` (app.rs:10838) w `draw_speed_card` (app.r
 design::paint_glass_rim(painter, rect, 8.0, dark_mode());
 ```
 
-### 9.2 L-lista dyal l-connections (lanes)
+### 9.2 ✅ L-lista dyal l-connections (lanes) — mktouba f `app.rs`
+
+`connection_lane()` kay-rsem kola part: raqm monospace (`01`…`64`), track 6 px b nafs l-`spectrum`
+dyal l-map (donc l-block w l-line 3ndhom nafs l-loun), w l-joj nihayat dyal l-range b `short_bytes`.
+Part m-kmmel kay-khdem b 55 % (nafs l-rule dyal `paint_segment_map`), w `ScrollArea` 150 px
+kay-7mi l-window melli l-`Plan` yzid tails.
+
+L-kode l-9dim (ghir l-references):
 
 ```rust
 // draw_transfer_window (app.rs ~5998), 3iwed l-Grid:
@@ -904,5 +911,5 @@ y-labels + dot dyal l-akhir f l-speed card (`design::paint_glass_rim` 3la l-card
 
 1. ✅ **Sounds** (fikra 4) — `PlaySoundW` + `assets/sounds/` (MIT dyal Prism, chouf §8).
 2. ✅ **Dynamic segmentation** (§5.1) — `Plan` / `next_piece` f `engine.rs`. ⏳ **Per-host cap** (§5.2) baqi.
-3. **L-lanes dyal l-connections** f `draw_transfer_window` (l-kode f §9.2) — 2h.
+3. ✅ **L-lanes dyal l-connections** — `connection_lane()` f `draw_transfer_window` (§9.2).
 4. L-widgets l-baqyin: slider b gradient (15), speed menu f l-status bar (16), whats-new (21), chart tooltip (22).

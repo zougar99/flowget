@@ -6908,57 +6908,17 @@ impl FlowGetApp {
                             .color(muted_color()),
                     );
                 });
-                // The table of the connections: N., downloaded, info.
+                // The lanes of the connections (Prism's graph, one line per
+                // part): a numbered lane, its beam, and what it carries.
                 if segments.len() > 1 {
                     ui.add_space(6.0);
                     egui::ScrollArea::vertical()
                         .max_height(150.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
-                            egui::Grid::new("transfer_connections")
-                                .num_columns(3)
-                                .spacing([16.0, 3.0])
-                                .show(ui, |ui| {
-                                    for header in ["Part", "Downloaded", "Info"] {
-                                        ui.label(
-                                            RichText::new(header)
-                                                .size(9.5)
-                                                .color(muted_color()),
-                                        );
-                                    }
-                                    ui.end_row();
-                                    for (number, segment) in segments.iter().enumerate() {
-                                        ui.label(
-                                            RichText::new(format!("{}", number + 1))
-                                                .size(10.5)
-                                                .color(text_color()),
-                                        );
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} / {}",
-                                                short_bytes(segment.done),
-                                                short_bytes(segment.len)
-                                            ))
-                                            .size(10.5)
-                                            .color(text_color()),
-                                        );
-                                        let info = if segment.len > 0
-                                            && segment.done >= segment.len
-                                        {
-                                            "Complete"
-                                        } else if segment.done > 0 {
-                                            "Receiving data..."
-                                        } else {
-                                            "Connecting..."
-                                        };
-                                        ui.label(
-                                            RichText::new(info)
-                                                .size(10.5)
-                                                .color(muted_color()),
-                                        );
-                                        ui.end_row();
-                                    }
-                                });
+                            for (number, segment) in segments.iter().enumerate() {
+                                connection_lane(ui, number, segment);
+                            }
                         });
                 }
                 ui.add_space(8.0);
@@ -12942,6 +12902,79 @@ fn paint_progress(
 /// is the connection. The hue of a block comes from [`design::spectrum`], which
 /// is the one place the eight "spectrum" colours are meant for; a piece that is
 /// done keeps its colour but goes quiet, so the eye finds the running ones.
+/// One lane of the transfer window: the number of the part, a line that fills
+/// with its bytes, and the two ends of the range it covers.
+///
+/// It is Prism's graph (`Visuals.tsx`, the connection lanes) in the shape of
+/// egui: the colour of the lane is the spectrum of its number, so the map of
+/// the pieces and the lanes have the same colours and the eye matches a block
+/// with its line without reading a number.
+fn connection_lane(ui: &mut egui::Ui, number: usize, segment: &engine::SegmentState) {
+    let (row, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), 20.0),
+        Sense::hover(),
+    );
+    let painter = ui.painter();
+    let centre = row.center().y;
+    let colour = design::spectrum(number, dark_mode());
+    // "01" to "64": the monospace number never moves the line beside it.
+    painter.text(
+        egui::pos2(row.left(), centre),
+        Align2::LEFT_CENTER,
+        format!("{:02}", number + 1),
+        egui::FontId::monospace(10.0),
+        muted_color(),
+    );
+    // A part that has already arrived keeps a quiet line (its colour at
+    // 55 %), the one that is running keeps the full beam: the eye finds the
+    // work left at a glance, the same rule as the map above.
+    let done = segment.len > 0 && segment.done >= segment.len;
+    let fraction = if segment.len == 0 {
+        0.0
+    } else {
+        (segment.done as f32 / segment.len as f32).clamp(0.0, 1.0)
+    };
+    let track = Rect::from_min_max(
+        egui::pos2(row.left() + 26.0, centre - 3.0),
+        egui::pos2(row.right() - 150.0, centre + 3.0),
+    );
+    if track.width() > 4.0 {
+        painter.rect_filled(track, 3.0, track_fill());
+        if fraction > 0.0 {
+            let beam = Rect::from_min_max(
+                track.min,
+                egui::pos2(track.left() + track.width() * fraction, track.bottom()),
+            );
+            painter.rect_filled(
+                beam,
+                3.0,
+                if done {
+                    design::fade(colour, 0.55)
+                } else {
+                    colour
+                },
+            );
+        }
+    }
+    // The two ends of the range, in the bytes of the file (Prism prints the
+    // same pair under its lanes).
+    let range = Rect::from_min_max(
+        egui::pos2(row.right() - 146.0, row.top()),
+        egui::pos2(row.right(), row.bottom()),
+    );
+    painter.text(
+        range.left_center(),
+        Align2::LEFT_CENTER,
+        format!(
+            "{}–{}",
+            short_bytes(segment.start),
+            short_bytes(segment.start + segment.len)
+        ),
+        egui::FontId::monospace(9.5),
+        muted_color(),
+    );
+}
+
 fn paint_segment_map(
     painter: &egui::Painter,
     rect: Rect,
