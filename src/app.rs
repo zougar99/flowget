@@ -13482,6 +13482,53 @@ fn draw_speed_card(
         painter.circle_filled(dot, 2.4, accent());
         painter.circle_filled(dot, 4.6, accent().gamma_multiply(0.22));
     }
+    // Prism's `data-tip-now`: the sample under the pointer gets a line, a dot
+    // and its speed. The samples are `history` oldest first, so the pointer's
+    // x is the index — no extra state, and the tip follows the pointer at once.
+    let hovered = painter
+        .ctx()
+        .pointer_hover_pos()
+        .filter(|pos| graph.contains(*pos));
+    if let Some(pointer) = hovered.filter(|_| !samples.is_empty()) {
+        let step = graph.width() / (samples.len() - 1).max(1) as f32;
+        let index = (((pointer.x - graph.left()) / step).round() as usize)
+            .min(samples.len() - 1);
+        let x = graph.left() + index as f32 * step;
+        let y = design::graph_y(graph, samples[index], max);
+        painter.line_segment(
+            [egui::pos2(x, graph.top()), egui::pos2(x, graph.bottom())],
+            Stroke::new(1.0_f32, muted.gamma_multiply(0.55)),
+        );
+        painter.circle_filled(egui::pos2(x, y), 3.0, accent());
+        painter.circle_filled(egui::pos2(x, y), 5.6, accent().gamma_multiply(0.22));
+        // The age of the sample: the newest is "now", the oldest 30 s.
+        let ago = ((samples.len() - 1 - index) as f32 * 0.25).max(0.0);
+        let label = if index + 1 == samples.len() {
+            format!("{} · now", format_speed(samples[index] as f64))
+        } else {
+            format!("{} · {ago:.1}s ago", format_speed(samples[index] as f64))
+        };
+        let galley = painter.layout_no_wrap(label, FontId::proportional(9.5), text);
+        let half = galley.size() / 2.0;
+        let bubble = Rect::from_center_size(
+            egui::pos2(
+                x.clamp(
+                    graph.left() + half.x + 4.0,
+                    graph.right() - half.x - 4.0,
+                ),
+                (y - 18.0).max(graph.top() + half.y + 2.0),
+            ),
+            galley.size() + Vec2::new(10.0, 5.0),
+        );
+        painter.rect_filled(bubble, 4.0, fill.gamma_multiply(0.96));
+        painter.rect_stroke(
+            bubble,
+            4.0,
+            Stroke::new(1.0_f32, border),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(bubble.center() - galley.size() / 2.0, galley, text);
+    }
     // The rim of Prism's glass, on the card itself: a hairline and a key light.
     design::paint_glass_rim(painter, rect, 8.0, matches!(theme, Theme::Dark));
 }
