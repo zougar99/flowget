@@ -2204,7 +2204,11 @@ fn download_segment(
             // The counter is given back what this file no longer holds. A
             // resume counted some of these bytes before the loop: the update
             // is saturating, so the counter can never go below zero.
-            let _ = done.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            // `fetch_update` is renamed `try_update` in a future standard
+            // library; the deprecation is not on this toolchain yet, and the
+            // name that works on both is kept.
+            #[allow(deprecated)]
+            let _ = done.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 Some(value.saturating_sub(excess))
             });
         }
