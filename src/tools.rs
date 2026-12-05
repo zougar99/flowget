@@ -233,9 +233,17 @@ pub fn download_url(tool: Tool) -> String {
 /// The `ffmpeg` path the merge should use: the found one, or the configured
 /// string as it was typed (`merge` lets `PATH` resolve it).
 pub fn ffmpeg_for_merge(configured: &str) -> String {
-    locate(Tool::Ffmpeg, configured)
-        .map(|path| path.to_string_lossy().to_string())
-        .unwrap_or_else(|| configured.trim().to_string())
+    if let Some(path) = locate(Tool::Ffmpeg, configured) {
+        return path.to_string_lossy().to_string();
+    }
+    // Nothing was found: the bare name lets `PATH` try one more time (the
+    // settings may point at a program that is installed later).
+    let configured = configured.trim();
+    if configured.is_empty() {
+        "ffmpeg".to_string()
+    } else {
+        configured.to_string()
+    }
 }
 
 /// The folder a download of the tool goes to temporarily (it is removed after

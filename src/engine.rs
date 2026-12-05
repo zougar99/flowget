@@ -3963,14 +3963,24 @@ mod tests {
 
     #[test]
     fn a_free_worker_cuts_the_piece_that_is_still_running() {
-        // 8 MiB on two connections: four pieces of 2 MiB. Two workers take
-        // the first two pieces; the third call has no piece left to hand out,
-        // so it cuts the widest piece that is running, and the head of that
-        // piece stops at the middle.
+        // 8 MiB in two pieces of 4 MiB. Two workers take them; the third call
+        // has no planned piece left, so it cuts the widest running piece and
+        // the head of that piece stops at the middle.
         let dir = std::env::temp_dir().join(format!("flowget-cut-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let target = dir.join("cut.bin");
-        let ranges = plan_ranges(8 * 1024 * 1024, 2);
+        // Two pieces of 4 MiB each: no planned piece is left after the two
+        // workers have theirs, so the third call can only be a cut.
+        let ranges = vec![
+            SegRange {
+                start: 0,
+                end: 4 * 1024 * 1024 - 1,
+            },
+            SegRange {
+                start: 4 * 1024 * 1024,
+                end: 8 * 1024 * 1024 - 1,
+            },
+        ];
         let plan = Plan::new(&ranges);
 
         let first = next_piece(&plan, &target).expect("the first piece");
@@ -3983,11 +3993,25 @@ mod tests {
         // second half of the widest piece, and that piece is now shorter.
         let len = tail.end.value() - tail.start + 1;
         assert!(len >= MIN_SPLIT, "a tail is at least MIN_SPLIT: {len}");
-        assert_eq!(tail.part, ranges.len(), "the first cut takes the first free part");
-        let head_end = plan.end[2].load(Ordering::SeqCst);
-        assert!(head_end < ranges[2].end, "the head was shortened");
+        assert_eq!(
+            tail.part,
+            ranges.len(),
+            "the first cut takes the first free part"
+        );
+        // The head of the cut piece is the part that ends right where the tail
+        // starts; it is shorter than the piece as it was planned.
+        let parts_before = plan.parts();
+        let cut_head = parts_before
+            .iter()
+            .find(|(start, end, part)| *start < tail.start && *end + 1 == tail.start && *part < ranges.len())
+            .copied()
+            .expect("the head of the cut");
+        assert!(
+            cut_head.1 < ranges[cut_head.2].end,
+            "the head was shortened to the middle"
+        );
         let parts = plan.parts();
-        assert_eq!(parts.len(), 5, "four planned pieces and one tail");
+        assert_eq!(parts.len(), 3, "two planned pieces and one tail");
         // Every byte is in exactly one part.
         assert_eq!(parts.first().unwrap().0, 0);
         assert_eq!(
