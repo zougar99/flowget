@@ -8,6 +8,9 @@ on:
 jobs:
   app:
     runs-on: windows-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - name: Rust toolchain
@@ -36,8 +39,19 @@ jobs:
             grep -E "^error" build.log | head -10 | while IFS= read -r line; do
               echo "::error title=cargo::${line//$'\n'/ }"
             done
+            # The whole output becomes a comment on the pull request: a log
+            # that nobody can open is the same as no log at all.
+            if [ -n "$PR" ]; then
+              body=$(printf 'cargo check on `%s` failed:\n\n```\n%s\n```\n' \
+                "${GITHUB_SHA:0:7}" "$(tail -c 55000 build.log)")
+              gh api "repos/$REPO/issues/$PR/comments" -f body="$body" >/dev/null 2>&1 || true
+            fi
           fi
           exit "$code"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
       - name: Test
         shell: bash
         run: |
