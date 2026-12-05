@@ -917,3 +917,7 @@ y-labels + dot dyal l-akhir f l-speed card (`design::paint_glass_rim` 3la l-card
    build, `read_media` (`yt-dlp -J`) f l-Grabber. ✅ Widgets 15, 16, 21, 22 (slider, speed
    menu, whats-new, chart tip) — §4 kamel.
 5. ✅ **Extension 2.1.0** — takeover bla Save As (IDM/FLEX), sniffer (Prism), popup b tokens dyal Prism.
+6. ✅ **DASH pair** — l-extension kat-3ti `pair` (video + audio), l-app kay-zid **joj** downloads
+   (`…video.mp4` / `…audio.m4a`), kola wa7ed 3ndo `Download::dash_pair` (l-noss l-akhor + smiya
+   dyal l-fichier l-mjmo3), w melli ykmlo b-jouj `start_dash_merges` kay-jme3hom b ffmpeg f thread
+   — l-**pair kaybqa f l-state**, donc restart ma kay-dai3 walo.

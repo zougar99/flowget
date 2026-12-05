@@ -531,6 +531,23 @@ pub struct Download {
     /// settings".
     #[serde(default)]
     pub proxy: String,
+    /// The other track of the DASH pair this download is half of, and the name
+    /// of the file the two make. The pair survives a restart, so the merge is
+    /// not lost when the app is closed between the two downloads.
+    #[serde(default)]
+    pub dash_pair: Option<DashHalf>,
+}
+
+/// One half of a DASH pair: which track this is, the URL of the other one, and
+/// the name of the joined file (`video.mp4`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DashHalf {
+    /// "video" or "audio".
+    pub track: String,
+    /// The URL of the other track.
+    pub other_url: String,
+    /// The name of the joined file, in the folder of this download.
+    pub output: String,
 }
 
 impl Download {
@@ -1994,6 +2011,41 @@ mod tests {
         assert_eq!(stats.files, 0);
         assert_eq!(stats.total_bytes, 100);
         assert_eq!(stats.total_files, 1);
+    }
+
+    #[test]
+    fn the_halves_of_a_pair_meet_on_the_output_name() {
+        // The video row and the audio row of one capture share the name of the
+        // joined file and differ by their track: that is what the merge looks
+        // for, and it survives a save and a load (an old state has no field).
+        let video = Download {
+            filename: "film.video.mp4".to_string(),
+            dash_pair: Some(DashHalf {
+                track: "video".to_string(),
+                other_url: "https://cdn.test/audio.m4a".to_string(),
+                output: "film.mp4".to_string(),
+            }),
+            ..Default::default()
+        };
+        let audio = Download {
+            filename: "film.audio.m4a".to_string(),
+            dash_pair: Some(DashHalf {
+                track: "audio".to_string(),
+                other_url: "https://cdn.test/video.mp4".to_string(),
+                output: "film.mp4".to_string(),
+            }),
+            ..Default::default()
+        };
+        let half = video.dash_pair.as_ref().unwrap();
+        let other = audio.dash_pair.as_ref().unwrap();
+        assert_eq!(half.output, other.output);
+        assert_ne!(half.track, other.track);
+        let text = serde_json::to_string(&audio).unwrap();
+        let back: Download = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.dash_pair, audio.dash_pair);
+        // A state file written before the field keeps loading.
+        let old = serde_json::from_str::<Download>(r#"{"url":"https://x/y.zip"}"#).unwrap();
+        assert!(old.dash_pair.is_none());
     }
 
     #[test]

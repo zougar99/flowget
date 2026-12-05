@@ -1147,6 +1147,7 @@ pub struct FlowGetApp {
     /// The ids whose background jobs (the fingerprint, the archive) have
     /// already been started once: a finished row is swept only one time.
     post_jobs_started: std::collections::HashSet<u64>,
+
     /// The file info window that shows the details of a file before it is
     /// fetched. It holds the id of the download it belongs to.
     file_info: Option<u64>,
@@ -1337,6 +1338,10 @@ enum Job {
     Extracted { id: u64, folder: String },
     /// The archive could not be opened.
     ExtractFailed { message: String },
+    /// The two tracks of a DASH pair were joined.
+    Merged { id: u64, path: String },
+    /// The two tracks of a DASH pair could not be joined.
+    MergeFailed { id: u64, message: String },
 }
 
 /// A download that is about to be added to the list.
@@ -1357,7 +1362,7 @@ struct NewDownload {
 /// Everything here is applied before the folder is created and the name is
 /// made unique, so an override cannot be undone by a post-hoc patch after the
 /// engine already started.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct AddOverrides {
     folder: Option<String>,
     mirrors: Vec<String>,
@@ -1385,6 +1390,10 @@ struct AddOverrides {
     checksum: Option<String>,
     /// Put the date of the server on the finished file (`--remote-time`).
     remote_time: bool,
+    /// One half of a DASH pair: which track this download is, the URL of the
+    /// other one and the name of the joined file. The two downloads of a pair
+    /// each carry it, so the merge survives a restart.
+    dash_half: Option<crate::model::DashHalf>,
 }
 
 impl FlowGetApp {
@@ -3045,6 +3054,7 @@ impl FlowGetApp {
             // The date of the site on the file, when the capture asked for it
             // or when the preference of the app turns it on for everything.
             remote_time: overrides.remote_time || self.prefs.remote_time,
+            dash_pair: overrides.dash_half.clone(),
             ..Default::default()
         };
         self.rows.insert(
@@ -3413,6 +3423,7 @@ impl FlowGetApp {
             self.post_jobs_started.insert(id);
             self.start_post_jobs(id);
         }
+        self.start_dash_merges();
         if self.post_jobs_started.len() > self.rows.len() {
             let ids: std::collections::HashSet<u64> = self.rows.iter().map(|r| r.d.id).collect();
             self.post_jobs_started.retain(|id| ids.contains(id));
@@ -3421,6 +3432,110 @@ impl FlowGetApp {
         // finished, so the list is not borrowed twice.
         if let Some(name) = finished {
             self.set_note(format!("{name} is finished."));
+        }
+    }
+
+    /// Joins the two halves of a DASH pair when both are finished.
+    ///
+    /// The pair lives on the two downloads (`Download::dash_pair`), so the
+    /// merge survives a restart, a pause and a queue. The work is the one the
+    /// transfer window already does with ffmpeg (`media_merge::DashPair`), in
+    /// a thread of its own: an hour of video takes a moment to join, and the
+    /// window keeps answering. A pair whose rows are not both `Complete` yet,
+    /// or whose ffmpeg is not there, waits for the next frame — nothing is
+    /// lost and nothing spins.
+    fn start_dash_merges(&mut self) {
+        let halves: Vec<(u64, crate::model::DashHalf)> = self
+            .rows
+            .iter()
+            .filter(|r| r.d.status == Status::Complete)
+            .filter_map(|r| r.d.dash_pair.clone().map(|half| (r.d.id, half)))
+            .collect();
+        if halves.is_empty() {
+            return;
+        }
+        let ffmpeg = self.prefs.ffmpeg_path.clone();
+        // ffmpeg can be installed from Preferences; the pair waits for it.
+        if !media_merge::ffmpeg_available(&ffmpeg) {
+            return;
+        }
+        for (id, half) in halves {
+            // The other track: the same output name, the other track, and
+            // finished. Its own half says which is which, so the two rows are
+            // never taken for each other.
+            let other = self
+                .rows
+                .iter()
+                .find(|r| {
+                    r.d.id != id
+                        && r.d.dash_pair.as_ref().map(|h| h.output.as_str())
+                            == Some(half.output.as_str())
+                        && r.d.dash_pair.as_ref().map(|h| h.track.as_str())
+                            != Some(half.track.as_str())
+                })
+                .cloned();
+            let Some(other) = other else {
+                // The other half is not in the list (removed, or it failed):
+                // the pair is over, and the row says so once.
+                if self
+                    .rows
+                    .iter()
+                    .find(|r| r.d.id == id)
+                    .map(|r| r.d.status == Status::Complete)
+                    .unwrap_or(false)
+                {
+                    if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
+                        row.d.dash_pair = None;
+                    }
+                    self.set_note(format!(
+                        "{} is a single track: its other half is not in the list.",
+                        half.output
+                    ));
+                }
+                return;
+            };
+            if other.d.status != Status::Complete {
+                continue;
+            }
+            // The video row owns the merge (one job per pair, whoever asks).
+            if half.track != "video" {
+                continue;
+            }
+            let folder = self.prefs.default_folder.clone();
+            let video = self
+                .rows
+                .iter()
+                .find(|r| r.d.id == id)
+                .map(|r| r.d.path())
+                .unwrap_or_default();
+            let job = media_merge::DashPair::new(
+                video,
+                other.d.path(),
+                Path::new(&folder).join(&half.output),
+            );
+            let tx = self.jobs_tx.clone();
+            let ffmpeg = ffmpeg.clone();
+            // The flag is cleared before the thread starts, so the next frame
+            // does not start a second ffmpeg on the same pair.
+            for row in self.rows.iter_mut() {
+                if row.d.dash_pair.as_ref().map(|h| h.output.as_str())
+                    == Some(half.output.as_str())
+                {
+                    row.d.dash_pair = None;
+                }
+            }
+            std::thread::spawn(move || match job.merge(&ffmpeg) {
+                Ok(path) => {
+                    let _ = tx.send(Job::Merged {
+                        id,
+                        path: path.to_string_lossy().to_string(),
+                    });
+                }
+                Err(message) => {
+                    let _ = tx.send(Job::MergeFailed { id, message });
+                }
+            });
+            return;
         }
     }
 
@@ -3519,6 +3634,52 @@ impl FlowGetApp {
                 }
                 Job::ExtractFailed { message, .. } => {
                     note = Some(message);
+                }
+                Job::Merged { id, path } => {
+                    // The joined file is a row of its own, finished from the
+                    // first frame — no worker, no probe. The two tracks stay:
+                    // a second run needs them to join again, and they are what
+                    // the item is made of.
+                    let file = PathBuf::from(&path);
+                    let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+                    let mut done = None;
+                    if let Some(track) = self.rows.iter().find(|r| r.d.id == id) {
+                        let mut download = track.d.clone();
+                        download.id = self.next_id;
+                        download.url = format!("file://{}", path.replace('\\', "/"));
+                        download.filename = file
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| path.clone());
+                        download.description =
+                            "The video and the audio of a stream, joined".to_string();
+                        download.status = Status::Complete;
+                        download.total_bytes = size;
+                        download.downloaded_bytes = size;
+                        download.speed = 0.0;
+                        download.error = None;
+                        done = Some(download);
+                    }
+                    if let Some(download) = done {
+                        self.next_id = self.next_id.saturating_add(1);
+                        self.rows.push(Row {
+                            d: download.clone(),
+                            rt: None,
+                            handle: None,
+                            segments: Vec::new(),
+                            pause_requested: false,
+                        });
+                        note = Some(format!("{} is joined.", download.filename));
+                    }
+                }
+                Job::MergeFailed { id, message } => {
+                    let name = self
+                        .rows
+                        .iter()
+                        .find(|r| r.d.id == id)
+                        .map(|r| r.d.filename.clone())
+                        .unwrap_or_default();
+                    note = Some(format!("The two tracks of {name} were not joined: {message}"));
                 }
             }
         }
@@ -4605,6 +4766,36 @@ impl FlowGetApp {
             // The date of the server on the finished file (`--remote-time`).
             remote_time: request.bool_field("remote_time").unwrap_or(false),
         };
+        // The two tracks of a DASH stream: the capture gave a video URL and an
+        // audio URL, and the two files are joined when both are finished. Each
+        // track is a download of its own — the pieces, the resume and the
+        // retries of the engine apply to it — and the pair only remembers that
+        // the two rows are the halves of one item.
+        //
+        // The rows of a pair carry `{capture_id}:video` and `{capture_id}:audio`
+        // as their source ids, so the duplicate check above (an exact match on
+        // `capture_id`) does not see them; the pair checks its own two halves
+        // and the second capture finds them.
+        let pair = request.payload.get("pair").and_then(|value| {
+            let video = value.get("video_url").and_then(|v| v.as_str()).map(str::trim);
+            let audio = value.get("audio_url").and_then(|v| v.as_str()).map(str::trim);
+            let video = video.filter(|v| !v.is_empty());
+            let audio = audio.filter(|v| !v.is_empty());
+            match (video, audio) {
+                (Some(video), Some(audio)) if video != audio => Some((video.to_string(), audio.to_string())),
+                _ => None,
+            }
+        });
+        if let Some((video_url, audio_url)) = pair {
+            return self.add_dash_pair(
+                &capture_id,
+                &video_url,
+                &audio_url,
+                &filename,
+                &referrer,
+                overrides,
+            );
+        }
         match self.add_link(&url, &filename, &referrer, &capture_id, ask, overrides) {
             Ok(id) => {
                 let name = self
@@ -4683,6 +4874,126 @@ impl FlowGetApp {
             self.bring_front = true;
         }
         Ok(id)
+    }
+
+    /// Adds the two tracks of a DASH pair the browser captured.
+    ///
+    /// The two tracks are two downloads of the engine — the pieces, the resume,
+    /// the host cap and the retries are the ones of any other file — and each
+    /// row carries its half of the pair (`Download::dash_pair`), so the two
+    /// finished files are joined with ffmpeg even if the app is closed in
+    /// between (see `start_dash_merges`). The rows are named `….video.…` and
+    /// `….audio.…`, so the list tells why there are two files for one item; the
+    /// joined file takes the name the capture chose.
+    ///
+    /// The answer to the companion is the same shape as a single capture: the
+    /// id of the video row, its name, and the capture id it already knows.
+    fn add_dash_pair(
+        &mut self,
+        capture_id: &str,
+        video_url: &str,
+        audio_url: &str,
+        filename: &str,
+        referrer: &str,
+        overrides: AddOverrides,
+    ) -> serde_json::Value {
+        // The name of the item, without a track's extension: the joined file
+        // is the mp4 of this name.
+        let wanted = sanitize_filename(filename.trim());
+        let wanted = if wanted.is_empty() {
+            filename_from_url(video_url)
+        } else {
+            wanted
+        };
+        let stem = Path::new(&wanted)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "video".to_string());
+        let output = format!("{stem}.mp4");
+        let tracks = [
+            (video_url, format!("{stem}.video.mp4"), "video", audio_url),
+            (audio_url, format!("{stem}.audio.m4a"), "audio", video_url),
+        ];
+        let folder = self.prefs.default_folder.clone();
+        let start_now = self.prefs.auto_start;
+        let mut ids: Vec<u64> = Vec::with_capacity(2);
+        let mut video_name = String::new();
+        for (index, (url, name, track, other_url)) in tracks.into_iter().enumerate() {
+            if index == 0 {
+                video_name = name.clone();
+            }
+            // The same capture, twice: the pair is not added again and the
+            // companion is told the rows are already there.
+            if let Some(row) = self.rows.iter().find(|r| {
+                r.d.source_id.as_deref() == Some(format!("{capture_id}:{track}").as_str())
+            }) {
+                ids.push(row.d.id);
+                continue;
+            }
+            let mut track_overrides = overrides.clone();
+            if track_overrides.referrer.is_none() && !referrer.trim().is_empty() {
+                track_overrides.referrer = Some(referrer.to_string());
+            }
+            track_overrides.dash_half = Some(crate::model::DashHalf {
+                track: track.to_string(),
+                other_url: other_url.to_string(),
+                output: output.clone(),
+            });
+            let description = if track == "video" {
+                "Video track of a DASH stream"
+            } else {
+                "Audio track of a DASH stream"
+            };
+            match self.insert_download(
+                NewDownload {
+                    url: url.trim().to_string(),
+                    folder: folder.clone(),
+                    filename: name.clone(),
+                    description: description.to_string(),
+                    category: Category::Video,
+                    start_now,
+                    quiet: true,
+                },
+                track_overrides,
+            ) {
+                Ok(id) => {
+                    if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
+                        row.d.source_id = Some(format!("{capture_id}:{track}"));
+                    }
+                    ids.push(id);
+                }
+                Err(message) => {
+                    return serde_json::json!({
+                        "status": "error",
+                        "message": format!("{name}: {message}"),
+                        "rejected": capture_refused_for_good(&message),
+                        "running": true
+                    });
+                }
+            }
+        }
+        let Some(video) = ids.first().copied() else {
+            return serde_json::json!({
+                "status": "error",
+                "message": "The pair added no track.".to_string(),
+                "rejected": true,
+                "running": true
+            });
+        };
+        self.notice(
+            NoticeKind::Info,
+            format!("Captured the two tracks of {stem}"),
+        );
+        serde_json::json!({
+            "status": "ok",
+            "action": "download",
+            "id": video,
+            "filename": video_name,
+            "capture_id": capture_id,
+            "pair": true,
+            "running": true
+        })
     }
 
     /// Looks at the folders that are watched: every new link file in them
