@@ -44,6 +44,13 @@ foreach ($browser in @("chrome", "firefox")) {
     Copy-Item (Join-Path $ExtensionRoot "$browser") (Join-Path $ExtensionPayload $browser) -Recurse -Force
 }
 Copy-Item (Join-Path $ExtensionRoot "README.md") (Join-Path $ExtensionPayload "README.md") -Force
+# The mark: the wizard shows it, and the copy in the payload is what the
+# shortcuts and the uninstall entry point at.
+$Assets = Join-Path $Root "assets"
+if (Test-Path (Join-Path $Assets "flowget.ico")) {
+    Copy-Item (Join-Path $Assets "flowget.ico") (Join-Path $Payload "flowget.ico") -Force
+    Copy-Item (Join-Path $Assets "flowget.ico") (Join-Path $Installer "icon.ico") -Force
+}
 $version = (Select-String -Path (Join-Path $Root "Cargo.toml") -Pattern '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
 $version | Out-File -FilePath (Join-Path $Payload "version.txt") -Encoding ascii -NoNewline
 Write-Host "Payload ready (version $version)" -ForegroundColor Green
