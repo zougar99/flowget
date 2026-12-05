@@ -16,7 +16,10 @@ const PAYLOAD: &[u8] = include_bytes!("../payload.zip");
 const HOST_NAME: &str = "com.flowget.host";
 const EXTENSION_ID: &str = "lipnnafdccpiiccngcfnmcadeapcolah";
 const FIREFOX_ADDON: &str = "flowget@flowget.app";
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version of FlowGet itself, read from the root `Cargo.toml` by
+/// `build.rs`. The wizard has a version of its own (0.1.0, in its manifest);
+/// that one is not the number to show someone who just installed 0.5.0.
+const APP_VERSION: &str = env!("FLOWGET_VERSION");
 const BLUE: Color32 = Color32::from_rgb(0x1F, 0x6F, 0xD0);
 const INK: Color32 = Color32::from_rgb(0x1F, 0x2A, 0x3A);
 const MUTED: Color32 = Color32::from_rgb(0x6B, 0x77, 0x88);
@@ -137,7 +140,7 @@ impl Setup {
         let arp = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FlowGet";
         let app_version = std::fs::read_to_string(dir.join("version.txt"))
             .map(|v| v.trim().to_string())
-            .unwrap_or_else(|_| VERSION.to_string());
+            .unwrap_or_else(|_| APP_VERSION.to_string());
         reg_set(arp, "DisplayName", "FlowGet Download Manager")?;
         reg_set(arp, "DisplayVersion", &app_version)?;
         reg_set(arp, "Publisher", "FlowGet")?;
@@ -402,7 +405,7 @@ impl eframe::App for Setup {
                         INK,
                     );
                     ui.add_space(6.0);
-                    label(ui, &format!("Version {VERSION}"), 11.0, MUTED);
+                    label(ui, &format!("Version {APP_VERSION}"), 11.0, MUTED);
                 }
                 Page::Folder => {
                     label(ui, "Choose the install folder", 16.0, INK);

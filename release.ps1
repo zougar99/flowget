@@ -1,19 +1,22 @@
 <#
 .SYNOPSIS
-    Publishes a new FlowGet version: bump, build, package, push, GitHub release.
+    Starts a release of FlowGet: bump the numbers, commit, tag, push.
 .DESCRIPTION
-    One command does the whole update cycle. When it finishes, the app on every
-    PC that has FlowGet installed sees "A new version is available" on startup
-    (the private-repo token is written by install.ps1).
+    The build and the publish are CI's job now (`.github/workflows/release.yml`):
+    the tag starts it, the workflow builds the portable zip and FlowGet-Setup.exe
+    on a clean Windows machine and creates the release with the notes read from
+    the commits. This script is the half a person has to do on their own
+    machine: the three files that carry the version, and the tag.
+
+    Why the split: a build made on the machine of whoever tags is a build
+    nobody can check. The tag is the source, the runner is the kitchen.
 
     Usage:
-        powershell -ExecutionPolicy Bypass -File release.ps1 -Version 0.4.0
+        powershell -ExecutionPolicy Bypass -File release.ps1 -Version 0.5.0
 #>
 param(
     [Parameter(Mandatory = $true)]
-    [string]$Version,
-    [string]$Title = "",
-    [string]$Notes = ""
+    [string]$Version
 )
 
 $ErrorActionPreference = "Stop"
@@ -35,52 +38,35 @@ Write-Host "Current version: $current" -ForegroundColor Gray
 # 2. Bump the version everywhere it is written.
 Replace-InFile (Join-Path $AppDir "Cargo.toml") "version = `"$current`"" "version = `"$Version`""
 Replace-InFile (Join-Path $AppDir "package.ps1") "`$Version = `"$current`"" "`$Version = `"$Version`""
-# The extension is published at the same time as the app.
-$manifestFiles = @(
-    (Join-Path $AppDir "extension-v2\chrome\manifest.json"),
-    (Join-Path $AppDir "extension-v2\firefox\manifest.json")
-)
-$extPattern = '"version": "\d+\.\d+\.\d+"'
-foreach ($m in $manifestFiles) {
-    $text = [System.IO.File]::ReadAllText($m)
-    $extCurrent = [regex]::Match($text, $extPattern).Value
-    if ($extCurrent) {
-        [System.IO.File]::WriteAllText($m, $text.Replace($extCurrent, '"version": "' + $Version + '"'))
-    }
+# The README badge is a version too, and a stale one is seen by everyone.
+$badge = "badge/version-$current-"
+if ([System.IO.File]::ReadAllText((Join-Path $AppDir "README.md")).Contains($badge)) {
+    Replace-InFile (Join-Path $AppDir "README.md") $badge "badge/version-$Version-"
 }
+# The browser extension has its own version (2.0.0) and its own life: it is
+# not shipped through a store, so nothing reads that number to decide an
+# update. Rewriting it to the app version here was a downgrade (2.0.0 ->
+# 0.5.0), which Chrome and Firefox refuse to install over an older copy.
+# Bump `extension-v2/*/manifest.json` by hand when the extension changes.
 Write-Host "Version bumped to $Version" -ForegroundColor Green
 
-# 3. Build and package.
-Write-Host "`nBuilding release..." -ForegroundColor Yellow
-& "$env:USERPROFILE\.cargo\bin\cargo.exe" build --release
-if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
-& "$env:USERPROFILE\.cargo\bin\cargo.exe" run --release --bin make-icons | Out-Null
+# 3. The lock file carries the version too: the bump has to reach it or the
+# next build rewrites it and the tag would not be the source.
+$lock = Join-Path $AppDir "Cargo.lock"
+$lockText = [System.IO.File]::ReadAllText($lock)
+$lockText = [regex]::Replace($lockText, '(?m)^(name = "flowget"\r?\nversion = ")[^"]+(")', '${1}' + $Version + '${2}')
+[System.IO.File]::WriteAllText($lock, $lockText)
 
-$zip = Join-Path $AppDir "target\package\flowget-portable-$Version.zip"
-if (Test-Path $zip) { Remove-Item $zip -Force }
-& powershell -ExecutionPolicy Bypass -File (Join-Path $AppDir "package.ps1") -Version $Version -SkipBuild
-if (-not (Test-Path $zip)) { throw "package was not created" }
-Write-Host "Packaged: $zip" -ForegroundColor Green
-
-# Build the single self-contained installer too.
-& powershell -ExecutionPolicy Bypass -File (Join-Path $AppDir "build-setup.ps1")
-$setupExe = Join-Path $AppDir "FlowGet-Setup.exe"
-if (-not (Test-Path $setupExe)) { throw "FlowGet-Setup.exe was not created" }
-Write-Host "Installer: $setupExe" -ForegroundColor Green
-
-# 4. Commit, tag and push.
-Write-Host "`nPushing to GitHub..." -ForegroundColor Yellow
-git add -A
+# 4. Commit and tag. The push of the tag is what starts the build.
+Write-Host "`nCommitting..." -ForegroundColor Yellow
+git add Cargo.toml Cargo.lock package.ps1 README.md
 git commit -m "Release v$Version"
-git push origin main
 git tag "v$Version"
+git push origin main
 git push origin "v$Version"
 
-# 5. Create the GitHub release with the zip attached.
-if (-not $Title) { $Title = "FlowGet v$Version" }
-if (-not $Notes) { $Notes = "FlowGet v$Version - download manager + browser companion." }
-gh release create "v$Version" --title $Title --notes $Notes $zip $setupExe
-
-Write-Host "`n=== Release v$Version published ===" -ForegroundColor Cyan
-Write-Host "Installed FlowGet apps will now show the update banner." -ForegroundColor Gray
-Write-Host "To update this PC: run install.ps1 (or extract the zip over the install folder)." -ForegroundColor Gray
+Write-Host "`n=== v$Version tagged and pushed ===" -ForegroundColor Cyan
+Write-Host "The Release workflow is building it; the page will appear in a few minutes:"
+Write-Host "  https://github.com/zougar99/flowget/releases" -ForegroundColor Gray
+Write-Host "The notes are the commit titles since the previous tag; the two files are"
+Write-Host "flowget-portable-$Version.zip and FlowGet-Setup.exe."

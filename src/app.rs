@@ -11955,11 +11955,21 @@ fn install_system_font(ctx: &egui::Context) {
     }
 }
 
+/// The egui theme that belongs to the chosen one: pinned, never "follow the
+/// system", so a Windows theme change cannot repaint half of the window.
+fn flowget_theme_preference(theme: Theme) -> egui::ThemePreference {
+    match theme {
+        Theme::Light => egui::ThemePreference::Light,
+        Theme::Dark => egui::ThemePreference::Dark,
+    }
+}
+
 fn apply_style(ctx: &egui::Context, theme: Theme) {
     DARK_MODE.store(theme == Theme::Dark, Ordering::Relaxed);
     // The painters of `design` ask the same question; the two are set
     // together, here, so they can never disagree.
     design::set_dark(theme == Theme::Dark);
+    ctx.set_theme(flowget_theme_preference(theme));
     let mut visuals = match theme {
         Theme::Light => egui::Visuals::light(),
         Theme::Dark => egui::Visuals::dark(),

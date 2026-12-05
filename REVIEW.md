@@ -315,6 +315,14 @@ Hna l-asas 9wi, walakin kayn fra9 mohim.
 
 ### P1-8 — L-versions w l-CI ma kayt3awdch
 
+> **Stato: m7soul f 0.5.0** — l-nqat li tdar: `installer/build.rs` kayqra
+> `../Cargo.toml` w kay3ti `FLOWGET_VERSION` → l-wizard w ARP kaygoulou nafs
+> l-version (0.5.0, machi 0.1.0); `release.ps1` ma kaybddelch l-ext manifests
+> (2.0.0 3ndha cycle dyalha); `.github/workflows/release.yml` kaybni `release`
+> mn tag w `workflow_dispatch` (release job kan naqes); `Cargo.lock` m3a
+> l-bump; README badge m3a `release.ps1`. Li bqa: fmt/clippy f CI, drift dyal
+> `build.ps1`, w signing/checksums.
+
 - `Cargo.toml:3` = `0.4.1`; `installer/Cargo.toml:3` = `0.1.0`. L-wizard kay-affichi `format!("Version {VERSION}")` (`installer/src/main.rs:405`) b `VERSION = env!("CARGO_PKG_VERSION")` = **0.1.0** 7ta mnin kay-installi 0.4.1. ARP (`DisplayVersion`) kayqra `version.txt` (mzyan) → so l-UI katgoul 0.1.0 w Add/Remove Programs kaygoul 0.4.1.
 - `release.ps1:33-49` kaybddel `Cargo.toml`, `package.ps1`, w **l-ext manifests**, walakin **machi `installer/Cargo.toml`** → l-wizard kaybqa 0.1.0 l l-abad.
 - `RELEASE-CHECKLIST.md:3` kaygoul `cargo test` **81 passed**; l-waqi3 **115** (`grep -c "#\[test\]"` = 115). W l-header kaygoul `app\target\release` w l-repo houwa l-app (path ghalt f checklist).
