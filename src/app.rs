@@ -1006,7 +1006,12 @@ struct MiniSnapshot {
 }
 
 /// The button a toast offers: the one thing the user is likely to want next.
+///
+/// `OpenFolder`, `CopyText` and `RemoveRow` are the shape of the API (Prism's
+/// `ToastHost` offers them); a toast that uses them is a two-line change, so
+/// they stay here instead of being re-invented at each call.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 enum ToastAction {
     OpenFile(String),
     OpenFolder(String),
@@ -4601,7 +4606,7 @@ impl FlowGetApp {
                     0 => self.set_note("Select a download first."),
                     // One row keeps the question of one row.
                     1 => self.confirm_remove = Some(chosen[0]),
-                    many => self.confirm_remove_many = chosen,
+                    _ => self.confirm_remove_many = chosen,
                 }
             }
             Action::StartAll => self.start_all(),
@@ -12851,7 +12856,7 @@ fn paint_progress(
     fraction: f32,
     status: Status,
     height: f32,
-    theme: Theme,
+    _theme: Theme,
     time: f32,
 ) {
     // --radius-xs, not a pill: Prism's bars are small rounded rectangles, and

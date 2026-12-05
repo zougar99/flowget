@@ -115,8 +115,49 @@ async function refreshSettings() {
 /* ------------------------------------------------------------- the takeover */
 
 /**
- * A download the browser started. The browser copy is cancelled *before* any
+ * The downloads this extension is taking over, by Chrome's id.
+ *
+ * `onDeterminingFilename` fires right after `onCreated`, while the target
+ * determiner waits for the callback. Chrome cannot open its Save As dialog
+ * until that callback answers, so an item that is being taken over holds it
+ * (and never calls it): the dialog never opens and the item is cancelled
+ * under it. The map is pruned by the alarm below, so a service worker that
+ * was killed mid-takeover does not hold an id for ever.
+ */
+var takingOver = {};
+
+function holdFilename(item, suggest) {
+  if (!item || takingOver[item.id] === undefined) return false;
+  takingOver[item.id] = Date.now();
+  // No `suggest()`: the callback stays pending, the dialog stays closed.
+  return true;
+}
+
+if (chrome.downloads.onDeterminingFilename) {
+  chrome.downloads.onDeterminingFilename.addListener(function (item, suggest) {
+    holdFilename(item, suggest);
+  });
+}
+
+/// A takeover that never finished (the worker was killed) must not hold a
+/// Save As dialog for ever: after ten seconds the item is forgotten.
+function pruneTakeovers() {
+  var now = Date.now();
+  for (var id in takingOver) {
+    if (now - takingOver[id] > 10000) delete takingOver[id];
+  }
+}
+
+/**
+ * A download the browser started. The browser copy is stopped *before* any
  * `await`, so a fast file cannot finish first and be downloaded twice.
+ *
+ * Why pause and then cancel (the trick of IDM and FLEX): Chrome runs target
+ * determination — and, when "Ask where to save each file" is on, shows its own
+ * Save As dialog — right after the item is created. A cancel from an async
+ * handler comes too late for that dialog. Pausing the item synchronously in
+ * `onCreated` and holding the `onDeterminingFilename` callback (see
+ * `holdFilename` below) keeps Chrome from ever opening the dialog.
  */
 function onDownloadCreated(item) {
   if (!item || !item.url) return;
@@ -125,9 +166,12 @@ function onDownloadCreated(item) {
   var decision = rt.shouldCapture(item);
   if (!decision.capture) return;
 
-  // 1. stop the browser copy immediately (synchronous, no await above this).
+  // 1. stop the browser copy immediately (synchronous, no await above this):
+  //    the id is registered first, so the `onDeterminingFilename` that follows
+  //    holds the target determiner and no dialog opens; then pause and cancel.
+  takingOver[item.id] = Date.now();
+  try { chrome.downloads.pause(item.id, function () { void chrome.runtime.lastError; }); } catch (_) {}
   try { chrome.downloads.cancel(item.id); } catch (_) {}
-  try { chrome.downloads.erase({ id: item.id }); } catch (_) {}
 
   // 2. hand the link to the app, with everything the session has.
   var capture = FG.buildCapture({
@@ -147,6 +191,12 @@ function onDownloadCreated(item) {
   rt.enqueue(capture).then(function () {
     if (rt.settings.notifyComplete) notifyCaptured(capture);
   }).catch(function () {});
+  // The item is cancelled: its row is erased on the next tick (an erase in the
+  // same tick as the cancel can throw while the download still holds it).
+  setTimeout(function () {
+    try { chrome.downloads.erase({ id: item.id }); } catch (_) {}
+    delete takingOver[item.id];
+  }, 0);
 }
 
 function notifyCaptured(capture) {
@@ -362,7 +412,10 @@ chrome.runtime.onInstalled.addListener(function () { start(); });
 chrome.runtime.onStartup.addListener(function () { start(); });
 if (chrome.alarms) {
   chrome.alarms.onAlarm.addListener(function (alarm) {
-    if (alarm && alarm.name === "fg-flush") runtimeNow().flush().catch(function () {});
+    if (alarm && alarm.name === "fg-flush") {
+      pruneTakeovers();
+      runtimeNow().flush().catch(function () {});
+    }
   });
 }
 chrome.downloads.onCreated.addListener(onDownloadCreated);

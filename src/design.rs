@@ -929,8 +929,16 @@ mod tests {
                 (0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32)
                     / 255.0
             };
-            assert!(luma(dark) > 0.40, "{tone:?} in dark is too dark: {luma(dark)}");
-            assert!(luma(light) < 0.55, "{tone:?} in light is too light: {luma(light)}");
+            let dark_luma = luma(dark);
+            let light_luma = luma(light);
+            assert!(
+                dark_luma > 0.40,
+                "{tone:?} in dark is too dark: {dark_luma}"
+            );
+            assert!(
+                light_luma < 0.55,
+                "{tone:?} in light is too light: {light_luma}"
+            );
             assert_ne!(dark, light, "{tone:?} must follow the theme");
         }
         // The six categories each have a mark, and only the first one follows
