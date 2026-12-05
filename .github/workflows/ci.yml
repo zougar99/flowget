@@ -17,9 +17,42 @@ jobs:
         with:
           workspaces: . -> target
       - name: Build
-        run: cargo build --verbose
+        # The errors are also written to a file and lifted into the run
+        # summary, as an annotation and as a comment on the pull request: the
+        # job log lives in a blob store that some sandboxes cannot reach, and
+        # a red check with no visible reason is useless.
+        shell: bash
+        run: |
+          set +e
+          cargo check --all-targets --keep-going --message-format=short 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            {
+              echo "## cargo check failed"
+              echo '```'
+              grep -E "^(error|warning: unused)" build.log | head -40
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -E "^error" build.log | head -10 | while IFS= read -r line; do
+              echo "::error title=cargo::${line//$'\n'/ }"
+            done
+          fi
+          exit "$code"
       - name: Test
-        run: cargo test --verbose
+        shell: bash
+        run: |
+          set +e
+          cargo test --message-format=short 2>&1 | tee test.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            {
+              echo "## cargo test failed"
+              echo '```'
+              grep -E "^(error|test .* FAILED|---- .* stdout)" test.log | head -60
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$code"
       - name: Build installer
         run: cargo build --release --manifest-path installer/Cargo.toml
 

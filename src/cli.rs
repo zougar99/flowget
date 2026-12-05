@@ -230,7 +230,8 @@ pub fn run(command: &Command) -> i32 {
             if !checksum.trim().is_empty() {
                 payload["checksum"] = json!(checksum.trim());
             }
-            if remote_time {
+            // The match is on `&Command`, so the flag arrives by reference.
+            if *remote_time {
                 payload["remote_time"] = json!(true);
             }
             match send(&payload) {

@@ -271,7 +271,7 @@ pub fn paint_sparkline(
         let (left, right) = (span[0], span[1]);
         let index = mesh.vertices.len() as u32;
         mesh.colored_vertex(left, top_alpha);
-        mesh.colored_vertex(right, top);
+        mesh.colored_vertex(right, top_alpha);
         mesh.colored_vertex(egui::pos2(right.x, floor), bottom_alpha);
         mesh.colored_vertex(egui::pos2(left.x, floor), bottom_alpha);
         mesh.add_triangle(index, index + 1, index + 2);
