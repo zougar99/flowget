@@ -10161,8 +10161,8 @@ impl FlowGetApp {
                             .size(10.5)
                             .color(muted_color()),
                         );
-                        self.tool_row(ui, prefs, crate::tools::Tool::YtDlp, 0);
-                        self.tool_row(ui, prefs, crate::tools::Tool::Ffmpeg, 1);
+                        self.tool_row(ui, &mut prefs, crate::tools::Tool::YtDlp, 0);
+                        self.tool_row(ui, &mut prefs, crate::tools::Tool::Ffmpeg, 1);
                     }
 
                     PrefTab::Categories => {
