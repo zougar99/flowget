@@ -990,7 +990,7 @@ impl Toast {
             short_bytes(d.total_bytes.max(d.downloaded_bytes)),
         );
         toast.life = 6.0;
-        toast.with_action(ToastAction::OpenFile(d.path()))
+        toast.with_action(ToastAction::OpenFile(d.path().to_string_lossy().to_string()))
     }
 }
 
@@ -1122,12 +1122,8 @@ pub struct FlowGetApp {
     mini_state: Option<Arc<std::sync::Mutex<MiniSnapshot>>>,
     /// The four steps of the welcome, when it is being shown.
     onboarding_step: Option<u8>,
-    /// The selection of the list: one row, or many (Ctrl / Shift).
-    selection: Vec<u64>,
     /// The row a Shift-click counts from.
     select_anchor: Option<u64>,
-    /// The rows the mouse has swept over while the button is held.
-    drag_selecting: bool,
     /// The toasts of the corner, oldest first.
     toasts: Vec<Toast>,
     /// A text to put in the system clipboard on the next frame (the clipboard
@@ -1428,7 +1424,6 @@ impl FlowGetApp {
         let mut app = Self {
             rows,
             prefs,
-            selected,
             transfer: TransferState::default(),
             filter: Filter::All,
             active_queue: String::new(),
@@ -1496,7 +1491,6 @@ impl FlowGetApp {
             onboarding_step: if onboarding_done { None } else { Some(0) },
             selection: selected.into_iter().collect(),
             select_anchor: selected,
-            drag_selecting: false,
             toasts: Vec::new(),
             pending_clipboard: None,
             show_limit_menu: false,
@@ -1918,7 +1912,7 @@ impl FlowGetApp {
             return;
         }
         let current = self
-            .selected
+            .selected()
             .and_then(|id| visible.iter().position(|index| self.rows[*index].d.id == id));
         let next = match current {
             Some(position) => {
@@ -2598,8 +2592,25 @@ impl FlowGetApp {
             self.announced.remove(&id);
         }
         let first = self.rows.first().map(|r| r.d.id);
-        self.selection.retain(|id| self.index_of(*id).is_some());
-        if self.select_anchor.map(|id| self.index_of(id).is_none()).unwrap_or(true) {
+        // The survivors are computed before anything is written: `retain` gives
+        // a `&self` borrow that a `&mut self` call inside it would break.
+        let alive: Vec<bool> = self
+            .selection
+            .iter()
+            .map(|id| self.rows.iter().any(|r| r.d.id == *id))
+            .collect();
+        let mut kept = Vec::with_capacity(self.selection.len());
+        for (id, survives) in self.selection.iter().zip(alive) {
+            if survives {
+                kept.push(*id);
+            }
+        }
+        self.selection = kept;
+        let anchor_alive = self
+            .select_anchor
+            .map(|id| self.rows.iter().any(|r| r.d.id == id))
+            .unwrap_or(false);
+        if !anchor_alive {
             self.select_anchor = first;
             self.selection = first.into_iter().collect();
         }
@@ -10563,7 +10574,11 @@ impl FlowGetApp {
                     0
                 };
                 ui.horizontal(|ui| {
-                    for (index, label) in ["Paste the page", "Scan it", "Choose the files"] {
+                    for (index, label) in ["Paste the page", "Scan it", "Choose the files"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let index = index as u8;
                         let done = step > index;
                         let here = step == index;
                         let (dot, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());

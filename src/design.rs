@@ -651,19 +651,23 @@ mod tests {
         // The tests run in one process: put the switch back before leaving.
         set_motion(2);
         assert!(!motion_loops());
-        assert!(shimmer_rect(
-            Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(60.0, 6.0)),
-            1.0
-        )
-        .is_nothing());
+        assert_eq!(
+            shimmer_rect(
+                Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(60.0, 6.0)),
+                1.0
+            ),
+            Rect::NOTHING
+        );
         assert_eq!(pulse_amount(1.0), 0.5);
         set_motion(0);
         assert!(motion_loops());
-        assert!(!shimmer_rect(
-            Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(60.0, 6.0)),
-            1.0
-        )
-        .is_nothing());
+        assert_ne!(
+            shimmer_rect(
+                Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(60.0, 6.0)),
+                1.0
+            ),
+            Rect::NOTHING
+        );
     }
 
     #[test]

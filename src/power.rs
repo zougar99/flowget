@@ -126,8 +126,8 @@ mod tests {
         // this only proves the three functions exist with the signature the
         // post-action calls them through.
         let answers: [fn() -> bool; 3] = [sleep, shutdown, lock];
-        for answer in answers {
-            let _: bool = answer;
-        }
+        // `for` already gives each entry as a `fn() -> bool` value: naming the
+        // type here is what would fail, not the call.
+        assert_eq!(answers.len(), 3, "three calls, one per action");
     }
 }
