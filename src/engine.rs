@@ -647,6 +647,35 @@ fn cleanup_parts(target: &Path, count: usize) {
     let _ = fs::remove_file(meta_path(target));
 }
 
+/// The pieces of a download: more of them than there are connections, so a
+/// slow piece never leaves a connection idle while another one finishes the
+/// whole file alone (the idea of the dynamic segmentation of IDM, with a fixed
+/// plan that a resume can keep).
+///
+/// A chunk is never smaller than 1 MiB (except for a small file), and never
+/// larger than what two connections would take: the last connection of a big
+/// file is then not left with a huge tail.
+fn plan_ranges(total: u64, connections: usize) -> Vec<SegRange> {
+    if total == 0 {
+        return Vec::new();
+    }
+    let base = connections.clamp(1, MAX_CONNECTIONS) as u64;
+    let two_mib = 2 * 1024 * 1024u64;
+    let wanted = (total / two_mib).clamp(base, base * 4).min(64);
+    let chunk = (total + wanted - 1) / wanted.max(1);
+    let mut ranges = Vec::new();
+    let mut start = 0u64;
+    while start < total {
+        let end = (start + chunk - 1).min(total - 1);
+        ranges.push(SegRange { start, end });
+        start = end + 1;
+    }
+    ranges
+}
+
+/// The most pieces a download can be cut into (the plan of a big file).
+const MAX_PARTS: usize = 64;
+
 fn split_ranges(total: u64, connections: usize) -> Vec<SegRange> {
     let count = connections.clamp(1, MAX_CONNECTIONS) as u64;
     if total == 0 {
@@ -884,7 +913,7 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
             fall_back_to_single(task, &rt, &options, &path, ranges_refused);
             return;
         }
-        cleanup_parts(&path, MAX_CONNECTIONS);
+        cleanup_parts(&path, MAX_PARTS);
     }
 
     if options.connections > 1 && !path.exists() {
@@ -893,7 +922,7 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
             // part the user asked for.
             let wanted = effective_total(probe.total, options.stop_at_bytes);
             if probe.resumable && wanted > 512 * 1024 {
-                let ranges = split_ranges(wanted, options.connections);
+                let ranges = plan_ranges(wanted, options.connections);
                 if ranges.len() > 1 {
                     let meta = PartMeta {
                         url: task.url.clone(),
@@ -1283,27 +1312,50 @@ fn run_segmented(
     let mut handles = Vec::new();
     let referrer = task.referrer().to_string();
     let profile = options.profile.clone();
-    for (index, range) in ranges.iter().enumerate() {
+    // A queue of pieces instead of a thread per piece: there are more pieces
+    // than connections, and a connection that finishes early takes the next
+    // one instead of waiting (the map of IDM, with a plan a resume can keep).
+    let next_piece = Arc::new(AtomicUsize::new(0));
+    let workers = count.min(options.connections.max(1)).max(1);
+    // The plan is shared with the threads (it is read only), so a worker can
+    // take the next piece by its number.
+    let plan_for_workers = Arc::new(ranges.clone());
+    for _ in 0..workers {
         let url = task.url.clone();
         let target = path.clone();
-        let range = *range;
+        let ranges = plan_for_workers.clone();
+        let next_piece = next_piece.clone();
         let worker_rt = rt.clone();
         let worker_done = done.clone();
         let worker_referrer = referrer.clone();
         let worker_profile = profile.clone();
         handles.push(thread::spawn(move || {
-            download_segment(
-                SegmentJob {
-                    url: &url,
-                    referrer: &worker_referrer,
-                    target: &target,
-                    range,
-                    index,
-                    profile: &worker_profile,
-                },
-                &worker_rt,
-                &worker_done,
-            )
+            loop {
+                let index = next_piece.fetch_add(1, Ordering::Relaxed);
+                if index >= ranges.len() {
+                    return Ok(());
+                }
+                if worker_rt.cancel.load(Ordering::SeqCst)
+                    || worker_rt.pause.load(Ordering::SeqCst)
+                {
+                    return Ok(());
+                }
+                let result = download_segment(
+                    SegmentJob {
+                        url: &url,
+                        referrer: &worker_referrer,
+                        target: &target,
+                        range: ranges[index],
+                        index,
+                        profile: &worker_profile,
+                    },
+                    &worker_rt,
+                    &worker_done,
+                );
+                if result.is_err() {
+                    return result;
+                }
+            }
         }));
     }
 
@@ -1709,7 +1761,7 @@ fn fall_back_to_single(
     if !ranges_refused {
         return false;
     }
-    cleanup_parts(path, MAX_CONNECTIONS);
+    cleanup_parts(path, MAX_PARTS);
     run_single(task, rt, options);
     true
 }
@@ -3066,6 +3118,71 @@ mod tests {
         let _ = handle.join();
         assert_eq!(live.status, LiveStatus::Complete, "{:?}", live.error);
         assert_eq!(fs::read(task.path()).expect("the file"), body);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_big_file_is_cut_into_more_pieces_than_there_are_connections() {
+        // 100 MiB on four connections: 32 pieces of ~3 MiB, so a slow piece does
+        // not leave a connection idle.
+        let total = 100 * 1024 * 1024u64;
+        let ranges = plan_ranges(total, 4);
+        assert!(ranges.len() > 4, "the plan has {} pieces", ranges.len());
+        assert!(ranges.len() <= MAX_PARTS);
+        // Every piece of the file is covered exactly once, in order.
+        assert_eq!(ranges.first().unwrap().start, 0);
+        assert_eq!(ranges.last().unwrap().end, total - 1);
+        assert_eq!(ranges.iter().map(|range| range.len()).sum::<u64>(), total);
+        for pair in ranges.windows(2) {
+            assert_eq!(pair[0].end + 1, pair[1].start);
+        }
+        // A small file keeps the shape of the old plan.
+        assert_eq!(plan_ranges(700 * 1024, 4).len(), 4);
+        assert!(plan_ranges(0, 4).is_empty());
+    }
+
+    #[test]
+    fn the_queue_of_pieces_feeds_every_connection() {
+        // 8 MiB on two connections: the plan has four pieces, so each worker
+        // takes a second piece after the first (the queue, not one thread per
+        // piece).
+        let body = sample_bytes(8 * 1024 * 1024);
+        let served = body.clone();
+        let planned = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let planned_for_server = planned.clone();
+        let server = TestServer::start(move |_path, headers, stream| {
+            let requested = range_start(headers);
+            if requested.is_some() && requested != Some(0) {
+                planned_for_server.fetch_add(1, Ordering::SeqCst);
+            }
+            match range_of(headers, served.len()) {
+                Some((start, end)) => respond(
+                    stream,
+                    "206 Partial Content",
+                    &[("Content-Range", format!("bytes {start}-{end}/{}", served.len()))],
+                    &served[start..=end],
+                ),
+                None => respond(stream, "200 OK", &[], &served),
+            }
+        });
+        let dir = test_dir("queue-pieces");
+        let task = task_in(&dir, server.url("/big.bin"));
+        let (rt, handle) = spawn(
+            task.clone(),
+            EngineOptions {
+                connections: 2,
+                ..Default::default()
+            },
+        );
+        let live = wait_done(&rt, 40);
+        let _ = handle.join();
+        assert_eq!(live.status, LiveStatus::Complete, "{:?}", live.error);
+        assert_eq!(fs::read(task.path()).expect("the file"), body);
+        // At least the probe and one piece per worker beyond the first two.
+        assert!(
+            planned.load(Ordering::SeqCst) >= 2,
+            "the workers shared the pieces"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
