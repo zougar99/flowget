@@ -941,15 +941,18 @@ mod tests {
             );
             assert_ne!(dark, light, "{tone:?} must follow the theme");
         }
-        // The six categories each have a mark, and only the first one follows
-        // the accent (the others are tokens).
+        // The six categories each have a mark. The first one is the accent of
+        // the settings (so it is the same in both themes, by definition); the
+        // others are tokens and follow the theme.
+        use crate::model::Category;
+        assert_eq!(category_tone(Category::Video, true), accent());
+        assert_eq!(category_tone(Category::Video, false), accent());
         for category in [
-            crate::model::Category::Video,
-            crate::model::Category::Music,
-            crate::model::Category::Documents,
-            crate::model::Category::Programs,
-            crate::model::Category::Compressed,
-            crate::model::Category::Other,
+            Category::Music,
+            Category::Documents,
+            Category::Programs,
+            Category::Compressed,
+            Category::Other,
         ] {
             let dark = category_tone(category, true);
             let light = category_tone(category, false);
