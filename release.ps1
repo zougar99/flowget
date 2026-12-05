@@ -48,6 +48,13 @@ if ([System.IO.File]::ReadAllText((Join-Path $AppDir "README.md")).Contains($bad
 # update. Rewriting it to the app version here was a downgrade (2.0.0 ->
 # 0.5.0), which Chrome and Firefox refuse to install over an older copy.
 # Bump `extension-v2/*/manifest.json` by hand when the extension changes.
+# The app carries the notes of the version it installs (`src/whats_new.rs`),
+# and a release with no entry fails its own test. The text is a person's job;
+# this only checks that the entry exists before the tag is pushed.
+$notes = Join-Path $AppDir "src\whats_new.rs"
+if (-not (Select-String -Path $notes -Pattern "version:\s*`"$Version`"" -Quiet)) {
+    throw "src/whats_new.rs has no notes for $Version: add a Release { version: `"$Version`", notes: &[...] } first"
+}
 Write-Host "Version bumped to $Version" -ForegroundColor Green
 
 # 3. The lock file carries the version too: the bump has to reach it or the
@@ -59,7 +66,7 @@ $lockText = [regex]::Replace($lockText, '(?m)^(name = "flowget"\r?\nversion = ")
 
 # 4. Commit and tag. The push of the tag is what starts the build.
 Write-Host "`nCommitting..." -ForegroundColor Yellow
-git add Cargo.toml Cargo.lock package.ps1 README.md
+git add Cargo.toml Cargo.lock package.ps1 README.md src/whats_new.rs
 git commit -m "Release v$Version"
 git tag "v$Version"
 git push origin main

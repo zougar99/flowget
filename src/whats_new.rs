@@ -17,6 +17,16 @@ pub struct Release {
 
 pub const RELEASES: &[Release] = &[
     Release {
+        version: "0.6.0",
+        notes: &[
+            "The Aria2 / IDM engine: a free connection cuts the widest running piece in two, and a site that refuses a burst is remembered.",
+            "The browser companion 2.1: it takes the download over before the browser's Save As, finds the media a page hides, and a video with a separate audio track is joined with ffmpeg by the app itself.",
+            "External tools: yt-dlp and ffmpeg are found, versioned and installed from Preferences; \"Download with yt-dlp\" reads a video page in the grabber.",
+            "Prism's look everywhere: six accents, both themes, the density, the motion, the mini window, the toasts, the new slider and the graph tooltip.",
+            "A What's new sheet like this one, and a setup wizard that carries the icon of the app.",
+        ],
+    },
+    Release {
         version: "0.5.0",
         notes: &[
             "The window is Prism's: the six accents, both themes, the density, the motion, the mini window and the toasts.",
@@ -54,9 +64,19 @@ mod tests {
 
     #[test]
     fn a_new_version_has_a_sheet_and_an_old_one_does_not() {
-        assert_eq!(notes_for("0.5.0", "0.4.1").map(|r| r.version), Some("0.5.0"));
-        assert!(notes_for("0.5.0", "0.5.0").is_none());
-        assert!(notes_for("0.4.1", "0.5.0").is_none(), "a downgrade is quiet");
+        assert_eq!(notes_for("0.6.0", "0.5.0").map(|r| r.version), Some("0.6.0"));
+        assert!(notes_for("0.6.0", "0.6.0").is_none());
+        assert!(notes_for("0.5.0", "0.6.0").is_none(), "a downgrade is quiet");
+    }
+
+    #[test]
+    fn the_notes_of_the_current_version_are_there() {
+        // A release is published with a sheet, or the update says nothing.
+        let current = env!("CARGO_PKG_VERSION");
+        assert!(
+            RELEASES.iter().any(|r| r.version == current),
+            "no notes for {current}"
+        );
     }
 
     #[test]
@@ -67,7 +87,9 @@ mod tests {
 
     #[test]
     fn a_version_without_notes_says_nothing() {
-        assert!(notes_for("0.6.0", "0.5.0").is_none());
+        // A version newer than the sheet has no entry: it stays quiet rather
+        // than showing the notes of an older one.
+        assert!(notes_for("0.7.0", "0.6.0").is_none());
     }
 
     #[test]
