@@ -1133,6 +1133,8 @@ pub struct FlowGetApp {
     show_grabber: bool,
     show_media_sniffer: bool,
     show_about: bool,
+    /// The sheet of the changes of this version (Prism's whats-new).
+    show_whats_new: bool,
     confirm_remove: Option<u64>,
     /// The question "remove these N files?" — one entry per selected row.
     confirm_remove_many: Vec<u64>,
@@ -1542,6 +1544,11 @@ impl FlowGetApp {
             show_grabber: false,
             show_media_sniffer,
             show_about: false,
+            show_whats_new: crate::whats_new::notes_for(
+                env!("CARGO_PKG_VERSION"),
+                &prefs.whats_new_seen,
+            )
+            .is_some(),
             confirm_remove: None,
             confirm_remove_many: Vec::new(),
             duplicate_dialog: None,
@@ -3536,6 +3543,7 @@ impl FlowGetApp {
             || self.show_grabber
             || self.show_media_sniffer
             || self.show_about
+            || self.show_whats_new
             || self.file_info.is_some()
             || self.duplicate_dialog.is_some()
             || self.confirm_remove.is_some()
@@ -4851,6 +4859,7 @@ impl FlowGetApp {
             || self.show_scheduler
             || self.show_grabber
             || self.show_about
+            || self.show_whats_new
             || self.confirm_remove.is_some()
             || !self.confirm_remove_many.is_empty()
             || self.complete_dialog.is_some()
@@ -6986,6 +6995,7 @@ impl FlowGetApp {
         self.draw_grabber_dialog(ctx);
         self.draw_media_sniffer_dialog(ctx);
         self.draw_about_dialog(ctx);
+        self.draw_whats_new(ctx);
         self.draw_transfer_dialog(ctx);
         self.draw_complete_dialog(ctx);
         self.draw_file_info_dialog(ctx);
@@ -11843,6 +11853,86 @@ impl FlowGetApp {
             });
         if close_clicked || !open {
             self.show_about = false;
+        }
+    }
+
+    /// The sheet of the changes (Prism's `WhatsNewSheet`): the notes of the
+    /// version that was just installed, once. Closing it — with the button or
+    /// the ✕ — writes the version to `Prefs`, so it is not asked again.
+    fn draw_whats_new(&mut self, ctx: &egui::Context) {
+        let Some(release) = crate::whats_new::notes_for(
+            env!("CARGO_PKG_VERSION"),
+            &self.prefs.whats_new_seen,
+        ) else {
+            self.show_whats_new = false;
+            return;
+        };
+        if !self.show_whats_new {
+            return;
+        }
+        let mut open = true;
+        let mut done = false;
+        egui::Window::new("What's new")
+            .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(430.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                    paint_logo(ui.painter(), rect, &self.logo);
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!("FlowGet {}", release.version))
+                                .size(17.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new("What changed in this version")
+                                .size(10.5)
+                                .color(muted_color()),
+                        );
+                    });
+                });
+                ui.add_space(10.0);
+                for note in release.notes {
+                    ui.horizontal_top(|ui| {
+                        // The bullet is the accent of what is new, not a
+                        // status: a small beam, the way the list marks a row.
+                        let (beam, _) =
+                            ui.allocate_exact_size(Vec2::new(3.0, 14.0), Sense::hover());
+                        ui.painter().rect_filled(beam, 1.5, accent());
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(*note)
+                                .size(11.5)
+                                .color(text_color()),
+                        );
+                    });
+                    ui.add_space(6.0);
+                }
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if action_button(ui, "Got it", true, 90.0) {
+                        done = true;
+                    }
+                    if !self.update_url.is_empty() && ui.button("Download update").clicked() {
+                        let url = self.update_url.clone();
+                        let _ = crate::update::open_url(&url);
+                    }
+                });
+            });
+        if done || !open {
+            self.prefs.whats_new_seen = release.version.to_string();
+            self.show_whats_new = false;
+            self.dirty = true;
         }
     }
 

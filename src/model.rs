@@ -994,6 +994,9 @@ pub struct Prefs {
     pub history_days: u32,
     /// The settings of the "check for updates" feature.
     pub updates: UpdateSettings,
+    /// The last version whose "what's new" sheet was shown. Empty on a first
+    /// run, and the sheet does not appear then (the welcome does that job).
+    pub whats_new_seen: String,
 }
 
 impl Default for Prefs {
@@ -1055,6 +1058,7 @@ impl Default for Prefs {
             keep_history: true,
             history_days: 30,
             updates: UpdateSettings::default(),
+            whats_new_seen: String::new(),
         }
     }
 }
