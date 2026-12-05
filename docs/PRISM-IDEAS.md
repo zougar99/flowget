@@ -623,7 +623,7 @@ bla ma y-tbeddel `paint_segment_map`.
 ⚠️ L-khedma kat-bddel `cleanup_parts` w `run_segmented` — l-30+ test dyal engine khass y-bqaw khudmar
 (l-CI `app` job huwa l-hakam l-wa7id, ma kaynch `cargo` f had l-sandbox).
 
-### 5.2 ⏳ Per-host connection cap (m7fouda)
+### 5.2 ✅ Per-host connection cap — mktoub f `engine.rs`
 
 **Prism** (`ARCHITECTURE.md:90`, "Server connection limits"): ila connection t-refusat (`429`, `503`,
 `403` mn be3d probe najah), l-engine kat-nqes l-3adad l-connections dyal dak l-download l l-3adad
@@ -910,6 +910,10 @@ y-labels + dot dyal l-akhir f l-speed card (`design::paint_glass_rim` 3la l-card
 ### 12.6 Li baqi (b tartib l-impact)
 
 1. ✅ **Sounds** (fikra 4) — `PlaySoundW` + `assets/sounds/` (MIT dyal Prism, chouf §8).
-2. ✅ **Dynamic segmentation** (§5.1) — `Plan` / `next_piece` f `engine.rs`. ⏳ **Per-host cap** (§5.2) baqi.
+2. ✅ **Dynamic segmentation** (§5.1) — `Plan` / `next_piece` f `engine.rs`, w **per-host cap** (§5.2) —
+   `lower_host_limit` / `connections_for`, m3a `insert_download`.
 3. ✅ **L-lanes dyal l-connections** — `connection_lane()` f `draw_transfer_window` (§9.2).
-4. L-widgets l-baqyin: slider b gradient (15), speed menu f l-status bar (16), whats-new (21), chart tooltip (22).
+4. ✅ **Tools** (FLEX) — `src/tools.rs`: search order, version, install dyal yt-dlp/ffmpeg men l-official
+   build, `read_media` (`yt-dlp -J`) f l-Grabber. ⏳ Widgets l-baqyin: slider b gradient (15),
+   speed menu f l-status bar (16), whats-new (21), chart tooltip (22).
+5. ✅ **Extension 2.1.0** — takeover bla Save As (IDM/FLEX), sniffer (Prism), popup b tokens dyal Prism.
