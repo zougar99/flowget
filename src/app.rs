@@ -472,9 +472,17 @@ const MUTED: Color32 = Color32::from_rgb(0x5E, 0x63, 0x73); // --text-tertiary, 
 fn accent() -> Color32 {
     design::accent()
 }
-const GREEN: Color32 = Color32::from_rgb(0x0A, 0x7B, 0x54);
-const AMBER: Color32 = Color32::from_rgb(0xB4, 0x53, 0x09);
-const RED: Color32 = Color32::from_rgb(0xDC, 0x26, 0x3C);
+/// Prism's status tokens, for the place that has no theme at hand: a toast
+/// painted before the frame knows the theme, or a test.
+fn green() -> Color32 {
+    design::status_tone(design::StatusTone::Done, dark_mode())
+}
+fn amber() -> Color32 {
+    design::status_tone(design::StatusTone::Waiting, dark_mode())
+}
+fn red() -> Color32 {
+    design::status_tone(design::StatusTone::Failed, dark_mode())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
@@ -971,9 +979,9 @@ impl NoticeKind {
     fn color(self) -> Color32 {
         match self {
             NoticeKind::Info => accent(),
-            NoticeKind::Done => GREEN,
-            NoticeKind::Warn => AMBER,
-            NoticeKind::Error => RED,
+            NoticeKind::Done => green(),
+            NoticeKind::Warn => amber(),
+            NoticeKind::Error => red(),
         }
     }
 }
@@ -2110,7 +2118,10 @@ impl FlowGetApp {
             self.prefs.speed_limit_kbps
         };
         let options = engine::EngineOptions {
-            connections: self.prefs.connections.clamp(1, engine::MAX_CONNECTIONS),
+            // What the host accepted the last time wins over the setting: a
+            // site that answered 429 to sixteen connections is asked with the
+            // number it did answer.
+            connections: engine::connections_for(&task.url, self.prefs.connections),
             speed_limit_kbps: limit,
             profile: engine::RequestProfile {
                 // The browser of the capture wins over the one of the settings.
@@ -5126,7 +5137,7 @@ impl FlowGetApp {
                         let (text, color) = if active > 0 {
                             (format!("{active} downloading"), accent())
                         } else {
-                            ("Ready".to_string(), GREEN)
+                            ("Ready".to_string(), green())
                         };
                         let pill_width = text.chars().count() as f32 * 6.6 + 26.0;
                         let (pill, _) =
@@ -5219,7 +5230,7 @@ impl FlowGetApp {
                     "FINISHED",
                     &finished.to_string(),
                     &format!("{} in the list", self.rows.len()),
-                    GREEN,
+                    green(),
                     self.prefs.theme,
                 );
                 x += card_w + gap;
@@ -5404,7 +5415,7 @@ impl FlowGetApp {
                             let color = if data.active > 0 {
                                 mix(panel_fill(theme), accent(), 0.35 + 0.65 * pulse)
                             } else {
-                                GREEN
+                                green()
                             };
                             ui.painter().circle_filled(dot.center(), 4.2, color);
                             ui.label(
@@ -5414,7 +5425,7 @@ impl FlowGetApp {
                                 ))
                                 .size(26.0)
                                 .strong()
-                                .color(if data.active > 0 { accent() } else { GREEN }),
+                                .color(if data.active > 0 { accent() } else { green() }),
                             );
                         });
                         ui.label(
@@ -5451,7 +5462,7 @@ impl FlowGetApp {
                             RichText::new(format!("{}", finished_shown.round() as u64))
                                 .size(26.0)
                                 .strong()
-                                .color(GREEN),
+                                .color(green()),
                         );
                         ui.label(
                             RichText::new(format!("{} in the list", self.rows.len()))
@@ -6050,7 +6061,7 @@ impl FlowGetApp {
                         ui.label(
                             RichText::new(ellipsize(&detail, 100))
                                 .size(10.5)
-                                .color(if d.status == Status::Error { RED } else { MUTED }),
+                                .color(if d.status == Status::Error { red() } else { MUTED }),
                         );
                     });
 
@@ -6200,7 +6211,7 @@ impl FlowGetApp {
                     locale.tr("finished"),
                     finished,
                     self.filter == Filter::Finished,
-                    Some(GREEN),
+                    Some(green()),
                     self.prefs.theme,
                 ) {
                     chosen = Some(Filter::Finished);
@@ -6211,7 +6222,7 @@ impl FlowGetApp {
                     locale.tr("queued"),
                     queued,
                     self.filter == Filter::Queued,
-                    Some(AMBER),
+                    Some(amber()),
                     self.prefs.theme,
                 ) {
                     chosen = Some(Filter::Queued);
@@ -6222,7 +6233,7 @@ impl FlowGetApp {
                     "Failed",
                     failed,
                     self.filter == Filter::Failed,
-                    Some(RED),
+                    Some(red()),
                     self.prefs.theme,
                 ) {
                     chosen = Some(Filter::Failed);
@@ -6244,7 +6255,7 @@ impl FlowGetApp {
                     "Today",
                     today,
                     self.filter == Filter::Today,
-                    Some(GREEN),
+                    Some(green()),
                     self.prefs.theme,
                 ) {
                     chosen = Some(Filter::Today);
@@ -6255,7 +6266,7 @@ impl FlowGetApp {
                     "Important",
                     important,
                     self.filter == Filter::Priority(Priority::High),
-                    Some(RED),
+                    Some(red()),
                     self.prefs.theme,
                 ) {
                     chosen = Some(Filter::Priority(Priority::High));
@@ -6908,7 +6919,7 @@ impl FlowGetApp {
                                 .num_columns(3)
                                 .spacing([16.0, 3.0])
                                 .show(ui, |ui| {
-                                    for header in ["N.", "Downloaded", "Info"] {
+                                    for header in ["Part", "Downloaded", "Info"] {
                                         ui.label(
                                             RichText::new(header)
                                                 .size(9.5)
@@ -9226,7 +9237,7 @@ impl FlowGetApp {
                     ui.label(
                         RichText::new(message)
                             .size(10.8)
-                            .color(if probe_good { GREEN } else { RED }),
+                            .color(if probe_good { green() } else { red() }),
                     );
                 }
 
@@ -9239,7 +9250,7 @@ impl FlowGetApp {
                         ui.label(
                             RichText::new("This address is already in the list.")
                                 .size(10.8)
-                                .color(AMBER),
+                                .color(amber()),
                         );
                     }
                 }
@@ -9275,7 +9286,7 @@ impl FlowGetApp {
                 );
                 if let Some(error) = &form.error {
                     ui.add_space(4.0);
-                    ui.colored_label(RED, error);
+                    ui.colored_label(red(), error);
                 }
                 ui.add_space(10.0);
                 ui.separator();
@@ -10737,7 +10748,7 @@ impl FlowGetApp {
                         let (dot, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                         let painter = ui.painter();
                         if done {
-                            painter.circle_filled(dot.center(), 6.5, GREEN);
+                            painter.circle_filled(dot.center(), 6.5, green());
                             painter.text(
                                 dot.center(),
                                 Align2::CENTER_CENTER,
@@ -10853,7 +10864,7 @@ impl FlowGetApp {
                 }
                 if let Some(error) = &grabber.error {
                     ui.add_space(6.0);
-                    ui.colored_label(RED, error);
+                    ui.colored_label(red(), error);
                 }
                 ui.add_space(8.0);
                 if !grabber.items.is_empty() {
@@ -10925,7 +10936,7 @@ impl FlowGetApp {
                                                     "DASH manifest - not downloaded yet; play the video in the browser and capture its stream",
                                                 )
                                                 .size(9.0)
-                                                .color(AMBER),
+                                                .color(amber()),
                                             );
                                         }
                                     });
@@ -11056,7 +11067,7 @@ impl FlowGetApp {
                 }
                 if let Some(error) = &sniffer.error {
                     ui.add_space(6.0);
-                    ui.colored_label(RED, error);
+                    ui.colored_label(red(), error);
                 }
                 // The streams the browser found in the pages: the extension
                 // watches the answers and the media elements of the page.
@@ -11081,7 +11092,7 @@ impl FlowGetApp {
                                     let type_color = match stream.stream_type() {
                                         engine::MediaStreamType::M3u8 => Color32::from_rgb(0x1F, 0x6F, 0xD0),
                                         engine::MediaStreamType::Mpd => Color32::from_rgb(0x7A, 0x57, 0xC2),
-                                        engine::MediaStreamType::Mp4 => GREEN,
+                                        engine::MediaStreamType::Mp4 => green(),
                                         engine::MediaStreamType::Webm => Color32::from_rgb(0x0E, 0x9A, 0x8A),
                                         engine::MediaStreamType::Mp3 => Color32::from_rgb(0xE0, 0x7A, 0x1B),
                                         engine::MediaStreamType::Other => Color32::from_rgb(0x64, 0x74, 0x8B),
@@ -11159,7 +11170,7 @@ impl FlowGetApp {
                                     let type_color = match stream.stream_type {
                                         engine::MediaStreamType::M3u8 => Color32::from_rgb(0x1F, 0x6F, 0xD0),
                                         engine::MediaStreamType::Mpd => Color32::from_rgb(0x7A, 0x57, 0xC2),
-                                        engine::MediaStreamType::Mp4 => GREEN,
+                                        engine::MediaStreamType::Mp4 => green(),
                                         engine::MediaStreamType::Webm => Color32::from_rgb(0x0E, 0x9A, 0x8A),
                                         engine::MediaStreamType::Mp3 => Color32::from_rgb(0xE0, 0x7A, 0x1B),
                                         engine::MediaStreamType::Other => Color32::from_rgb(0x64, 0x74, 0x8B),
@@ -11241,7 +11252,7 @@ impl FlowGetApp {
                                 "{skipped} DASH manifest(s) skipped"
                             ))
                             .size(9.5)
-                            .color(AMBER),
+                            .color(amber()),
                         );
                     }
                     if action_button(ui, "Close", false, 80.0) {
@@ -12430,21 +12441,16 @@ fn set_file_modified(path: &Path, seconds: i64) {
 /// The light values are picked against white (>= 4.5:1); the dark values are
 /// picked against the dark panel, where the accent itself would be unreadable.
 fn status_color(status: Status) -> Color32 {
-    if DARK_MODE.load(Ordering::Relaxed) {
-        return match status {
-            Status::Queued => Color32::from_rgb(0x9A, 0xA7, 0xB8),
-            Status::Downloading => Color32::from_rgb(0x8E, 0x9B, 0xFF),
-            Status::Paused => Color32::from_rgb(0xF0, 0xB4, 0x4C),
-            Status::Complete => Color32::from_rgb(0x41, 0xD1, 0x9A),
-            Status::Error => Color32::from_rgb(0xFF, 0x7B, 0x72),
-        };
-    }
+    use design::{status_tone, StatusTone};
+    let dark = DARK_MODE.load(Ordering::Relaxed);
     match status {
-        Status::Queued => MUTED,
+        Status::Queued => status_tone(StatusTone::Idle, dark),
+        // A transfer that runs is the accent of the user, not a fixed blue:
+        // the speed card, the bar and the dot of the row say the same thing.
         Status::Downloading => accent(),
-        Status::Paused => AMBER,
-        Status::Complete => GREEN,
-        Status::Error => RED,
+        Status::Paused => status_tone(StatusTone::Waiting, dark),
+        Status::Complete => status_tone(StatusTone::Done, dark),
+        Status::Error => status_tone(StatusTone::Failed, dark),
     }
 }
 
@@ -12453,8 +12459,8 @@ fn status_color(status: Status) -> Color32 {
 fn accent_of_post(action: PostAction) -> Color32 {
     match action {
         PostAction::Nothing | PostAction::CloseApp | PostAction::Lock => accent(),
-        PostAction::Sleep => AMBER,
-        PostAction::Shutdown => RED,
+        PostAction::Sleep => amber(),
+        PostAction::Shutdown => red(),
     }
 }
 
@@ -12894,9 +12900,9 @@ fn paint_progress(
     let track = track_fill();
     painter.rect_filled(rect, radius, track);
     let color = match status {
-        Status::Complete => GREEN,
-        Status::Error => RED,
-        Status::Paused => AMBER,
+        Status::Complete => green(),
+        Status::Error => red(),
+        Status::Paused => amber(),
         Status::Queued => Color32::from_rgb(0x9A, 0xA6, 0xB6),
         Status::Downloading => accent(),
     };
@@ -13510,7 +13516,7 @@ impl HoverAction {
 /// for the duration of the frame (the list writes it once in `draw_main`), so
 /// the painter stays a pure function of what it is given.
 static ROW_HEIGHT_NOW: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(f32::to_bits(58.0));
+    std::sync::atomic::AtomicU32::new(f32::to_bits(design::ROW_HEIGHT));
 
 fn row_height() -> f32 {
     f32::from_bits(ROW_HEIGHT_NOW.load(Ordering::Relaxed))
@@ -13608,7 +13614,7 @@ fn draw_download_row(
     // one for the files that can wait.
     if cols.show_priority && d.priority != Priority::Normal {
         let color = if d.priority == Priority::High {
-            RED
+            red()
         } else {
             MUTED
         };
@@ -13731,7 +13737,7 @@ fn draw_download_row(
             Align2::LEFT_CENTER,
             ellipsize(&sub, max_name_chars + 6),
             FontId::proportional(10.5),
-            if d.status == Status::Error { RED } else { card_muted(theme) },
+            if d.status == Status::Error { red() } else { card_muted(theme) },
         );
     }
 
@@ -13968,10 +13974,20 @@ fn draw_download_row(
                 .iter()
                 .filter(|s| s.len > 0 && s.done >= s.len)
                 .count();
+            // A part is not a connection: a piece that was cut in two while
+            // the download ran made a part without opening a connection. The
+            // lines that are busy are the parts that still have bytes to
+            // come (plus one for a finished map).
+            let lanes = row
+                .segments
+                .iter()
+                .filter(|s| s.len > 0 && s.done < s.len)
+                .count()
+                .max(1);
             ui.label(
                 RichText::new(format!(
                     "{} connections - {} of {} parts done",
-                    row.segments.len(),
+                    lanes,
                     done,
                     row.segments.len()
                 ))
@@ -13995,7 +14011,7 @@ fn draw_download_row(
             );
         }
         if let Some(error) = &d.error {
-            ui.colored_label(RED, error);
+            ui.colored_label(red(), error);
         }
     });
 
@@ -14203,15 +14219,7 @@ fn view_tab(ui: &mut egui::Ui, theme: Theme, label: &str, selected: bool) -> boo
 /// A distinct colour for every category, so the bars of the dashboard are read
 /// without a legend.
 fn status_color_for_category(category: Category, theme: Theme) -> Color32 {
-    let _ = theme;
-    match category {
-        Category::Video => accent(),
-        Category::Music => Color32::from_rgb(0x0E, 0x9F, 0x6E),
-        Category::Documents => Color32::from_rgb(0x25, 0x63, 0xEB),
-        Category::Programs => AMBER,
-        Category::Compressed => Color32::from_rgb(0x7C, 0x3A, 0xED),
-        Category::Other => MUTED,
-    }
+    design::category_tone(category, matches!(theme, Theme::Dark))
 }
 
 fn category_row(

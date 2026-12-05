@@ -30,8 +30,8 @@
 | 9 | **Tray menu 7aqiqi** (6 entrées) | `tray.rs` | ✅ mktoub | 🧲 l-7ayt |
 | 10 | **Onboarding 4 khatwat + empty state** | `Onboarding.tsx` | ✅ mktoub | 🎓 l-user jdid |
 
-**L-marhala B–E dyal §7 t-kemmlet** f had l-branch (chouf §12). Li baqi: l-aṣwāt (4),
-l-afkar dyal l-engine (5.1/5.2), w l-widgets l-sghar dyal §4.
+**L-marhala B–E dyal §7 t-kemmlet** f had l-branch (chouf §12), w b3dha l-aṣwāt (4) w
+**dynamic segmentation** (5.1). Li baqi: per-host cap (5.2) w l-widgets l-sghar dyal §4.
 
 W 7aja mn l-**engine** (machi UI) 3ndha l-a9wa impact 3la l-perspectif dyal IDM — chouf qism 7:
 **dynamic segmentation** (connection kat-3awd tqsem l-akbar piece f n-noss) + **per-host connection cap**.
@@ -576,166 +576,52 @@ b font kbir (24 px).
 
 ---
 
-### 5. L-afkar dyal l-'engine' — mnin l-'perspective dyal IDM' kay-tqad
-
-Hadi machi UI. Hadi li kay-frreq bin "manager sghir mzyan" w "IDM" (w hiya P1-5 f `REVIEW.md`).
-Prism 3ndha 2 fikrat li **FlowGet ma 3ndhach**, w l-kode dyalhom mktoub f `ARCHITECTURE.md` §4.2:
-
-### 5.1 ⏳ Dynamic segmentation (work stealing)
-
-**Prism** (`ARCHITECTURE.md:90`): melli connection kat-salé 7ettatha, kat-akhod l-piece l-akbar li mazal
-w **kat-qsemha f n-noss** — l-piece l-9dima kat-tqassar (`AtomicU64` dyal `end`), l-jdida kat-bda mn
-n-noss. Natija: **kol connection kat-bqa khdama 7ta l-'akhir'**. 
-
-**FlowGet daba** (`engine.rs:669` `plan_ranges`): tqsim **fixe** mn l-bdaya (N pieces, kol wa7ed
-khasso y-ykmmel l-piece dyalou). Ila piece wa7da kat-bta (server 3ndo shaping), l-connection dyalha
-b9at bttala w l-file kay-tkmmel b sra3a dyal a-bta piece.
-
-**L-kode (~50 satr):** bddel l-plan mn `Vec<SegRange>` l `Arc<Vec<AtomicU64>>` dyal `(start, end_dyn)`:
-
-```rust
-// engine.rs — plan_ranges kay-wlli:
-pub struct Plan {
-    /// (start, end) — `end` m-bddel: worker kayqder y-qassar-h
-    ranges: Vec<(u64, Arc<AtomicU64>)>,
-    /// l-piece li mazal ma khdat: min_heap b l-7ajm
-    free: Mutex<BinaryHeap<(u64, usize)>>, // (len, index)
-}
-
-impl Plan {
-    /// Worker jdid kay-tleb piece: l-akbar, m-qssma f n-noss.
-    pub fn steal(&self) -> Option<(usize, u64, u64)> {
-        let mut free = self.free.lock().ok()?;
-        let (len, index) = free.pop()?;
-        let (start, end) = (self.ranges[index].0, self.ranges[index].1.load(Ordering::SeqCst));
-        let remaining = end.saturating_sub(start);
-        if remaining < 2 * MIN_SPLIT {  // 512 KiB, nafs Prism
-            return Some((index, start, end));
-        }
-        let mid = start + remaining / 2;
-        self.ranges[index].1.store(mid, Ordering::SeqCst); // victim kay-choufha f chunk
-        free.push((end - mid, index));                      // l-noss l-2eme bqa free
-        Some((index, mid, end))
-    }
-}
-```
-
-W f `download_segment` (engine.rs:1630): `let end = plan.ranges[index].1.load()` f kol loop (machi mrra
-wa7da), w `if have >= end { break; }` — l-victim kat-wqef 3la l-7add l-jdid. **L-mochkil:** l-`.part`
-file dyal kol piece — ila l-piece t-qssmat, l-`.part` dyalha kat-kteb mn l-bdaya. L-7al: l-index dyal
-l-`.part` kay-bqa dyal l-piece l-owla, w l-'splits' kay-ktebo f `.flowget-part<i>-<k>` (suffix). Wla
-7al akthar n-dafa: **write-in-place** (chouf 5.2).
-
-⚠️ **Had l-khedma kat-bddel `PartMeta`** (resume) — l-state dyal `engine.rs:637` khass y-tbddel. Test:
-`the_resume_of_a_split_segment_writes_the_same_file` (nafs `mod tests` dyal engine, 30+ test kaynin).
-
-### 5.2 ⏳ Per-host connection cap (m7fouda)
-
-**Prism** (`ARCHITECTURE.md:90`, "Server connection limits"): ila connection t-refusat (`429`, `503`,
-`403` mn be3d probe najah), l-engine kat-nqes l-3adad l-connections dyal dak l-download l l-3adad
-li kayn daba, w **kat-3qel had l-7add f jadwal per-host** — download jdid mn nafs l-host kay-bda
-7t l-7add.
-
-**FlowGet:** `MAX_CONNECTIONS = 16` (engine.rs:13) w l-connections dyal `Prefs` global. Ila site kay-refusi
->4, FlowGet kat-b9a kat-3awd b 16 (retry loop).
-
-**L-kode (~40 satr):** `static HOST_LIMITS: OnceLock<Mutex<HashMap<String, usize>>>`.
-F l-blassa li kayn fiha `Err` dyal connection (engine.rs ~1700):
-
-```rust
-if matches!(status, 429 | 503 | 403) {
-    let host = url::Url::parse(&task.url).ok()
-        .and_then(|u| u.host_str().map(str::to_string))
-        .unwrap_or_default();
-    let mut limits = HOST_LIMITS.get_or_init(Default::default).lock().unwrap();
-    let entry = limits.entry(host).or_insert(task.connections);
-    *entry = (*entry).min(active_now).max(1);
-    let capped = *entry;
-    drop(limits);
-    rt.target_connections.store(capped, Ordering::SeqCst);
-}
-```
-
-W `connections_for(url)` f `insert_download` kay-khdem `task.connections.min(host_limit)`. Test:
-`a_refused_connection_lowers_the_limit_for_the_next_download`.
-
-### 5.3 Fikrat okhra mn l-engine (nafs l-masdar)
-
-| Fikra | Prism | FlowGet | Ch7al |
-|---|---|---|---|
-| **Write-in-place** (`.part` wa7ed, sparse/prealloc, `seek_write`) | `ARCHITECTURE.md` §4.2 Disk I/O | 1 `.part` / piece + merge copy | 1–2 jours (l-kbira) |
-| **Checkpoint ba3d fsync** (state ma kay-goulch bytes li machi f disk) | `ARCHITECTURE.md:90` | `save_meta` ba3d l-flush (engine.rs:642) | 30 min (t7e99) |
-| **Probe bla round-trip** (`GET Range: bytes=0-` = worker #0) | `ARCHITECTURE.md:92` | probe + mn be3d connection jdida | 20 min |
-| **MCP + CLI** l l-AI agents | `prism-mcp` | CLI kayn (cli.rs), MCP la | 1 jour |
-| **SHA-256 ba3d download** (model downloads) | `ModelWindow.tsx` | `verify_checksum` kayn, walakin l-hash dyal l-user | 2h |
-| **Jam3 l-mirrors** (round-robin 3la l-ranges) | `ARCHITECTURE.md` | mirrors kay-tjarrbo wa7ed b wa7ed (engine.rs:870) | 4h |
-| **Save l-'screenshot' dyal l-file** (thumbnail mp4) | `FileTile` `media.thumbnail` | `thumbs.rs` kayn ghir l-images | 3h |
-
----
-
 ## 5. L-afkar dyal l-'engine' — mnin l-'perspective dyal IDM' kay-tqad
 
 Hadi machi UI. Hadi li kay-frreq bin "manager sghir mzyan" w "IDM" (w hiya P1-5 f `REVIEW.md`).
 Prism 3ndha 2 fikrat li **FlowGet ma 3ndhach**, w l-kode dyalhom mktoub f `ARCHITECTURE.md` §4.2
 dyalha:
 
-### 5.1 ⏳ Dynamic segmentation (work stealing)
+### 5.1 ✅ Dynamic segmentation (work stealing) — mktoub f `engine.rs`
 
 **Prism** (`ARCHITECTURE.md:90`): melli connection kat-salé 7ettatha, kat-akhod l-piece l-akbar li mazal
 w **kat-qsemha f n-noss** — l-piece l-9dima kat-tqassar (`AtomicU64` dyal `end`), l-jdida kat-bda mn
 n-noss. Natija: **kol connection kat-bqa khdama 7ta l-'akhir'**.
 
-**FlowGet daba** (`engine.rs:669` `plan_ranges`): tqsim **fixe** mn l-bdaya (N pieces, kol wa7ed khasso
-y-ykmmel l-piece dyalou). Ila piece wa7da kat-bta (server 3ndo shaping), l-connection dyalha b9at
-bttala w l-file kay-tkmmel b sra3a dyal a-bta piece.
+**FlowGet 9bel:** tqsim **fixe** mn l-bdaya (N pieces, kol wa7ed khasso y-kmmel l-piece dyalou). Ila
+piece wa7da kat-bta (server 3ndo shaping), l-connection dyalha b9at bttala w l-file kay-tkmmel b sra3a
+dyal a-bta piece.
 
-**L-kode (~50 satr):** bddel l-plan mn `Vec<SegRange>` l jadwal dyal `(start, Arc<AtomicU64>)`:
+**Li t-dar (haqiqi, machi plan):** `Plan` jdid f `engine.rs` (fo9 `plan_ranges`):
 
-```rust
-// engine.rs — l-plan l-jdid
-pub struct Plan {
-    /// (start, end) — `end` m-bddel: worker kayqder y-qassar-h
-    ranges: Vec<(u64, Arc<AtomicU64>)>,
-    /// l-pieces li mazal ma khdat: heap b l-7ajm
-    free: Mutex<std::collections::BinaryHeap<(u64, usize)>>, // (len, index)
-}
+* `start: Vec<u64>` + `end: Vec<Arc<AtomicU64>>` — l-`end` kay-tnqes, 3emmer ma kay-tzad;
+* `state: Mutex<Queues>` — `open` (planned pieces li mazal ma khdat) w `running` (li kayn fih worker);
+* `next_part: AtomicUsize` — kola cut kat-akhod raqm `.part` jdid (`MAX_PARTS = 64` l-saqf);
+* `tails: Mutex<Vec<Span>>` — l-noss l-tani dyal kola cut, m3a l-`.part` dyalou.
 
-impl Plan {
-    /// Worker jdid kay-tleb piece: l-akbar, m-qssma f n-noss.
-    pub fn steal(&self) -> Option<(usize, u64, u64)> {
-        let mut free = self.free.lock().ok()?;
-        let (len, index) = free.pop()?;
-        let start = self.ranges[index].0;
-        let end = self.ranges[index].1.load(Ordering::SeqCst);
-        let remaining = end.saturating_sub(start);
-        if remaining < 2 * MIN_SPLIT {
-            // 512 KiB, nafs Prism: piece sghira ma t-tqssemch
-            return Some((index, start, end));
-        }
-        let mid = start + remaining / 2;
-        self.ranges[index].1.store(mid, Ordering::SeqCst); // victim kay-choufha f chunk
-        free.push((end - mid, index));                     // l-noss l-2eme bqa free
-        Some((index, mid, end))
-    }
-}
-```
+`next_piece(plan, target)`:
+1. ila kayn planned piece f `open`, kay-3tiha **kamla** (nafs l-plan l-9dim, l-resume ma t-tbeddelch);
+2. ila `open` khawi, kay-akhod l-running piece li **baqi fiha akbar 3adad dyal bytes** (l-`.part` dyalha
+   kay-tqra bach y-3raf sh7al wsslat), w kay-qssem **lli baqi** f n-noss ila baqi ≥ `2 * MIN_SPLIT`
+   (512 KiB, nafs Prism). L-noss l-tani → `Span` jdid b `.part` jdid; l-noss l-owwal → l-`end` dyalou
+   kay-tnqes, w l-worker dyalou kay-wqef 3la l-7add l-jdid f l-block l-jay.
 
-W f `download_segment` (engine.rs:1630): khelli `end` y-t-qra **f kol loop** (machi mrra wa7da):
+`download_segment`: `end` kay-tqra **f kola loop** (`End::Shared` dyal head, `End::Fixed` dyal tail);
+ila blocks sba9o l-cut, `set_len()` kay-qsar l-`.part` l-7add l-jdid w l-compteur `done` kay-rje3
+(`fetch_update` saturating, ma kaynch underflow). `PartMeta` **ma tbeddelch**: l-sidecar kay-bqa
+gher b l-ranges l-planned, w `run_segmented` kay-ms7 ayy `.part` zaid 3la l-count mn 9bel ma y-bda
+(fi resume), `cleanup_parts` kay-ms7 7ta l-`MAX_PARTS` (bach tail ma t-bqach).
 
-```rust
-let mut end = plan.ranges[index].1.load(Ordering::SeqCst);
-// f l-loop, 9bel ma t-kteb:
-end = plan.ranges[index].1.load(Ordering::SeqCst);
-if have >= end { break; }   // l-victim kat-wqef 3la l-7add l-jdid
-```
+`SegmentPlan` wlla enum (`Single { path, len }` / `Cut { plan, target }`): l-map f l-window
+(`app.rs:2951` → `segment_states()`) kat-qra l-`Plan` l-7ay, donc kola cut kat-byan fiha b block jdid
+bla ma y-tbeddel `paint_segment_map`.
 
-**L-mochkil:** l-`.part` file dyal kol piece (`part_path`, engine.rs:633) — ila l-piece t-qssmat, l-noss
-l-jdid khasso blassa dyalou. L-7al l-bsiT: l-splits kay-ktebo f `.flowget-part<i>-<k>` (suffix dyal
-l-split), w `PartMeta` (engine.rs:637) kay-zid `splits: Vec<(u64, u64)>`. L-7al l-m7km (akthar khedma):
-write-in-place (chouf 5.3). Test jdid: `a_split_segment_resumes_from_the_parts_on_disk`.
+**Tests (6 jdad):** `a_free_worker_cuts_the_piece_that_is_still_running`,
+`a_plan_hands_out_every_piece_once_and_then_stops_cutting_small_ones`,
+`a_piece_smaller_than_two_min_splits_is_not_cut`, + 3 dyal `plan_ranges` li kaynin.
 
-⚠️ Had l-khedma kat-bddel **`PartMeta`** (resume) w `cleanup_parts` — l-30+ test dyal engine khass
-y-bqaw khudmar. Ma t-bdach biha 9bel ma y-wssel l-UI (l-marhala F f l-khouta).
+⚠️ L-khedma kat-bddel `cleanup_parts` w `run_segmented` — l-30+ test dyal engine khass y-bqaw khudmar
+(l-CI `app` job huwa l-hakam l-wa7id, ma kaynch `cargo` f had l-sandbox).
 
 ### 5.2 ⏳ Per-host connection cap (m7fouda)
 
@@ -819,7 +705,7 @@ Bach ma t-khsserch l-wa9t (nafs l-manhaj dyal `REVIEW.md` — l-'cookies' machi 
 | **C (semaine 1)** | Hover actions + selection (fikra 6) | 1 jour | l-akbar far9 f l-'productivity' |
 | **D (semaine 2)** | Tray menu + Mini window (5 + 9) | 2 jours | l-app kat-b9a m3a l-user |
 | **E (semaine 2)** | Sounds (4) + Post-action (8) | 1 jour | l-'yam' dyal l-user |
-| **F (semaine 3)** | Dynamic segmentation + per-host cap (5.1 + 5.2) | 3–5 jours | l-'IDM level' |
+| **F** | ✅ Dynamic segmentation (5.1) + ⏳ per-host cap (5.2) | 5.1 **fait**, 5.2 baqi | l-'IDM level' |
 | **G** | Onboarding + empty states + toasts (10 + 11) | 1 jour | l-user jdid |
 
 **Rule wa7da:** kol chay li kay-tzad khass y-koun **b l-egui dyalna** (painters f `design.rs`), machi
@@ -1016,7 +902,7 @@ y-labels + dot dyal l-akhir f l-speed card (`design::paint_glass_rim` 3la l-card
 
 ### 12.6 Li baqi (b tartib l-impact)
 
-1. **Sounds** (fikra 4) — `PlaySoundW` + `assets/sounds/` (khass l-licence, chouf §8). ~4h.
-2. **Dynamic segmentation + per-host cap** (§5.1, §5.2) — hadi engine, machi UI, w hiya l-'IDM level'. 3–5 jours.
+1. ✅ **Sounds** (fikra 4) — `PlaySoundW` + `assets/sounds/` (MIT dyal Prism, chouf §8).
+2. ✅ **Dynamic segmentation** (§5.1) — `Plan` / `next_piece` f `engine.rs`. ⏳ **Per-host cap** (§5.2) baqi.
 3. **L-lanes dyal l-connections** f `draw_transfer_window` (l-kode f §9.2) — 2h.
 4. L-widgets l-baqyin: slider b gradient (15), speed menu f l-status bar (16), whats-new (21), chart tooltip (22).

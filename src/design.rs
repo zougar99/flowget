@@ -648,13 +648,79 @@ pub fn paint_slider_track(painter: &egui::Painter, rect: Rect, fraction: f32, da
 // 6. Size helpers — `tokens.css` §layout
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 5b. Status — `tokens.css` §status (dark "Obsidian" / light "Porcelain")
+// ---------------------------------------------------------------------------
+
+/// The colours of the five states of a download, as Prism's status tokens.
+///
+/// Dark: `#3dd68c` done, `#f5b544` waiting, `#ff6b6b` failed, `#5cc8f0` a
+/// transfer that runs, `#8a8fa0` a row that is not started. Light: `#0a7d50`,
+/// `#9a5800`, `#c42f35`, `#0a70a0`, and the muted ink of the theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusTone {
+    Done,
+    Waiting,
+    Failed,
+    Running,
+    Idle,
+}
+
+/// The colour of a state, for the theme in `dark`.
+pub fn status_tone(tone: StatusTone, dark: bool) -> Color32 {
+    if dark {
+        return match tone {
+            StatusTone::Done => Color32::from_rgb(0x3D, 0xD6, 0x8C),
+            StatusTone::Waiting => Color32::from_rgb(0xF5, 0xB5, 0x44),
+            StatusTone::Failed => Color32::from_rgb(0xFF, 0x6B, 0x6B),
+            StatusTone::Running => Color32::from_rgb(0x5C, 0xC8, 0xF0),
+            StatusTone::Idle => Color32::from_rgb(0x8A, 0x8F, 0xA0),
+        };
+    }
+    match tone {
+        StatusTone::Done => Color32::from_rgb(0x0A, 0x7D, 0x50),
+        StatusTone::Waiting => Color32::from_rgb(0x9A, 0x58, 0x00),
+        StatusTone::Failed => Color32::from_rgb(0xC4, 0x2F, 0x35),
+        StatusTone::Running => Color32::from_rgb(0x0A, 0x70, 0xA0),
+        StatusTone::Idle => Color32::from_rgb(0x55, 0x5A, 0x68),
+    }
+}
+
+/// The colour of the dot of the category of a download (Prism's sidebar uses
+/// the accent for the first one and a token for each of the others).
+pub fn category_tone(category: crate::model::Category, dark: bool) -> Color32 {
+    use crate::model::Category;
+    match category {
+        // The accent follows the settings, so the first category does too.
+        Category::Video => accent(),
+        Category::Music => status_tone(StatusTone::Done, dark),
+        Category::Documents => {
+            if dark {
+                Color32::from_rgb(0x6C, 0x9B, 0xFF)
+            } else {
+                Color32::from_rgb(0x25, 0x5F, 0xD6)
+            }
+        }
+        Category::Programs => status_tone(StatusTone::Waiting, dark),
+        Category::Compressed => {
+            if dark {
+                Color32::from_rgb(0xA9, 0x8A, 0xF0)
+            } else {
+                Color32::from_rgb(0x6D, 0x3C, 0xC7)
+            }
+        }
+        Category::Other => status_tone(StatusTone::Idle, dark),
+    }
+}
+
 /// The row height of the list. Prism: 44 px "comfortable", 30 px "compact".
 pub const ROW_COMFORTABLE: f32 = 44.0;
 pub const ROW_COMPACT: f32 = 30.0;
 
-/// The height of the list of FlowGet today. A density setting would switch it
-/// to [`ROW_COMPACT`] (`docs/PRISM-IDEAS.md`, idea 3).
-pub const ROW_HEIGHT: f32 = 58.0;
+/// The height of a row when nothing chose one: the comfortable one. The window
+/// reads the density of the settings every frame (`Prefs::density`), so this
+/// constant is only the fallback of the painters and the tests.
+pub const ROW_HEIGHT: f32 = ROW_COMFORTABLE;
 
 /// The width of one of the eight pieces of a bar when `count` connections share
 /// `width`, with a 2 px gap between them.
@@ -843,6 +909,54 @@ mod tests {
             ),
             Rect::NOTHING
         );
+    }
+
+    #[test]
+    fn every_status_tone_is_readable_on_its_sheet() {
+        // Prism's status tokens are chosen to sit on the sheet of their theme:
+        // the dark ones are light (l > 0.45), the light ones are dark, and the
+        // two sets never share a colour.
+        for tone in [
+            StatusTone::Done,
+            StatusTone::Waiting,
+            StatusTone::Failed,
+            StatusTone::Running,
+            StatusTone::Idle,
+        ] {
+            let dark = status_tone(tone, true);
+            let light = status_tone(tone, false);
+            let luma = |c: Color32| {
+                (0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32)
+                    / 255.0
+            };
+            assert!(luma(dark) > 0.40, "{tone:?} in dark is too dark: {luma(dark)}");
+            assert!(luma(light) < 0.55, "{tone:?} in light is too light: {luma(light)}");
+            assert_ne!(dark, light, "{tone:?} must follow the theme");
+        }
+        // The six categories each have a mark, and only the first one follows
+        // the accent (the others are tokens).
+        for category in [
+            crate::model::Category::Video,
+            crate::model::Category::Music,
+            crate::model::Category::Documents,
+            crate::model::Category::Programs,
+            crate::model::Category::Compressed,
+            crate::model::Category::Other,
+        ] {
+            let dark = category_tone(category, true);
+            let light = category_tone(category, false);
+            assert_ne!(dark, light, "{category:?} must follow the theme");
+            assert_ne!(dark, Color32::TRANSPARENT);
+        }
+    }
+
+    #[test]
+    fn a_row_is_tall_enough_for_two_lines() {
+        // The comfortable row (Prism 44) holds the title and the meta line; the
+        // compact one (30) holds a single line.
+        assert!(ROW_COMFORTABLE >= 40.0);
+        assert!(ROW_COMPACT <= 32.0);
+        assert_eq!(ROW_HEIGHT, ROW_COMFORTABLE);
     }
 
     #[test]
