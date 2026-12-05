@@ -10537,9 +10537,11 @@ pub fn now_seconds() -> i64 {
 /// volume with a date out of range, a folder that became read-only) must not
 /// turn a finished download into a failure.
 fn set_file_modified(path: &Path, seconds: i64) {
-    let Ok(stamp) = std::time::SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(
-        seconds.max(0) as u64,
-    )) else {
+    // A stamp that overflows `SystemTime` (a date far in the future) is not
+    // worth failing the download for.
+    let Some(stamp) = std::time::UNIX_EPOCH
+        .checked_add(std::time::Duration::from_secs(seconds.max(0) as u64))
+    else {
         return;
     };
     if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
