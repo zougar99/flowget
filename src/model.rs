@@ -703,6 +703,65 @@ impl SpeedSchedule {
     }
 }
 
+/// The "a file is finished" chime, from the eleven Prism ships. `Classic` is
+/// `complete.wav` (the one FlowGet's old `MessageBeep` had a cousin of); every
+/// other choice is `complete-<id>.wav`.
+///
+/// The values are written to `state.json` by name (serde), so a choice added
+/// later does not move the meaning of an old file; the `#[default]` is the
+/// classic chime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SoundChoice {
+    #[default]
+    Classic,
+    Prism,
+    Pop,
+    Kalimba,
+    Snap,
+    Cascade,
+    Glide,
+    Harp,
+    Droplet,
+    MusicBox,
+    Sparkle,
+}
+
+impl SoundChoice {
+    /// The eleven choices in the order of the picker (the order of Prism's
+    /// Settings › Sounds).
+    pub const ALL: [SoundChoice; 11] = [
+        SoundChoice::Classic,
+        SoundChoice::Prism,
+        SoundChoice::Pop,
+        SoundChoice::Kalimba,
+        SoundChoice::Snap,
+        SoundChoice::Cascade,
+        SoundChoice::Glide,
+        SoundChoice::Harp,
+        SoundChoice::Droplet,
+        SoundChoice::MusicBox,
+        SoundChoice::Sparkle,
+    ];
+
+    /// The name shown in the picker.
+    pub fn label(self) -> &'static str {
+        match self {
+            SoundChoice::Classic => "Classic",
+            SoundChoice::Prism => "Prism",
+            SoundChoice::Pop => "Pop",
+            SoundChoice::Kalimba => "Kalimba",
+            SoundChoice::Snap => "Snap",
+            SoundChoice::Cascade => "Cascade",
+            SoundChoice::Glide => "Glide",
+            SoundChoice::Harp => "Harp",
+            SoundChoice::Droplet => "Droplet",
+            SoundChoice::MusicBox => "Music box",
+            SoundChoice::Sparkle => "Sparkle",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Theme {
     #[default]
@@ -895,6 +954,10 @@ pub struct Prefs {
     pub duplicate_action: DuplicateAction,
     /// A sound when a download is finished.
     pub sound_on_complete: bool,
+    /// Which chime plays when it is finished.
+    pub complete_sound: SoundChoice,
+    /// A sound when a download fails for good (after its retries).
+    pub sound_on_failed: bool,
     /// A notification of Windows when a download is finished.
     pub notify_on_complete: bool,
     /// The toast of Windows (the little window of the notification) when a
@@ -970,7 +1033,9 @@ impl Default for Prefs {
             queues: vec![Queue::new("Downloads")],
             watch_folders: Vec::new(),
             duplicate_action: DuplicateAction::Ask,
-            sound_on_complete: false,
+            sound_on_complete: true,
+            complete_sound: SoundChoice::default(),
+            sound_on_failed: true,
             notify_on_complete: true,
             windows_toast: true,
             auto_retry: true,

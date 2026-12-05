@@ -3056,9 +3056,10 @@ impl FlowGetApp {
                         self.complete_dialog = Some(row.d.id);
                     }
                     // The sound and the note of the tray: the user knows the
-                    // file is there, even when the window is closed.
-                    if self.prefs.sound_on_complete {
-                        beep_done();
+                    // file is there, even when the window is closed. The
+                    // chime is the one chosen in Preferences (Prism's eleven).
+                    if self.prefs.sound_on_complete && !was_complete {
+                        crate::sound::complete(self.prefs.complete_sound);
                     }
                     // The notification note stays inside its own preference.
                     if self.prefs.notify_on_complete {
@@ -3106,13 +3107,20 @@ impl FlowGetApp {
                             NoticeKind::Warn,
                             format!("{} retries in {wait}s", row.d.filename),
                         ));
-                    } else if self.prefs.windows_toast {
-                        let name = row.d.filename.clone();
-                        crate::toast::show(
-                            crate::toast::APP_TITLE,
-                            &format!("Download failed: {name}"),
-                            None,
-                        );
+                    } else {
+                        // The last failure: this one has a sound, and the
+                        // toast of Windows when it is asked for.
+                        if self.prefs.sound_on_failed {
+                            crate::sound::failed();
+                        }
+                        if self.prefs.windows_toast {
+                            let name = row.d.filename.clone();
+                            crate::toast::show(
+                                crate::toast::APP_TITLE,
+                                &format!("Download failed: {name}"),
+                                None,
+                            );
+                        }
                     }
                     terminal.push(index);
                 }
@@ -10539,6 +10547,36 @@ impl FlowGetApp {
                         );
                         ui.add_space(8.0);
                         ui.checkbox(&mut prefs.sound_on_complete, "Play a sound when a file is finished");
+                        // The eleven chimes of Prism, with a Play button: a
+                        // picker that cannot be heard is a list of names.
+                        if prefs.sound_on_complete {
+                            ui.horizontal(|ui| {
+                                ui.add_space(20.0);
+                                let mut chosen = prefs.complete_sound;
+                                egui::ComboBox::from_id_salt("complete_sound")
+                                    .selected_text(chosen.label())
+                                    .width(170.0)
+                                    .show_ui(ui, |ui| {
+                                        for choice in SoundChoice::ALL {
+                                            let selected = choice == chosen;
+                                            if ui
+                                                .selectable_label(selected, choice.label())
+                                                .clicked()
+                                            {
+                                                chosen = choice;
+                                            }
+                                        }
+                                    });
+                                prefs.complete_sound = chosen;
+                                if ui.button("Play").clicked() {
+                                    crate::sound::complete(prefs.complete_sound);
+                                }
+                            });
+                        }
+                        ui.checkbox(
+                            &mut prefs.sound_on_failed,
+                            "Play a sound when a download has failed for good",
+                        );
                         ui.checkbox(
                             &mut prefs.notify_on_complete,
                             "Show the number of finished files next to the icon of the tray",
@@ -12386,25 +12424,6 @@ fn set_file_modified(path: &Path, seconds: i64) {
         let _ = file.set_modified(stamp);
     }
 }
-
-/// The sound of Windows when a download is finished.
-///
-/// The sound of the system is used, so there is no file to carry with the
-/// program.
-#[cfg(target_os = "windows")]
-fn beep_done() {
-    #[link(name = "winmm")]
-    extern "system" {
-        fn MessageBeep(flags: u32) -> i32;
-    }
-    // MB_ICONASTERISK: the little "ding" of Windows.
-    unsafe {
-        MessageBeep(0x40);
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn beep_done() {}
 
 /// The colour of a status, readable on both themes.
 ///

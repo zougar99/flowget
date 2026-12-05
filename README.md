@@ -260,7 +260,8 @@ and the app takes it on its next start.
 | `src/hls.rs` | the `.m3u8` reader (segments, key, IV, map, byte ranges) |
 | `src/model.rs` | the download, the settings, the statistics, the state file |
 | `src/logo.rs` | the mark, drawn once for every size |
-| `src/design.rs` | the design layer: the six accents, the motion scale, the spectrum of the pieces, the sparkline |
+| `src/design.rs` | the design layer: Prism's palette (six accents and their ink), the motion scale, the spectrum of the pieces, the glass rim, the sparkline |
+| `src/sound.rs` | the thirteen chimes of Prism, embedded and played by Windows (`assets/sounds/`) |
 | `src/power.rs` | sleep, shutdown and lock, the three calls of the post-action |
 | `src/native_host.rs`, `src/inbox.rs`, `src/ws.rs` | the browser bridge (host, inbox, optional WebSocket) |
 | `src/api.rs`, `src/cli.rs` | the local HTTP API and the command line |
@@ -304,6 +305,22 @@ The engine tests start real loopback servers: a pause that resumes, a size cap, 
 replaced on the server (new length + ETag) that must not be joined with old pieces, a proxy
 that answers `flowget.invalid`, a login that gets `401` without its Basic header and `206`
 with it, and an AES-128 HLS stream that is decrypted and joined byte for byte.
+
+## Credit
+
+FlowGet stands on two projects it learned from:
+
+- **[Prism](https://github.com/FortoGraphy/prism-download-manager)** (MIT) — the
+  design system the window follows (palette, motion, spectrum, glass), the
+  eleven completion chimes in `assets/sounds/` (see
+  `assets/sounds/CREDITS.md`), and the engine ideas tracked in
+  [`docs/PRISM-IDEAS.md`](docs/PRISM-IDEAS.md).
+- **[FLEX Download Manager](https://github.com/Osama96gi/FLEX-Download-Manager)**
+  — a C++/Qt reference for the IDM workflow (file info, scheduler, queues); the
+  comparison lives in the same document.
+
+Both are used as *references*: the code here is FlowGet's own, and the MIT
+licence of Prism is honoured where its files are carried (the sounds).
 
 ## Known limits
 

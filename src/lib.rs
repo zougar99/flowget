@@ -18,6 +18,7 @@ pub mod media_merge;
 pub mod model;
 pub mod native_host;
 pub mod power;
+pub mod sound;
 pub mod thumbs;
 pub mod toast;
 pub mod torrent;
