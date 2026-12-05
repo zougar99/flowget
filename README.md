@@ -137,8 +137,13 @@ Grab the two files from **[Releases](https://github.com/zougar99/flowget/release
 | `FlowGet-Setup.exe` | the setup program: the app, the browser bridge and the extension, in one file |
 | `flowget-portable-<version>.zip` | the same program without an installer: unzip anywhere, run `flowget.exe --portable` |
 
-The two files are built by CI on a tag (`v0.5.0` → this page), so what is published is
+The two files are built by CI on a tag (`v0.6.0` → this page), so what is published is
 exactly what the repository says: no local build, no Rust, no trust in a stranger's zip.
+
+`FlowGet-Setup.exe` needs no administrator rights (it installs to `%LOCALAPPDATA%\FlowGet`),
+registers the browser bridge for Chrome, Edge and Firefox, makes the two shortcuts with the
+icon of the app, and writes the entry that *Apps & features* uninstalls. It can also be run
+unattended: `FlowGet-Setup.exe --silent --dir D:\Apps\FlowGet`.
 
 ### The setup program (from source)
 

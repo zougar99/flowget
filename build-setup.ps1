@@ -67,6 +67,13 @@ Push-Location $Installer
 if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
 Pop-Location
 
+# The mark inside the wizard itself: the setup exe is built after the app's
+# icons were drawn, so it is patched here (the same routine, on the same file
+# name the app's own exe gets).
+Push-Location $Root
+& $Cargo run --release --bin make-icons | Out-Null
+Pop-Location
+
 $setup = Join-Path $Installer "target\release\flowget-setup.exe"
 $out = Join-Path $Root "FlowGet-Setup.exe"
 Copy-Item $setup $out -Force
