@@ -85,6 +85,39 @@ jobs:
       - name: Build installer
         run: cargo build --release --manifest-path installer/Cargo.toml
 
+  # The style of the code is not a matter of taste once more than one person
+  # touches it: a line over the width of `rustfmt.toml` is a diff nobody can
+  # read. `cargo fmt --check` holds the tree to the file it was formatted with.
+  style:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: The tree is formatted
+        run: cargo fmt --all --check
+
+  # Clippy is advisory for now (`continue-on-error`): the tree has never been
+  # through it, and the warnings it finds are cleaned in their own pull
+  # requests. The day the list is empty, the flag goes away.
+  clippy:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
   extension:
     runs-on: ubuntu-latest
     steps:

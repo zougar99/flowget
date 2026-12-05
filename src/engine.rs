@@ -2479,6 +2479,10 @@ fn merge_parts_hashed(
         }
     }
     let _ = output.flush();
+    // The bytes must be on the disk before the file is given the final name:
+    // a power cut after the rename would otherwise leave a "finished" file of
+    // zeroes, with nothing to re-download because the parts were removed.
+    let _ = output.sync_all();
     drop(output);
     // A piece that is short (a killed worker, a full disk, a virus scanner)
     // must never be reported as a finished file.
@@ -2789,8 +2793,38 @@ fn run_single(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
     }
 
     let _ = file.flush();
+    // The bytes must be on the disk before the row says Complete: a power cut
+    // after the last write would leave a file that looks finished and is not.
+    let synced = file.sync_all();
     if total == 0 {
         total = downloaded;
+    }
+    // The server promised more than it sent: the connection was cut, and a
+    // short file must never be reported as a finished one.
+    if total > 0 && downloaded < total {
+        update_live(rt, |p| {
+            p.downloaded = downloaded;
+            p.total = total;
+            p.speed = 0.0;
+            p.status = LiveStatus::Error;
+            p.error = Some(format!(
+                "the download stopped short ({} of {total} bytes)",
+                downloaded
+            ));
+            p.connections = 1;
+        });
+        return;
+    }
+    if let Err(err) = synced {
+        update_live(rt, |p| {
+            p.downloaded = downloaded;
+            p.total = total;
+            p.speed = 0.0;
+            p.status = LiveStatus::Error;
+            p.error = Some(format!("the file could not be written to the disk: {err}"));
+            p.connections = 1;
+        });
+        return;
     }
     // `finalize` empties the hasher, so it is taken once, outside the closure.
     let fingerprint = hashing.then(|| {
@@ -4976,5 +5010,49 @@ mod tests {
         );
         assert_eq!(parse_http_date("not a date"), None);
         assert_eq!(parse_http_date(""), None);
+    }
+
+    /// A server that promises a whole file and sends only half of it (a cut
+    /// connection, a flaky CDN edge) must never give a "Complete" file: the
+    /// single-connection path compares what arrived with what was promised.
+    #[test]
+    fn a_cut_single_connection_is_an_error_not_a_finished_file() {
+        let body = sample_bytes(256 * 1024);
+        let sent = body[..body.len() / 2].to_vec();
+        let promised = body.len();
+        let server = TestServer::start(move |_path, _headers, stream| {
+            // `Content-Length` promises the whole file; only half of it
+            // follows before the connection is closed.
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {promised}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&sent);
+            let _ = stream.flush();
+        });
+        let dir = test_dir("cut-single");
+        let task = task_in(&dir, server.url("/cut.bin"));
+        let (rt, handle) = spawn(
+            task.clone(),
+            EngineOptions {
+                connections: 1,
+                ..Default::default()
+            },
+        );
+        let live = wait_done(&rt, 30);
+        let _ = handle.join();
+        assert_eq!(
+            live.status,
+            LiveStatus::Error,
+            "a short file is an error, got {:?} ({} of {:?})",
+            live.status,
+            live.downloaded,
+            live.total
+        );
+        assert!(
+            live.error.unwrap_or_default().contains("stopped short"),
+            "the error says what happened"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -2746,8 +2746,13 @@ impl FlowGetApp {
             if let Some(rt) = &row.rt {
                 rt.request_cancel();
             }
+            // The cancel is a request, not a fact: the worker may still be
+            // writing its `.part` when the row is gone. Dropping the handle
+            // would detach it, and a new row with the same name could then
+            // write over the same piece. Reap it off the UI thread instead
+            // (P0-3 of REVIEW.md).
             if let Some(handle) = row.handle {
-                drop(handle);
+                self.reap.push(handle);
             }
             self.selection.retain(|chosen| *chosen != id);
             if self.select_anchor == Some(id) {

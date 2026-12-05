@@ -59,6 +59,14 @@ jobs:
           }
           Write-Host "FlowGet $version"
 
+      # A tag must never ship code the tests have not seen: the tests run here
+      # before anything is built, and a failure stops the release.
+      - name: Test before anything is built
+        shell: pwsh
+        run: |
+          cargo test --all-targets --message-format=short
+          if ($LASTEXITCODE -ne 0) { throw "cargo test failed: the release is stopped" }
+
       - name: Build the app and the icons
         shell: pwsh
         run: |
