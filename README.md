@@ -248,7 +248,8 @@ and the app takes it on its next start.
 | `src/hls.rs` | the `.m3u8` reader (segments, key, IV, map, byte ranges) |
 | `src/model.rs` | the download, the settings, the statistics, the state file |
 | `src/logo.rs` | the mark, drawn once for every size |
-| `src/design.rs` | the design layer: motion, the spectrum of the pieces, the sparkline |
+| `src/design.rs` | the design layer: the six accents, the motion scale, the spectrum of the pieces, the sparkline |
+| `src/power.rs` | sleep, shutdown and lock, the three calls of the post-action |
 | `src/native_host.rs`, `src/inbox.rs`, `src/ws.rs` | the browser bridge (host, inbox, optional WebSocket) |
 | `src/api.rs`, `src/cli.rs` | the local HTTP API and the command line |
 | `src/media_merge.rs`, `src/torrent.rs` | ffmpeg merge and torrent handoff |

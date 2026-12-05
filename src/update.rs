@@ -184,6 +184,65 @@ pub fn open_url(url: &str) -> Result<(), String> {
     }
 }
 
+/// Opens a file with the program Windows associates with it.
+pub fn open_path(path: &str) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("the file has no path".to_string());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", path])
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Opens a folder in Explorer (a folder, not a file: no program is run).
+pub fn open_folder(path: &str) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("the file has no folder".to_string());
+    }
+    let folder = std::path::Path::new(path);
+    let folder = if folder.is_dir() {
+        folder.to_path_buf()
+    } else {
+        folder
+            .parent()
+            .map(|parent| parent.to_path_buf())
+            .unwrap_or_else(|| folder.to_path_buf())
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer")
+            .arg(folder)
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(folder)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
 /// The note shown in the app after a check.
 pub fn note_for(current: &str, release: &Release) -> String {
     if is_newer(current, &release.version) {

@@ -54,6 +54,41 @@ pub fn logo_rgba(size: u32) -> Vec<u8> {
     pixels
 }
 
+/// The mark while something is downloading: the same badge, with a thin
+/// band of the spectrum under it.
+///
+/// Prism swaps its tray icon when a download starts (`app/src-tauri/src/
+/// tray.rs:73`); a 16-pixel icon cannot show a progress ring, so it shows the
+/// part of the work that matters — the app is *doing* something. The band is
+/// one pixel of violet-to-cyan, which is all that survives the size.
+pub fn logo_rgba_busy(size: u32) -> Vec<u8> {
+    let mut pixels = logo_rgba(size);
+    let size = size.max(4) as f32;
+    // The band sits at 84 % of the height, two pixels tall at 32.
+    let top = (size * 0.84).round() as u32;
+    let height = ((size / 16.0).round() as u32).max(1);
+    for y in top..(top + height).min(size as u32) {
+        let t = y as f32 / size;
+        for x in 0..size as u32 {
+            let u = x as f32 / size;
+            // The spectrum, dark theme, sampled left to right.
+            let r = (0x8B as f32 + (0xFF - 0x8B) as f32 * u) as u8;
+            let g = (0x7B as f32 + (0x7F - 0x7B) as f32 * u) as u8;
+            let b = (0xFF as f32 + (0x8F - 0xFF) as f32 * u) as u8;
+            let index = ((y * size as u32 + x) * 4) as usize;
+            // Only where the badge is: the band follows its edge.
+            let inside = (u > 0.06 && u < 0.94 && t > 0.80).then_some(());
+            if inside.is_some() && pixels[index + 3] > 0 {
+                pixels[index] = r;
+                pixels[index + 1] = g;
+                pixels[index + 2] = b;
+                pixels[index + 3] = 255;
+            }
+        }
+    }
+    pixels
+}
+
 /// The colour of the badge at a point of the square.
 fn gradient(x: f32, y: f32) -> [u8; 3] {
     let t = ((x + y) / 2.0).clamp(0.0, 1.0);

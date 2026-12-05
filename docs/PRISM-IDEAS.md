@@ -21,14 +21,17 @@
 |---|---|---|---|---|
 | 1 | **Spectrum dyal l-connections** (kol connection = loun) | `Visuals.tsx` FileMap | ✅ mktoub | 👁️ l-7arf l-bas `IDM` |
 | 2 | **Shimmer + pulse + speed graph m9addin** (haraka, machi ra9s) | `base.css` keyframes + `SpeedChart` | ✅ mktoub | 👁️ l-app katb9a 7ayya |
-| 3 | **Density + reduce motion + accent** f Preferences | `SettingsSheet.tsx` | ⏳ 1 jour | 🎛️ l-user kaykhtar |
+| 3 | **Density + reduce motion + accent** f Preferences | `SettingsSheet.tsx` | ✅ mktoub | 🎛️ l-user kaykhtar |
 | 4 | **Sounds** (11 l-completion + failed + queue) | `sound.rs` (Rust!) | ⏳ 4h | 🔊 l-7ass l-yam |
-| 5 | **Mini window** (always-on-top, 360×220) | `MiniWindow.tsx` | ⏳ 1–2 jours | 🪟 l-khedma bla ma t7al |
-| 6 | **Hover actions + click-select** f l-lista | `DownloadTable.tsx` | ⏳ 1 jour | 🖱️ s3a dyal l-yedd |
+| 5 | **Mini window** (always-on-top, 360×220) | `MiniWindow.tsx` | ✅ mktoub | 🪟 l-khedma bla ma t7al |
+| 6 | **Hover actions + click-select** f l-lista | `DownloadTable.tsx` | ✅ mktoub | 🖱️ s3a dyal l-yedd |
 | 7 | **FileMap b width** = byte range, machi blocks | `Visuals.tsx` | ✅ mktoub | 📊 l-'engineering' look |
-| 8 | **Post-action** (shutdown/sleep w countdown) | `PostActionBanner.tsx` | ⏳ 3h | 🛌 l-yam l-khdam |
-| 9 | **Tray menu 7aqiqi** (6 entrées) | `tray.rs` | ⏳ 2h | 🧲 l-7ayt |
-| 10 | **Onboarding 4 khatwat + empty state** | `Onboarding.tsx` | ⏳ 1 jour | 🎓 l-user jdid |
+| 8 | **Post-action** (shutdown/sleep w countdown) | `PostActionBanner.tsx` | ✅ mktoub | 🛌 l-yam l-khdam |
+| 9 | **Tray menu 7aqiqi** (6 entrées) | `tray.rs` | ✅ mktoub | 🧲 l-7ayt |
+| 10 | **Onboarding 4 khatwat + empty state** | `Onboarding.tsx` | ✅ mktoub | 🎓 l-user jdid |
+
+**L-marhala B–E dyal §7 t-kemmlet** f had l-branch (chouf §12). Li baqi: l-aṣwāt (4),
+l-afkar dyal l-engine (5.1/5.2), w l-widgets l-sghar dyal §4.
 
 W 7aja mn l-**engine** (machi UI) 3ndha l-a9wa impact 3la l-perspectif dyal IDM — chouf qism 7:
 **dynamic segmentation** (connection kat-3awd tqsem l-akbar piece f n-noss) + **per-host connection cap**.
@@ -967,3 +970,53 @@ L-3ada l-wa7ida: **fikra bla code = 0**. Kolchi f had l-waraqa 3ndo blassa m7dda
 Had l-waraqa hiya l-jiha l-**UI** dyal l-moqarana. L-jiha l-**engine** (checksum bla flag,
 `Digest` dyal RFC 3230, `--remote-time`, l-roadmap dyal l-mirroirs w `--netrc`) mktouba f
 `docs/ARIA2-IDEAS.md` — 3ndha nafs l-format: file:line + chno kayn + chno mazal.
+
+
+---
+
+## 12. ✅ Li t-zad men be3d (l-marhala B → E)
+
+Had l-qism kay-jma3 chno t7at mn §0 w §3–§4 f nafs l-branch, b l-file:line.
+
+### 12.1 L-akhbar l-kbira (fikra 3)
+
+| Chno | Fin | Kifach |
+|---|---|---|
+| **Accent** (6 presets dyal Prism) | `design.rs` §0 `ACCENTS`, `accent()`, `set_accent()`; `app.rs` `accent()`, `sync_design()` | l-painters kaml kayqraw `design::accent()` (kan `const ACCENT`), donc l-loun kaytbddel bla ma t3awd t7ell |
+| **Density** (58 / 40 px) | `model.rs` `Density`, `app.rs` `row_height()` + `set_row_height()`, `draw_download_row` | compact: satr wa7ed, icon 20 px, bla map dyal l-pieces |
+| **Motion** (Full/Reduced/Off) | `model.rs` `MotionPref`, `design.rs` `set_motion()`/`motion_loops()`/`motion_transitions()` | Reduced: shimmer/pulse/burst kayw9fo, l-ma3loma kat-b9a (progress kat-tbddel) |
+| **Zoom** Ctrl +/−/0 | `app.rs` `zoom_step`, `ctx.set_zoom_factor` | 80 % … 200 % |
+| **Page "Appearance"** | `app.rs` `PrefTab::Appearance` (7 tabs daba) | l-accent, density, motion, zoom, mini, always-on-top, post-action |
+
+### 12.2 L-windows
+
+| Chno | Fin | Kifach |
+|---|---|---|
+| **Post-action + countdown** | `power.rs`, `app.rs` `tick_post_action()`, `draw_post_banner()` | Shutdown / Sleep / Lock / Close; banner 3ndo `Cancel`; 0 s = direct |
+| **Toasts** (stack dyal 3) | `app.rs` `Toast`, `draw_toasts()`, `run_toast_action()` | `egui::Area` f `Order::Foreground` (machi painter: khass click); pop in 0.2 s |
+| **Mini window** 360×220 | `app.rs` `draw_mini()`, `draw_mini_body()`, `MiniSnapshot` | `show_viewport_deferred` + `Arc<Mutex<..>>` (l-closure khass `Send + Sync`) |
+| **Onboarding 4 khatwat** | `app.rs` `draw_onboarding()`, `finish_onboarding()` | marra wa7da (`onboarding_done`), w t3awd mn Help |
+
+### 12.3 L-lista (fikra 6)
+
+- `selection: Vec<u64>` + `select_anchor` bdel `selected: Option<u64>`; `select_click()` (pure, m-testiya).
+- Ctrl klik = zid/7iyyed, Shift klik = range, drag 3la l-rows = selection.
+- Checkbox f kol row (katb9a melli t-hover wla melli m-khtara), `Ctrl+A`, `Ctrl+C` (links), `Esc`.
+- Toolbar: Start/Pause/Remove kay-khdmo 3la **kol** l-selection; `RemoveSelected` b >1 kay7ell `draw_remove_many_dialog`.
+
+### 12.4 L-tray (fikra 9)
+
+`init_tray()` daba fih: Show, Add URL…, Pause all, Resume all, Speed limiter (CheckMenuItem), Mini window (CheckMenuItem), Quit.
+L-icon kaytbddel (band dyal l-spectrum melli kayn download: `logo_rgba_busy`), w l-tooltip kan déjà kaytbddel.
+
+### 12.5 Widgets (§4)
+
+`Ctrl+K` l-search, tooltip 3ndo l-kbd (`shortcut_of`), status bar 3ndha l-free space (`free_space`),
+y-labels + dot dyal l-akhir f l-speed card (`design::paint_glass_rim` 3la l-cards), empty state 3ndo "Clear the search".
+
+### 12.6 Li baqi (b tartib l-impact)
+
+1. **Sounds** (fikra 4) — `PlaySoundW` + `assets/sounds/` (khass l-licence, chouf §8). ~4h.
+2. **Dynamic segmentation + per-host cap** (§5.1, §5.2) — hadi engine, machi UI, w hiya l-'IDM level'. 3–5 jours.
+3. **L-lanes dyal l-connections** f `draw_transfer_window` (l-kode f §9.2) — 2h.
+4. L-widgets l-baqyin: slider b gradient (15), speed menu f l-status bar (16), whats-new (21), chart tooltip (22).

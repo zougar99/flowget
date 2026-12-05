@@ -3,21 +3,115 @@
 //!
 //! Prism (github.com/FortoGraphy/prism-download-manager) keeps its look in
 //! `app/src/design/tokens.css`: a 4 px grid, a five-step motion scale, three
-//! easings and an eight-colour "prism spectrum" that is used for the
-//! connections only. egui has no CSS, so the same numbers live here as Rust
-//! constants, and every animation is a pure function of `time`: the frame asks
-//! for the value at `t`. Nothing is stored, nothing is ticked, and the window
-//! already repaints while a download runs (`ctx.request_repaint()` in
-//! `FlowGetApp::update`), so the animations cost no timer of their own.
+//! easings, six accent presets and an eight-colour "prism spectrum" that is
+//! used for the connections only. egui has no CSS, so the same numbers live
+//! here as Rust constants, and every animation is a pure function of `time`:
+//! the frame asks for the value at `t`. Nothing is stored, nothing is ticked,
+//! and the window already repaints while a download runs
+//! (`ctx.request_repaint()` in `FlowGetApp::update`), so the animations cost no
+//! timer of their own.
+//!
+//! `design.rs` was the first quarter of the port; the rest of Prism's design
+//! system lives where it is used, because in egui a widget *is* the code that
+//! paints it: the toasts and the welcome are in `app.rs` next to the windows,
+//! the mini window is a second viewport (`draw_mini`), and the power calls are
+//! in `power.rs`. What stayed here is what more than one painter asks for.
 //!
 //! The three rules of the palette, taken from `docs/design-system.md`:
 //!   1. the accent is for what is *happening*; a finished file is calm;
 //!   2. the spectrum is for *connections* — never for a button, a label or a
 //!      status;
 //!   3. a status is always told by colour **and** text, never by colour alone.
+//!
+//! The user chooses three of these: the **accent** (six presets, `tokens.css`
+//! §accents), the **motion** (full / reduced / off) and the **density** of the
+//! list. The first two live here, because they are the same decision for every
+//! painter: `design::accent()`, and `design::motion()` which shuts the loops
+//! down without touching the values.
 #![allow(dead_code)]
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
+use std::sync::atomic::{AtomicU8, Ordering};
+
+// ---------------------------------------------------------------------------
+// 0. The three choices of the window
+// ---------------------------------------------------------------------------
+
+/// The six accents of Prism (`tokens.css` §1.2, "Prism spectrum" presets).
+/// The first one is FlowGet's own indigo; the other five are the ones Prism
+/// offers in Settings → Appearance.
+pub const ACCENTS: [Color32; 6] = [
+    Color32::from_rgb(0x4F, 0x46, 0xE5), // indigo (FlowGet's)
+    Color32::from_rgb(0x8B, 0x7B, 0xFF), // violet
+    Color32::from_rgb(0x46, 0xA8, 0xFF), // blue
+    Color32::from_rgb(0x2F, 0xCB, 0xE6), // cyan
+    Color32::from_rgb(0x2E, 0xD3, 0xA9), // teal
+    Color32::from_rgb(0xFF, 0x7F, 0x8F), // rose
+];
+
+static ACCENT_INDEX: AtomicU8 = AtomicU8::new(0);
+
+/// The accent that is in force now: what is *happening* (a running download,
+/// the chosen row, the primary button). The status colours never come from
+/// here — a finished file stays green whatever the accent is.
+pub fn accent() -> Color32 {
+    ACCENTS[(ACCENT_INDEX.load(Ordering::Relaxed) as usize) % ACCENTS.len()]
+}
+
+/// Registers the accent picked in Preferences. Called once per frame by the
+/// window, like [`set_motion`], so a change is seen by the next painter.
+pub fn set_accent(index: u8) {
+    ACCENT_INDEX.store(index % ACCENTS.len() as u8, Ordering::Relaxed);
+}
+
+/// A darker accent for text on a white card, and a paler one for a tint on a
+/// dark one — the pairs Prism derives with `color-mix()`.
+pub fn accent_deep() -> Color32 {
+    let base = accent();
+    if dark() {
+        mix(base, Color32::WHITE, 0.30)
+    } else {
+        mix(base, Color32::BLACK, 0.32)
+    }
+}
+
+/// The soft accent: the fill of the chosen row.
+pub fn accent_soft() -> Color32 {
+    let base = accent();
+    if dark() {
+        mix(Color32::from_rgb(0x1A, 0x1E, 0x27), base, 0.22)
+    } else {
+        mix(Color32::WHITE, base, 0.08)
+    }
+}
+
+static DARK: AtomicU8 = AtomicU8::new(0);
+/// 0 = full, 1 = reduced, 2 = off (the numbers of `MotionPref`).
+static MOTION: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_dark(dark_theme: bool) {
+    DARK.store(u8::from(dark_theme), Ordering::Relaxed);
+}
+
+pub fn dark() -> bool {
+    DARK.load(Ordering::Relaxed) != 0
+}
+
+/// Registers the motion setting (`MotionPref::Full` = 0, `Reduced` = 1,
+/// `Off` = 2). Every painter below asks this instead of being passed a flag.
+pub fn set_motion(level: u8) {
+    MOTION.store(level.min(2), Ordering::Relaxed);
+}
+
+/// True while the repeating decorations may run.
+pub fn motion_loops() -> bool {
+    MOTION.load(Ordering::Relaxed) == 0
+}
+
+/// True while a value may travel to its new place (toggles, entrances).
+pub fn motion_transitions() -> bool {
+    MOTION.load(Ordering::Relaxed) < 2
+}
 
 // ---------------------------------------------------------------------------
 // 1. Motion — `tokens.css` §motion
@@ -86,13 +180,19 @@ pub fn ease(curve: Ease, t: f32) -> f32 {
 /// `egui::Context::animate_value_with_time`, wrapped so the call sites name the
 /// curve and the duration they mean).
 pub fn animated(ctx: &egui::Context, id: impl std::hash::Hash, target: f32, secs: f32) -> f32 {
+    if !motion_transitions() {
+        // "Off" means the value is what it is: no tween, no frame asked for.
+        return target;
+    }
     ctx.animate_value_with_time(egui::Id::new(id), target, secs)
 }
 
 /// 0…1, looping every `period` seconds, eased: the phase of a shimmer or a
 /// breathing dot.
 pub fn looped(time: f32, period: f32, ease: Ease) -> f32 {
-    if period <= 0.0 {
+    if period <= 0.0 || !motion_loops() {
+        // With the motion reduced or off a "loop" sits at its start: the
+        // shimmer band stays at the left edge, the pulse stops breathing.
         return 0.0;
     }
     ease.at((time / period).rem_euclid(1.0))
@@ -332,6 +432,11 @@ pub fn paint_glass_rim(painter: &egui::Painter, rect: Rect, radius: f32, dark: b
 /// the inner part is covered by the file tile the caller paints on top, so only
 /// the glow shows. `time` is `ctx.input(|i| i.time)`.
 pub fn paint_burst(painter: &egui::Painter, center: Pos2, radius: f32, time: f32) {
+    // The burst is the one decoration that may be hidden completely: the row
+    // already says "Complete" in words.
+    if !motion_loops() {
+        return;
+    }
     let breathe = 0.72 + 0.28 * ((time * std::f32::consts::TAU / PULSE).sin() * 0.5 + 0.5);
     let sweep = time * 0.35;
     const ARC: usize = 8;
@@ -357,6 +462,58 @@ pub fn paint_burst(painter: &egui::Painter, center: Pos2, radius: f32, time: f32
         radius * 1.06,
         Color32::from_rgba_unmultiplied(139, 123, 255, (16.0 * breathe) as u8),
     );
+}
+
+// ---------------------------------------------------------------------------
+// 5b. A slider with a painted track — `components.css` `.slider`
+// ---------------------------------------------------------------------------
+
+/// The height of the track of a slider, and of its thumb.
+pub const SLIDER_TRACK: f32 = 4.0;
+pub const SLIDER_THUMB: f32 = 14.0;
+
+/// Draws the track of a slider from `fraction` (0…1), with the accent on the
+/// filled part.
+///
+/// egui's own `Slider` paints its track with the widget visuals, which are the
+/// same grey for every accent; Prism's `.slider` fills the left part with the
+/// accent and leaves a 4 px track under it. This is the painting, not the
+/// widget: the caller keeps using `egui::Slider` for the drag and calls this
+/// only to replace the look (see `mix` for the gradient).
+pub fn paint_slider_track(painter: &egui::Painter, rect: Rect, fraction: f32, dark: bool) {
+    let fraction = fraction.clamp(0.0, 1.0);
+    let track = Rect::from_center_size(
+        rect.center(),
+        Vec2::new(rect.width(), SLIDER_TRACK),
+    );
+    let empty = if dark {
+        Color32::from_rgb(0x2E, 0x33, 0x3D)
+    } else {
+        Color32::from_rgb(0xDF, 0xE5, 0xED)
+    };
+    painter.rect_filled(track, SLIDER_TRACK / 2.0, empty);
+    if fraction > 0.0 {
+        // The filled part runs from the accent to a lighter mix of it: the
+        // same "one beam" idea as the spectrum, in one hue.
+        let filled = Rect::from_min_size(
+            track.min,
+            Vec2::new((track.width() * fraction).max(SLIDER_TRACK), SLIDER_TRACK),
+        );
+        painter.rect_filled(filled, SLIDER_TRACK / 2.0, accent());
+        let tip = Rect::from_min_size(
+            egui::pos2(filled.right() - 18.0, filled.top()),
+            Vec2::new(18.0, filled.height()),
+        )
+        .intersect(filled);
+        if tip.width() > 1.0 {
+            painter.rect_filled(tip, SLIDER_TRACK / 2.0, mix(accent(), Color32::WHITE, 0.35));
+        }
+    }
+    // The thumb: a white disc with the accent ring, the way Prism's is drawn.
+    let x = track.left() + track.width() * fraction;
+    let center = egui::pos2(x, track.center().y);
+    painter.circle_filled(center, SLIDER_THUMB / 2.0, Color32::WHITE);
+    painter.circle_stroke(center, SLIDER_THUMB / 2.0, Stroke::new(2.0_f32, accent()));
 }
 
 // ---------------------------------------------------------------------------
@@ -386,6 +543,9 @@ pub fn segment_block(width: f32, count: usize) -> f32 {
 pub fn shimmer_rect(filled: Rect, time: f32) -> Rect {
     // A band 60 % of the bar wide, at least 18 px, so a 12 px mini bar still
     // has a band (Prism's is a 40 % band with a 2 px minimum).
+    if !motion_loops() {
+        return Rect::NOTHING;
+    }
     let span = (filled.width() * 0.6).max(18.0);
     let travel = filled.width() + span * 2.0;
     let x = filled.left() - span + travel * looped(time, SHIMMER, Ease::InOut);
@@ -399,6 +559,11 @@ pub fn shimmer_rect(filled: Rect, time: f32) -> Rect {
 /// The rect of the "pulse" of a download that has not received its first byte
 /// yet: the bar breathes instead of showing 0 % forever.
 pub fn pulse_amount(time: f32) -> f32 {
+    if !motion_loops() {
+        // A steady half-lit bar: the state is still visible, it just does not
+        // breathe.
+        return 0.5;
+    }
     (time * std::f32::consts::TAU / PULSE).sin() * 0.5 + 0.5
 }
 
@@ -470,6 +635,8 @@ mod tests {
 
     #[test]
     fn the_shimmer_stays_inside_the_filled_part() {
+        // The tests of one binary share the statics: put the loops back on.
+        set_motion(0);
         let filled = Rect::from_min_size(egui::pos2(10.0, 0.0), Vec2::new(80.0, 8.0));
         for step in 0..40 {
             let time = step as f32 * 0.11;
@@ -477,6 +644,35 @@ mod tests {
             assert!(band.left() >= filled.left() - 0.01);
             assert!(band.right() <= filled.right() + 0.01);
         }
+    }
+
+    #[test]
+    fn a_reduced_motion_switch_stops_the_loops() {
+        // The tests run in one process: put the switch back before leaving.
+        set_motion(2);
+        assert!(!motion_loops());
+        assert!(shimmer_rect(
+            Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(60.0, 6.0)),
+            1.0
+        )
+        .is_nothing());
+        assert_eq!(pulse_amount(1.0), 0.5);
+        set_motion(0);
+        assert!(motion_loops());
+        assert!(!shimmer_rect(
+            Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(60.0, 6.0)),
+            1.0
+        )
+        .is_nothing());
+    }
+
+    #[test]
+    fn the_accent_is_one_of_the_six_presets() {
+        for index in 0..12u8 {
+            set_accent(index);
+            assert!(ACCENTS.contains(&accent()), "index {index} wraps into the list");
+        }
+        set_accent(0);
     }
 
     #[test]
