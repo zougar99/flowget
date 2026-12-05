@@ -180,6 +180,7 @@ pub fn downloads_from_browser(
             referrer: String::new(),
             user_agent: String::new(),
             auth: String::new(),
+            proxy: String::new(),
         });
     }
     out

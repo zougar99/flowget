@@ -3511,6 +3511,58 @@ mod tests {
     }
 
     #[test]
+    fn a_download_can_go_through_its_own_proxy() {
+        // The proxy answers every request itself: the host of the address does
+        // not exist, so the bytes can only arrive through it.
+        let body = sample_bytes(300 * 1024);
+        let served = body.clone();
+        let seen = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_for_server = seen.clone();
+        let server = TestServer::start(move |path, headers, stream| {
+            seen_for_server
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(path.to_string());
+            match range_of(headers, served.len()) {
+                Some((start, end)) => respond(
+                    stream,
+                    "206 Partial Content",
+                    &[("Content-Range", format!("bytes {start}-{end}/{}", served.len()))],
+                    &served[start..=end],
+                ),
+                None => respond(stream, "200 OK", &[], &served),
+            }
+        });
+        let dir = test_dir("proxy");
+        let task = task_in(&dir, "http://flowget.invalid/file.bin".to_string());
+        let (rt, handle) = spawn(
+            task.clone(),
+            EngineOptions {
+                connections: 1,
+                profile: RequestProfile {
+                    proxy: server.address(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let live = wait_done(&rt, 20);
+        let _ = handle.join();
+        assert_eq!(live.status, LiveStatus::Complete, "{:?}", live.error);
+        assert_eq!(fs::read(task.path()).expect("the file"), body);
+        // A proxy for a plain address receives the whole address in the
+        // request line, which proves the request went to it.
+        let requests = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(
+            requests
+                .iter()
+                .any(|line| line.starts_with("http://flowget.invalid/")),
+            "the request reached the proxy: {requests:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_regenerated_file_is_not_resumed() {        let meta = PartMeta {
             url: "https://a.test/f.bin".to_string(),
             total: 10,
@@ -3687,6 +3739,11 @@ mod tests {
 
         fn url(&self, path: &str) -> String {
             format!("http://127.0.0.1:{}{}", self.port, path)
+        }
+
+        /// The `host:port` of the server, the way a proxy is written.
+        fn address(&self) -> String {
+            format!("127.0.0.1:{}", self.port)
         }
     }
 

@@ -616,6 +616,9 @@ struct FileInfoForm {
     cookies: String,
     /// The login of the site ("user:password"), sent as a Basic header.
     auth: String,
+    /// The proxy of this download ("host:port"). Empty means the one of the
+    /// settings.
+    proxy: String,
     /// The name of the file is built from this template.
     name_template: String,
     /// The other addresses of the same file (the mirrors).
@@ -653,6 +656,7 @@ impl Default for FileInfoForm {
             scheduled_at: None,
             cookies: String::new(),
             auth: String::new(),
+            proxy: String::new(),
             name_template: String::new(),
             mirrors: String::new(),
             tab: FileInfoTab::File,
@@ -697,6 +701,7 @@ impl FileInfoForm {
             scheduled_at: d.scheduled_at,
             cookies: d.cookies.clone(),
             auth: d.auth.clone(),
+            proxy: d.proxy.clone(),
             name_template: d.name_template.clone(),
             mirrors: d.mirrors.join("\n"),
             tab: FileInfoTab::File,
@@ -1127,6 +1132,8 @@ struct AddOverrides {
     user_agent: Option<String>,
     /// The login of the site ("user:password"), when the address was given one.
     auth: Option<String>,
+    /// The proxy of the download ("host:port"), when a command gave one.
+    proxy: Option<String>,
 }
 
 impl FlowGetApp {
@@ -1723,7 +1730,12 @@ impl FlowGetApp {
                     task.user_agent.clone()
                 },
                 cookies: task.cookies.clone(),
-                proxy: self.prefs.proxy.clone(),
+                // The proxy of the download wins over the one of the settings.
+                proxy: if task.proxy.trim().is_empty() {
+                    self.prefs.proxy.clone()
+                } else {
+                    task.proxy.clone()
+                },
                 auth: task.auth.clone(),
             },
             stop_at_bytes: task.stop_at_bytes,
@@ -2111,7 +2123,11 @@ impl FlowGetApp {
                 d.user_agent.clone()
             },
             cookies: d.cookies.clone(),
-            proxy: self.prefs.proxy.clone(),
+            proxy: if d.proxy.trim().is_empty() {
+                self.prefs.proxy.clone()
+            } else {
+                d.proxy.clone()
+            },
             auth: d.auth.clone(),
         }
     }
@@ -2389,6 +2405,8 @@ impl FlowGetApp {
             user_agent: overrides.user_agent.clone().unwrap_or_default(),
             // The login of a site, when a command gave one.
             auth: overrides.auth.clone().unwrap_or_default(),
+            // And its proxy, when the command asked for one.
+            proxy: overrides.proxy.clone().unwrap_or_default(),
             // Remember which name template was used for this download.
             name_template: self.prefs.name_template.clone(),
             ..Default::default()
@@ -3753,7 +3771,7 @@ impl FlowGetApp {
             .get("content_length")
             .and_then(|v| v.as_u64())
             .filter(|size| *size > 0);
-        let overrides = AddOverrides { folder, mirrors, category, custom_category, queue, cookies, referrer: None, total_bytes, user_agent: None, auth: None };
+        let overrides = AddOverrides { folder, mirrors, category, custom_category, queue, cookies, referrer: None, total_bytes, user_agent: None, auth: None, proxy: None };
         let mut overrides = overrides;
         // The browser that captured the link: its user agent is sent with the
         // request, so a site that only answers to that browser still answers.
@@ -3767,6 +3785,11 @@ impl FlowGetApp {
             .str_field("auth")
             .map(str::trim)
             .filter(|login| !login.is_empty())
+            .map(str::to_string);
+        overrides.proxy = request
+            .str_field("proxy")
+            .map(str::trim)
+            .filter(|proxy| !proxy.is_empty())
             .map(str::to_string);
         match self.add_link(&url, &filename, &referrer, &capture_id, ask, overrides) {
             Ok(id) => {
@@ -7206,6 +7229,17 @@ impl FlowGetApp {
                             );
                             ui.end_row();
 
+                            // --- the proxy of this download -------------------
+                            ui.label(
+                                RichText::new("Proxy").size(11.0).color(muted_color()),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.proxy)
+                                    .hint_text("host:port (empty = the one of the settings)")
+                                    .desired_width(330.0),
+                            );
+                            ui.end_row();
+
                             // --- the name of the file ---------------------------
                             ui.label(
                                 RichText::new("Name template").size(11.0).color(muted_color()),
@@ -7439,6 +7473,7 @@ impl FlowGetApp {
             row.d.scheduled_at = form.scheduled_at;
             row.d.cookies = form.cookies.trim().to_string();
     row.d.auth = form.auth.trim().to_string();
+    row.d.proxy = form.proxy.trim().to_string();
             row.d.name_template = form.name_template.trim().to_string();
             // The other addresses of the same file (the mirrors).
             row.d.mirrors = form

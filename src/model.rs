@@ -375,6 +375,10 @@ pub struct Download {
     /// The login of the site ("user:password"), sent as a Basic header.
     #[serde(default)]
     pub auth: String,
+    /// The proxy of this download ("host:port"). Empty means "the one of the
+    /// settings".
+    #[serde(default)]
+    pub proxy: String,
 }
 
 impl Download {
