@@ -21,6 +21,7 @@ fn main() {
     let mut portable = false;
     let mut ws_enabled = false;
     let mut theme: Option<flowget::model::Theme> = None;
+    let mut locale: Option<flowget::i18n::Locale> = None;
     let mut api_port: u16 = api::API_PORT;
     let args: Vec<String> = std::env::args().collect();
 
@@ -45,6 +46,19 @@ fn main() {
                 }
             }
             "--demo" => demo = true,
+            "--locale" => {
+                // The language of the window for this run (screenshots).
+                if let Some(value) = args.get(index + 1) {
+                    locale = match value.to_ascii_lowercase().as_str() {
+                        "fr" => Some(flowget::i18n::Locale::Fr),
+                        "darija" => Some(flowget::i18n::Locale::Darija),
+                        "ar" => Some(flowget::i18n::Locale::Ar),
+                        "en" => Some(flowget::i18n::Locale::En),
+                        _ => locale,
+                    };
+                    index += 1;
+                }
+            }
             "--theme" => {
                 // Used by the screenshots and by anyone who wants one theme
                 // without opening Preferences.
@@ -253,6 +267,7 @@ fn main() {
                 api_rx,
                 ws_hub.clone(),
                 theme,
+                locale,
             )))
         }),
     ) {

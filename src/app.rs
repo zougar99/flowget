@@ -1144,6 +1144,8 @@ impl FlowGetApp {
         // A theme asked for on the command line (`--theme dark`), used by the
         // screenshots. It wins over the stored preference for this run.
         theme_override: Option<Theme>,
+        // A language asked for on the command line (`--locale ar`).
+        locale_override: Option<crate::i18n::Locale>,
     ) -> Self {
         let (rows, prefs, next_id, stats) = if demo {
             // The screenshots show a day of work.
@@ -1180,6 +1182,9 @@ impl FlowGetApp {
         let mut prefs = prefs;
         if let Some(theme) = theme_override {
             prefs.theme = theme;
+        }
+        if let Some(locale) = locale_override {
+            prefs.locale = locale;
         }
         let clipboard_monitor = prefs.clipboard_monitor;
         let close_to_tray = prefs.close_to_tray;
@@ -1473,6 +1478,11 @@ impl FlowGetApp {
     fn set_note(&mut self, text: impl Into<String>) {
         self.status_note = text.into();
         self.note_until = Some(Instant::now() + Duration::from_secs(7));
+    }
+
+    /// A piece of the window in the language of the user.
+    fn tr(&self, key: &'static str) -> &'static str {
+        self.prefs.locale.tr(key)
     }
 
     /// Adds a line to the activity centre (the newest first).
@@ -4036,6 +4046,7 @@ impl FlowGetApp {
 
     fn draw_menu(&mut self, ctx: &egui::Context) -> Option<Action> {
         let mut action = None;
+        let locale = self.prefs.locale;
         egui::TopBottomPanel::top("menu_bar")
             .frame(
                 egui::Frame::NONE
@@ -4044,72 +4055,75 @@ impl FlowGetApp {
             )
             .show(ctx, |ui| {
                 egui::menu::bar(ui, |ui| {
-                    ui.menu_button("File", |ui| {
-                        if ui.button("Add a download...").clicked() {
+                    ui.menu_button(locale.tr("menu_file"), |ui| {
+                        if ui.button(locale.tr("add_download")).clicked() {
                             action = Some(Action::AddUrl);
                             ui.close_menu();
                         }
                         ui.separator();
-                        if ui.button("Exit").clicked() {
+                        if ui.button(locale.tr("exit")).clicked() {
                             action = Some(Action::Quit);
                             ui.close_menu();
                         }
                     });
-                    ui.menu_button("Downloads", |ui| {
-                        if ui.button("Start / Resume").clicked() {
+                    ui.menu_button(locale.tr("downloads"), |ui| {
+                        if ui.button(locale.tr("start_resume")).clicked() {
                             action = Some(Action::StartSelected);
                             ui.close_menu();
                         }
-                        if ui.button("Pause").clicked() {
+                        if ui.button(locale.tr("pause")).clicked() {
                             action = Some(Action::PauseSelected);
                             ui.close_menu();
                         }
-                        if ui.button("File info...").clicked() {
+                        if ui.button(locale.tr("file_info")).clicked() {
                             action = Some(Action::FileInfo);
                             ui.close_menu();
                         }
-                        if ui.button("Remove...").clicked() {
+                        if ui.button(locale.tr("remove")).clicked() {
                             action = Some(Action::RemoveSelected);
                             ui.close_menu();
                         }
                         ui.separator();
-                        if ui.button("Start all").clicked() {
+                        if ui.button(locale.tr("start_all")).clicked() {
                             action = Some(Action::StartAll);
                             ui.close_menu();
                         }
-                        if ui.button("Pause all").clicked() {
+                        if ui.button(locale.tr("pause_all")).clicked() {
                             action = Some(Action::PauseAll);
                             ui.close_menu();
                         }
-                        if ui.button("Clear finished").clicked() {
+                        if ui.button(locale.tr("clear_finished")).clicked() {
                             action = Some(Action::RemoveFinished);
                             ui.close_menu();
                         }
                     });
-                    ui.menu_button("View", |ui| {
+                    ui.menu_button(locale.tr("menu_view"), |ui| {
                         if ui
-                            .selectable_label(self.filter == Filter::All, "All downloads")
+                            .selectable_label(self.filter == Filter::All, locale.tr("all_downloads"))
                             .clicked()
                         {
                             action = Some(Action::SetFilter(Filter::All));
                             ui.close_menu();
                         }
                         if ui
-                            .selectable_label(self.filter == Filter::Unfinished, "Unfinished")
+                            .selectable_label(
+                                self.filter == Filter::Unfinished,
+                                locale.tr("unfinished"),
+                            )
                             .clicked()
                         {
                             action = Some(Action::SetFilter(Filter::Unfinished));
                             ui.close_menu();
                         }
                         if ui
-                            .selectable_label(self.filter == Filter::Finished, "Finished")
+                            .selectable_label(self.filter == Filter::Finished, locale.tr("finished"))
                             .clicked()
                         {
                             action = Some(Action::SetFilter(Filter::Finished));
                             ui.close_menu();
                         }
                         if ui
-                            .selectable_label(self.filter == Filter::Queued, "Queued")
+                            .selectable_label(self.filter == Filter::Queued, locale.tr("queued"))
                             .clicked()
                         {
                             action = Some(Action::SetFilter(Filter::Queued));
@@ -4117,7 +4131,10 @@ impl FlowGetApp {
                         }
                         ui.separator();
                         ui.checkbox(&mut self.prefs.show_details, "Show details panel");
-                        ui.checkbox(&mut self.prefs.show_dashboard, "Show the activity dashboard");
+                        ui.checkbox(
+                            &mut self.prefs.show_dashboard,
+                            locale.tr("show_dashboard"),
+                        );
                     });
                     ui.menu_button("Options", |ui| {
                         if ui.button("Preferences...").clicked() {
@@ -4202,7 +4219,10 @@ impl FlowGetApp {
                     ui.add_space(10.0);
 
                     let add = egui::Button::new(
-                        RichText::new("＋  Add URL").size(12.5).strong().color(WHITE),
+                        RichText::new(format!("＋  {}", self.tr("add_url")))
+                            .size(12.5)
+                            .strong()
+                            .color(WHITE),
                     )
                     .min_size(Vec2::new(112.0, 36.0))
                     .corner_radius(9.0)
@@ -4215,31 +4235,31 @@ impl FlowGetApp {
                     // The actions of a download: only icons, with a tooltip, the
                     // way the toolbar of IDM is built (it leaves room for the
                     // rest of the window).
-                    if icon_tool_button(ui, ToolIcon::Play, "Start / resume", can_start) {
+                    if icon_tool_button(ui, ToolIcon::Play, self.tr("start_resume"), can_start) {
                         action = Some(Action::StartSelected);
                     }
-                    if icon_tool_button(ui, ToolIcon::Pause, "Pause", can_pause) {
+                    if icon_tool_button(ui, ToolIcon::Pause, self.tr("pause"), can_pause) {
                         action = Some(Action::PauseSelected);
                     }
-                    if icon_tool_button(ui, ToolIcon::Remove, "Remove from the list", can_remove) {
+                    if icon_tool_button(ui, ToolIcon::Remove, self.tr("remove"), can_remove) {
                         action = Some(Action::RemoveSelected);
                     }
                     ui.add_space(4.0);
                     vertical_separator(ui);
                     ui.add_space(4.0);
-                    if icon_tool_button(ui, ToolIcon::Gear, "Options", true) {
+                    if icon_tool_button(ui, ToolIcon::Gear, self.tr("preferences"), true) {
                         action = Some(Action::Options);
                     }
-                    if icon_tool_button(ui, ToolIcon::Globe, "Browser integration", true) {
+                    if icon_tool_button(ui, ToolIcon::Globe, self.tr("browser_integration"), true) {
                         action = Some(Action::Browser);
                     }
-                    if icon_tool_button(ui, ToolIcon::Clock, "Scheduler", true) {
+                    if icon_tool_button(ui, ToolIcon::Clock, self.tr("scheduler"), true) {
                         action = Some(Action::Scheduler);
                     }
-                    if icon_tool_button(ui, ToolIcon::Grabber, "Page Grabber", true) {
+                    if icon_tool_button(ui, ToolIcon::Grabber, self.tr("grabber"), true) {
                         action = Some(Action::Grabber);
                     }
-                    if icon_tool_button(ui, ToolIcon::Media, "Media Sniffer", true) {
+                    if icon_tool_button(ui, ToolIcon::Media, self.tr("media_sniffer"), true) {
                         action = Some(Action::MediaSniffer);
                     }
                     ui.add_space(4.0);
@@ -4249,7 +4269,7 @@ impl FlowGetApp {
                     if icon_tool_button(
                         ui,
                         ToolIcon::QueueStart,
-                        "Start the queue",
+                        self.tr("start_queue"),
                         self.count_for(Filter::Queued) > 0,
                     ) {
                         action = Some(Action::StartAll);
@@ -4257,7 +4277,7 @@ impl FlowGetApp {
                     if icon_tool_button(
                         ui,
                         ToolIcon::QueueStop,
-                        "Stop the queue",
+                        self.tr("stop_queue"),
                         self.active_count() > 0,
                     ) {
                         action = Some(Action::PauseAll);
@@ -4945,6 +4965,7 @@ impl FlowGetApp {
     }
 
     fn draw_status(&mut self, ctx: &egui::Context) {
+        let locale = self.prefs.locale;
         egui::TopBottomPanel::bottom("status_bar")
             .exact_height(28.0)
             .frame(egui::Frame::NONE.fill(status_bar_fill(self.prefs.theme)))
@@ -4969,26 +4990,37 @@ impl FlowGetApp {
                     self.status_note.clone()
                 } else if active > 0 {
                     format!(
-                        "Downloading {} file{}",
+                        "{} {} {}",
+                        locale.tr("downloading"),
                         active,
-                        if active == 1 { "" } else { "s" }
+                        if active == 1 { "file" } else { "files" }
                     )
                 } else {
-                    "Ready".to_string()
+                    locale.tr("ready").to_string()
                 };
                 let speed: f64 = self.rows.iter().map(|r| r.d.speed).sum();
-                let left = format!("{note}    |    {queued} queued");
+                let left = format!("{note}    |    {queued} {}", locale.tr("queued"));
                 // The limit that is in force now (the schedule of the clock
                 // can be the one that gives it).
                 let per_file = self.schedule_limit_kbps();
                 let limit = match (per_file, self.prefs.speed_limit_total_kbps) {
-                    (0, 0) => "no limit".to_string(),
-                    (per, 0) => format!("{} per file", format_speed(per as f64 * 1024.0)),
-                    (0, total) => format!("{} in total", format_speed(total as f64 * 1024.0)),
-                    (per, total) => format!(
-                        "{} per file / {} in total",
+                    (0, 0) => locale.tr("no_limit").to_string(),
+                    (per, 0) => format!(
+                        "{} {}",
                         format_speed(per as f64 * 1024.0),
-                        format_speed(total as f64 * 1024.0)
+                        locale.tr("per_file")
+                    ),
+                    (0, total) => format!(
+                        "{} {}",
+                        format_speed(total as f64 * 1024.0),
+                        locale.tr("in_total")
+                    ),
+                    (per, total) => format!(
+                        "{} {} / {} {}",
+                        format_speed(per as f64 * 1024.0),
+                        locale.tr("per_file"),
+                        format_speed(total as f64 * 1024.0),
+                        locale.tr("in_total")
                     ),
                 };
                 // The schedule of the clock is shown when it is on.
@@ -5000,9 +5032,10 @@ impl FlowGetApp {
                     limit
                 };
                 let right = format!(
-                    "{}     |     {} at a time     |     {}",
+                    "{}     |     {} {}     |     {}",
                     format_speed(speed),
                     self.prefs.max_concurrent,
+                    locale.tr("at_a_time"),
                     limit
                 );
                 painter.text(
@@ -5259,6 +5292,7 @@ impl FlowGetApp {
         let mut chosen = None;
         let mut new_queue = false;
         let mut new_queue_name = String::new();
+        let locale = self.prefs.locale;
         egui::SidePanel::left("categories_panel")
             .exact_width(216.0)
             .resizable(false)
@@ -5278,7 +5312,7 @@ impl FlowGetApp {
                 }
                 ui.add_space(12.0);
                 ui.label(
-                    RichText::new("CATEGORIES")
+                    RichText::new(locale.tr("categories").to_uppercase())
                         .size(9.5)
                         .strong()
                         .color(Color32::from_rgb(0x7C, 0x89, 0x9C)),
@@ -5287,7 +5321,7 @@ impl FlowGetApp {
                 let all = self.count_for_queue(Filter::All);
                 if category_row(
                     ui,
-                    "All Downloads",
+                    locale.tr("all_downloads"),
                     all,
                     self.filter == Filter::All,
                     None,
@@ -5298,7 +5332,7 @@ impl FlowGetApp {
                 let unfinished = self.count_for_queue(Filter::Unfinished);
                 if category_row(
                     ui,
-                    "Unfinished",
+                    locale.tr("unfinished"),
                     unfinished,
                     self.filter == Filter::Unfinished,
                     Some(ACCENT),
@@ -5309,7 +5343,7 @@ impl FlowGetApp {
                 let finished = self.count_for_queue(Filter::Finished);
                 if category_row(
                     ui,
-                    "Finished",
+                    locale.tr("finished"),
                     finished,
                     self.filter == Filter::Finished,
                     Some(GREEN),
@@ -5320,7 +5354,7 @@ impl FlowGetApp {
                 let queued = self.count_for_queue(Filter::Queued);
                 if category_row(
                     ui,
-                    "Queued",
+                    locale.tr("queued"),
                     queued,
                     self.filter == Filter::Queued,
                     Some(AMBER),
@@ -5591,7 +5625,7 @@ impl FlowGetApp {
                 ui.add_space(1.0);
 
                 if self.rows.is_empty() {
-                    draw_empty_state(ui, &mut add_clicked, self.prefs.theme);
+                    draw_empty_state(ui, &mut add_clicked, self.prefs.theme, self.prefs.locale);
                     return;
                 }
                 if visible.is_empty() {
@@ -5844,7 +5878,7 @@ impl FlowGetApp {
         let mut remove = false;
         let mut open_file = false;
         let complete = d.status == Status::Complete;
-        egui::Window::new("Transfer")
+        egui::Window::new(self.tr("transfer_window"))
             .frame(egui::Frame::window(&ctx.style()).fill(card_fill(theme)))
             .open(&mut open)
             .collapsible(false)
@@ -6035,7 +6069,7 @@ impl FlowGetApp {
         let theme = self.prefs.theme;
         let mut open = true;
         let mut clear = false;
-        egui::Window::new("Activity")
+        egui::Window::new(self.tr("activity_title"))
             .frame(egui::Frame::window(&ctx.style()).fill(card_fill(theme)))
             .open(&mut open)
             .collapsible(false)
@@ -6233,7 +6267,7 @@ impl FlowGetApp {
         let mut test = false;
         let mut settings = self.prefs.browser.clone();
 
-        egui::Window::new("Browser integration")
+        egui::Window::new(self.tr("browser_integration"))
         .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
         .open(&mut open)
             .resizable(true)
@@ -6480,7 +6514,7 @@ impl FlowGetApp {
         let mut open_file = false;
         let mut open_with = false;
         let mut open_folder = false;
-        egui::Window::new("Download complete")
+        egui::Window::new(self.tr("download_complete"))
         .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
         .open(&mut open)
             .collapsible(false)
@@ -6773,7 +6807,7 @@ impl FlowGetApp {
             }
         }
 
-        egui::Window::new("Download File Info")
+        egui::Window::new(self.tr("file_info_title"))
             .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
             .open(&mut open)
             .collapsible(false)
@@ -7233,13 +7267,13 @@ impl FlowGetApp {
                 ui.add_space(10.0);
                 // The three buttons of FlowGet, at the left of the bottom.
                 ui.horizontal(|ui| {
-                    if action_button(ui, "Download Later", false, 112.0) {
+                    if action_button(ui, self.tr("download_later"), false, 112.0) {
                         later = true;
                     }
-                    if action_button(ui, "Start Download", true, 120.0) {
+                    if action_button(ui, self.tr("start_download"), true, 120.0) {
                         start_now = true;
                     }
-                    if action_button(ui, "Cancel", false, 88.0) {
+                    if action_button(ui, self.tr("cancel"), false, 88.0) {
                         cancel = true;
                     }
                 });
@@ -7476,7 +7510,7 @@ impl FlowGetApp {
 
         let mut outcome: Option<AddIntent> = None;
 
-        egui::Window::new("Add a download")
+        egui::Window::new(self.tr("add_download_title"))
         .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
         .open(&mut open)
             .collapsible(false)
@@ -7665,9 +7699,9 @@ impl FlowGetApp {
                     let primary = if form.batch {
                         "Add all links".to_string()
                     } else if form.start_now {
-                        "Start download".to_string()
+                        self.tr("start_download").to_string()
                     } else {
-                        "Download Later".to_string()
+                        self.tr("download_later").to_string()
                     };
                     if action_button(ui, &primary, true, 124.0) {
                         outcome = Some(if form.batch {
@@ -7676,7 +7710,7 @@ impl FlowGetApp {
                             AddIntent::Single(form.start_now)
                         });
                     }
-                    if action_button(ui, "Cancel", false, 80.0) {
+                    if action_button(ui, self.tr("cancel"), false, 80.0) {
                         outcome = Some(AddIntent::Cancel);
                     }
                 });
@@ -7840,7 +7874,7 @@ impl FlowGetApp {
         let mut remove_watch: Option<usize> = None;
         let mut new_watch_folder = String::new();
         let mut tab = self.pref_tab;
-        egui::Window::new("Preferences")
+        egui::Window::new(self.tr("preferences"))
         .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
         .open(&mut open)
             .collapsible(false)
@@ -8739,7 +8773,7 @@ impl FlowGetApp {
         let mut scheduler = self.prefs.scheduler.clone();
         let now = chrono::Local::now();
         let allowed = scheduler.allows_now(now.hour() * 60 + now.minute());
-        egui::Window::new("Scheduler")
+        egui::Window::new(self.tr("scheduler"))
         .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
         .open(&mut open)
             .collapsible(false)
@@ -8825,7 +8859,7 @@ impl FlowGetApp {
         let mut outcome: Option<Vec<GrabLink>> = None;
         let mut close = false;
 
-        egui::Window::new("Page Grabber")
+        egui::Window::new(self.tr("grabber"))
         .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
         .open(&mut open)
             .collapsible(false)
@@ -9035,7 +9069,7 @@ impl FlowGetApp {
         let mut found_to_add: Vec<FoundStream> = Vec::new();
         let mut close = false;
 
-        egui::Window::new("Media Sniffer")
+        egui::Window::new(self.tr("media_sniffer"))
         .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
         .open(&mut open)
             .collapsible(false)
@@ -9576,7 +9610,7 @@ impl FlowGetApp {
         }
         let mut open = true;
         let mut close_clicked = false;
-        egui::Window::new("About FlowGet")
+        egui::Window::new(self.tr("about"))
         .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
         .open(&mut open)
             .collapsible(false)
@@ -11770,7 +11804,12 @@ fn category_row(
     response.clicked()
 }
 
-fn draw_empty_state(ui: &mut egui::Ui, add_clicked: &mut bool, theme: Theme) {
+fn draw_empty_state(
+    ui: &mut egui::Ui,
+    add_clicked: &mut bool,
+    theme: Theme,
+    locale: crate::i18n::Locale,
+) {
     ui.add_space(58.0);
     ui.vertical_centered(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(76.0), Sense::hover());
@@ -11801,14 +11840,14 @@ fn draw_empty_state(ui: &mut egui::Ui, add_clicked: &mut bool, theme: Theme) {
         ));
         ui.add_space(10.0);
         ui.label(
-            RichText::new("Nothing is downloading yet")
+            RichText::new(locale.tr("nothing_downloading"))
                 .size(16.0)
                 .strong()
                 .color(card_text(theme)),
         );
         ui.add_space(4.0);
         ui.label(
-            RichText::new("Paste a web address and FlowGet will take it from there.")
+            RichText::new(locale.tr("paste_hint"))
                 .size(11.5)
                 .color(card_muted(theme)),
         );
