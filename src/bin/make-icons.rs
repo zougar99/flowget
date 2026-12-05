@@ -50,13 +50,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     write_ico(&ico, &[16, 32, 48, 64, 128, 256])?;
     println!("{}", ico.display());
 
-    // The mark inside the program file, so the taskbar and the Explorer show
-    // it too.
-    let exe = project.join("target").join("release").join("flowget.exe");
-    if exe.is_file() {
-        match patch_exe_icon(&exe, &[16, 32, 48, 64, 128, 256]) {
-            Ok(()) => println!("the icon of {} was updated", exe.display()),
-            Err(err) => println!("the icon of the program was not changed: {err}"),
+    // The mark inside the two program files, so the taskbar and the Explorer
+    // show it too: the app, and the setup wizard (which is built after this
+    // one is run at release time, so `build-setup.ps1` calls this again).
+    for name in ["flowget.exe", "flowget-setup.exe"] {
+        let exe = project.join("target").join("release").join(name);
+        if exe.is_file() {
+            match patch_exe_icon(&exe, &[16, 32, 48, 64, 128, 256]) {
+                Ok(()) => println!("the icon of {} was updated", exe.display()),
+                Err(err) => println!("the icon of {} was not changed: {err}", exe.display()),
+            }
         }
     }
 
