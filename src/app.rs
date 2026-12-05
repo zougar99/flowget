@@ -3468,22 +3468,23 @@ impl FlowGetApp {
                 .iter()
                 .find(|r| {
                     r.d.id != id
+                        && r.d.status == Status::Complete
                         && r.d.dash_pair.as_ref().map(|h| h.output.as_str())
                             == Some(half.output.as_str())
                         && r.d.dash_pair.as_ref().map(|h| h.track.as_str())
                             != Some(half.track.as_str())
                 })
-                .cloned();
+                .map(|r| r.d.path());
             let Some(other) = other else {
-                // The other half is not in the list (removed, or it failed):
-                // the pair is over, and the row says so once.
-                if self
-                    .rows
-                    .iter()
-                    .find(|r| r.d.id == id)
-                    .map(|r| r.d.status == Status::Complete)
-                    .unwrap_or(false)
-                {
+                // Is the other half still in the list, but not finished? Then
+                // the pair simply waits. If it is gone (removed, or it failed
+                // for good), the pair is over and the row says why once.
+                let waiting = self.rows.iter().any(|r| {
+                    r.d.id != id
+                        && r.d.dash_pair.as_ref().map(|h| h.output.as_str())
+                            == Some(half.output.as_str())
+                });
+                if !waiting {
                     if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
                         row.d.dash_pair = None;
                     }
@@ -3494,9 +3495,7 @@ impl FlowGetApp {
                 }
                 return;
             };
-            if other.d.status != Status::Complete {
-                continue;
-            }
+
             // The video row owns the merge (one job per pair, whoever asks).
             if half.track != "video" {
                 continue;
@@ -3510,7 +3509,7 @@ impl FlowGetApp {
                 .unwrap_or_default();
             let job = media_merge::DashPair::new(
                 video,
-                other.d.path(),
+                other,
                 Path::new(&folder).join(&half.output),
             );
             let tx = self.jobs_tx.clone();
@@ -4740,6 +4739,7 @@ impl FlowGetApp {
             cookies,
             referrer: None,
             total_bytes,
+            dash_half: None,
             user_agent: request
                 .str_field("user_agent")
                 .map(str::trim)

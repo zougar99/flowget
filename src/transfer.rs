@@ -183,6 +183,7 @@ pub fn downloads_from_browser(
             user_agent: String::new(),
             auth: String::new(),
             proxy: String::new(),
+            dash_pair: None,
         });
     }
     out
