@@ -3343,6 +3343,174 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_segmented_download_resumes_and_matches_the_file() {
+        let body = sample_bytes(12 * 1024 * 1024);
+        let served = body.clone();
+        let server = TestServer::start(move |_path, headers, stream| {
+            // A little delay per answer, so the download can be paused in the
+            // middle (a local server is otherwise faster than the test).
+            thread::sleep(Duration::from_millis(40));
+            match range_of(headers, served.len()) {
+                Some((start, end)) => respond(
+                    stream,
+                    "206 Partial Content",
+                    &[
+                        ("Content-Range", format!("bytes {start}-{end}/{}", served.len())),
+                        ("ETag", "\"v1\"".to_string()),
+                    ],
+                    &served[start..=end],
+                ),
+                None => respond(stream, "200 OK", &[], &served),
+            }
+        });
+        let dir = test_dir("pause-resume");
+        let task = task_in(&dir, server.url("/big.bin"));
+        let options = || EngineOptions {
+            connections: 2,
+            ..Default::default()
+        };
+
+        let (rt, handle) = spawn(task.clone(), options());
+        let started = Instant::now();
+        loop {
+            let live = rt.snapshot();
+            if live.downloaded > 1024 * 1024 || started.elapsed() > Duration::from_secs(10) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        rt.request_pause();
+        let live = wait_done(&rt, 20);
+        let _ = handle.join();
+        assert_eq!(
+            live.status,
+            LiveStatus::Paused,
+            "after pause: downloaded={} error={:?}",
+            live.downloaded,
+            live.error
+        );
+
+        // The app starts the download again from the window (a new worker).
+        let (rt, handle) = spawn(task.clone(), options());
+        let live = wait_done(&rt, 60);
+        let _ = handle.join();
+        assert_eq!(live.status, LiveStatus::Complete, "{:?}", live.error);
+        assert_eq!(fs::read(task.path()).expect("the file"), body);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cap_on_the_size_cuts_a_segmented_download() {
+        let body = sample_bytes(3 * 1024 * 1024);
+        let served = body.clone();
+        let server = TestServer::start(move |_path, headers, stream| {
+            match range_of(headers, served.len()) {
+                Some((start, end)) => respond(
+                    stream,
+                    "206 Partial Content",
+                    &[("Content-Range", format!("bytes {start}-{end}/{}", served.len()))],
+                    &served[start..=end],
+                ),
+                None => respond(stream, "200 OK", &[], &served),
+            }
+        });
+        let dir = test_dir("stop-at");
+        let task = task_in(&dir, server.url("/big.bin"));
+        let cap = 1024 * 1024u64;
+        let (rt, handle) = spawn(
+            task.clone(),
+            EngineOptions {
+                connections: 4,
+                stop_at_bytes: Some(cap),
+                ..Default::default()
+            },
+        );
+        let live = wait_done(&rt, 30);
+        let _ = handle.join();
+        assert_eq!(live.status, LiveStatus::Complete, "{:?}", live.error);
+        let written = fs::read(task.path()).expect("the file");
+        assert_eq!(written.len() as u64, cap, "the file stops at the cap");
+        assert_eq!(written, &body[..cap as usize]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_replaced_on_the_server_is_not_joined_with_the_old_pieces() {
+        // The server keeps its body and its validator in a shared cell: the
+        // test changes both while the download is paused.
+        let state = std::sync::Arc::new(Mutex::new((
+            sample_bytes(8 * 1024 * 1024),
+            "\"v1\"".to_string(),
+        )));
+        let state_for_server = state.clone();
+        let server = TestServer::start(move |_path, headers, stream| {
+            // Slow enough to be paused in the middle of the file: the window
+            // of the progress is updated a few times a second.
+            thread::sleep(Duration::from_millis(200));
+            let (body, etag) = {
+                let guard = state_for_server.lock().unwrap_or_else(|e| e.into_inner());
+                (guard.0.clone(), guard.1.clone())
+            };
+            match range_of(headers, body.len()) {
+                Some((start, end)) => respond(
+                    stream,
+                    "206 Partial Content",
+                    &[
+                        ("Content-Range", format!("bytes {start}-{end}/{}", body.len())),
+                        ("ETag", etag),
+                    ],
+                    &body[start..=end],
+                ),
+                None => respond(stream, "200 OK", &[("ETag", etag)], &body),
+            }
+        });
+        let dir = test_dir("etag-change");
+        let task = task_in(&dir, server.url("/big.bin"));
+        let options = || EngineOptions {
+            connections: 2,
+            ..Default::default()
+        };
+        let (rt, handle) = spawn(task.clone(), options());
+        let started = Instant::now();
+        loop {
+            let live = rt.snapshot();
+            if live.downloaded > 512 * 1024 || started.elapsed() > Duration::from_secs(10) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        rt.request_pause();
+        let live = wait_done(&rt, 20);
+        let _ = handle.join();
+        assert_eq!(
+            live.status,
+            LiveStatus::Paused,
+            "after pause: downloaded={} error={:?}",
+            live.downloaded,
+            live.error
+        );
+
+        // The file is replaced on the server (another build, another release).
+        let new_body = sample_bytes(6 * 1024 * 1024);
+        {
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.0 = new_body.clone();
+            guard.1 = "\"v2\"".to_string();
+        }
+
+        let (rt, handle) = spawn(task.clone(), options());
+        let live = wait_done(&rt, 60);
+        let _ = handle.join();
+        assert_eq!(live.status, LiveStatus::Complete, "{:?}", live.error);
+        assert_eq!(
+            fs::read(task.path()).expect("the file"),
+            new_body,
+            "the old pieces are not joined with the new file"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_regenerated_file_is_not_resumed() {        let meta = PartMeta {
             url: "https://a.test/f.bin".to_string(),
             total: 10,
