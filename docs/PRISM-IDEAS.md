@@ -564,14 +564,14 @@ b font kbir (24 px).
 | 12 | **Tooltip m-wa7ed** b kbd hint | `TooltipHost.tsx` | `on_hover_text` (13 blassa) — ma kaynch kbd | 2h |
 | 13 | **Segmented filter b counts** | `TitleRow.tsx` (All/Active/Queued/Done/Missing) | `category_row` f sidebar | 4h |
 | 14 | **Chips / badges** (status + type) | `components.css` `.badge--*` | `soft_tint` (app.rs:10627) kayn, ghir bla `.badge` | 2h |
-| 15 | **Slider b gradient track** | `components.css` `.slider` | `egui::Slider` default | 1h |
-| 16 | **Speed limit menu b presets** | `StatusBar.tsx` `openLimitMenu` | baqi ghir f Preferences | 1h |
+| 15 | ✅ **Slider b gradient track** — `design::slider`: track 4 px, accent, thumb 14, arrows | `components.css` `.slider` | `design::slider` (prefs) | 1h |
+| 16 | ✅ **Speed limit menu b presets** — per file + all together | `StatusBar.tsx` `openLimitMenu` | `draw_status`, "Speed: …" | 1h |
 | 17 | **Stepper** (grabber w scheduler) | `GrabberSheet.tsx` `.steps` | `draw_grabber_dialog` tabla 3adya | 3h |
 | 18 | **Empty states 3la 7sab l-view** | `EmptyState.tsx` | 1 7ala (chouf fikra 10) | 2h |
 | 19 | **Save f status bar**: free space + speed limit + proxy | `StatusBar.tsx` | status bar 3ndha note + limit ghir | 2h |
 | 20 | **Zoom UI** `Ctrl +/-/0` | `App.tsx:62` `useZoomKeys` | `ctx.set_zoom_factor` — 10 satr! | 30 min |
 | 21 | **Whats-new** ba3d update | `WhatsNewSheet.tsx` | `draw_update_banner` kayn, bla liste | 3h |
-| 22 | **Tooltip f chart columns** (`data-tip-now`) | `TooltipHost.tsx` | `draw_speed_card` bla hover | 2h |
+| 22 | ✅ **Tooltip f chart columns** (`data-tip-now`): line + dot + "2.1 MB/s · 3.2s ago" | `TooltipHost.tsx` | `draw_speed_card` | 2h |
 | 23 | **Search b Ctrl+K** + clear | `Toolbar.tsx` | `focus_search` kayn (app.rs) | 1h |
 
 ---
@@ -914,6 +914,7 @@ y-labels + dot dyal l-akhir f l-speed card (`design::paint_glass_rim` 3la l-card
    `lower_host_limit` / `connections_for`, m3a `insert_download`.
 3. ✅ **L-lanes dyal l-connections** — `connection_lane()` f `draw_transfer_window` (§9.2).
 4. ✅ **Tools** (FLEX) — `src/tools.rs`: search order, version, install dyal yt-dlp/ffmpeg men l-official
-   build, `read_media` (`yt-dlp -J`) f l-Grabber. ⏳ Widgets l-baqyin: slider b gradient (15),
-   speed menu f l-status bar (16), whats-new (21), chart tooltip (22).
+   build, `read_media` (`yt-dlp -J`) f l-Grabber. ✅ Widgets 15, 16, 22 (slider, speed menu,
+   chart tip). ⏳ Whats-new (21) — `draw_update_banner` 3ndo l-version w l-link, bla lista dyal
+   l-changements (khass release notes f JSON dyal update).
 5. ✅ **Extension 2.1.0** — takeover bla Save As (IDM/FLEX), sniffer (Prism), popup b tokens dyal Prism.
