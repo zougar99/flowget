@@ -223,6 +223,135 @@ impl DuplicateAction {
     }
 }
 
+/// How tall a row of the list is and how much it says.
+///
+/// Prism calls the same switch "row density" (`tokens.css`:
+/// `--row-h-comfortable: 44px` / `--row-h-compact: 30px`). FlowGet's row is
+/// taller than either because it carries a two-line name and a map of the
+/// pieces, so the two steps are 58 and 40 px. `Compact` drops the second line,
+/// the thumbnail and the map: three hundred downloads then fit on a screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl Density {
+    pub const ALL: [Density; 2] = [Density::Comfortable, Density::Compact];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Density::Comfortable => "Comfortable",
+            Density::Compact => "Compact",
+        }
+    }
+
+    /// The height of one row of the list, in pixels.
+    pub fn row_height(self) -> f32 {
+        match self {
+            Density::Comfortable => 58.0,
+            Density::Compact => 40.0,
+        }
+    }
+
+    pub fn compact(self) -> bool {
+        matches!(self, Density::Compact)
+    }
+}
+
+/// The motion of the window: full, reduced, or none.
+///
+/// This is accessibility first (motion sickness, epilepsy, a laptop in a
+/// meeting) and taste second. It follows Prism's `prefers-reduced-motion` plus
+/// its own `reduce-motion` class: the information (a progress bar, a speed
+/// number) still updates, only the decoration stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MotionPref {
+    /// Shimmer, pulse, the completion burst: everything moves.
+    #[default]
+    Full,
+    /// The loops stop (shimmer, pulse, burst); entrances stay short.
+    Reduced,
+    /// Nothing animates; progress bars jump from value to value.
+    Off,
+}
+
+impl MotionPref {
+    pub const ALL: [MotionPref; 3] = [MotionPref::Full, MotionPref::Reduced, MotionPref::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MotionPref::Full => "Full",
+            MotionPref::Reduced => "Reduced",
+            MotionPref::Off => "Off",
+        }
+    }
+
+    /// True when the repeating decorations (shimmer, pulse, burst) are drawn.
+    pub fn loops(self) -> bool {
+        matches!(self, MotionPref::Full)
+    }
+
+    /// False when the window should jump straight to the new value.
+    pub fn transitions(self) -> bool {
+        !matches!(self, MotionPref::Off)
+    }
+}
+
+/// What happens by itself when every download has finished.
+///
+/// Prism asks this per queue (`PostActionBanner.tsx`); FlowGet keeps one
+/// setting and one delay, which is the part that people actually use: the
+/// machine goes to sleep after the night's downloads, with fifteen seconds to
+/// change one's mind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PostAction {
+    /// Nothing: the app stays open and quiet.
+    #[default]
+    Nothing,
+    /// The window closes (the downloads did finish).
+    CloseApp,
+    /// The whole computer sleeps.
+    Sleep,
+    /// The whole computer shuts down.
+    Shutdown,
+    /// The session is locked.
+    Lock,
+}
+
+impl PostAction {
+    pub const ALL: [PostAction; 5] = [
+        PostAction::Nothing,
+        PostAction::CloseApp,
+        PostAction::Sleep,
+        PostAction::Shutdown,
+        PostAction::Lock,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PostAction::Nothing => "Nothing",
+            PostAction::CloseApp => "Close FlowGet",
+            PostAction::Sleep => "Sleep the computer",
+            PostAction::Shutdown => "Shut the computer down",
+            PostAction::Lock => "Lock the session",
+        }
+    }
+
+    /// The line the countdown shows.
+    pub fn line(self, seconds: u32) -> String {
+        let what = match self {
+            PostAction::Nothing => return String::new(),
+            PostAction::CloseApp => "FlowGet closes",
+            PostAction::Sleep => "the computer sleeps",
+            PostAction::Shutdown => "the computer shuts down",
+            PostAction::Lock => "the session locks",
+        };
+        format!("Everything is finished: {what} in {seconds}s.")
+    }
+}
+
 /// A list of downloads (a queue). FlowGet has several of them, one for each kind
 /// of file, and the user switches between them.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -352,8 +481,26 @@ pub struct Download {
     #[serde(default)]
     pub archived: bool,
     /// The fingerprint of the file (SHA-256), computed when it is finished.
+    ///
+    /// It is the same idea as aria2's `--checksum`, but with no flag to turn
+    /// on: the hash is taken *while* the file is being finished, in the same
+    /// pass that already reads every byte to join the pieces, so a finished
+    /// file always carries a fingerprint and it costs no second read.
     #[serde(default)]
     pub checksum: Option<String>,
+    /// The fingerprint the *server* gave (the `Digest` header, `sha-256=…`),
+    /// or the one the user asked for. It is compared with `checksum` when the
+    /// file finishes: a mismatch means the bytes arrived from a cache, a proxy
+    /// or a mirror that served another file, and FlowGet says so instead of
+    /// keeping a corrupt file.
+    #[serde(default)]
+    pub expected_checksum: Option<String>,
+    /// Put the date of the server on the finished file (aria2's
+    /// `--remote-time`). It comes from the `Last-Modified` of the response, so
+    /// the file in the folder reads "the date of the site", not "the date I
+    /// downloaded it" — what a backup tool needs to skip it next time.
+    #[serde(default)]
+    pub remote_time: bool,
     /// The folder the archive was opened in.
     #[serde(default)]
     pub extracted_to: Option<String>,
@@ -689,6 +836,10 @@ pub struct Prefs {
     /// The fingerprint (SHA-256) of the file is computed when it is
     /// finished.
     pub verify_checksum: bool,
+    /// Every new download puts the date of the server on its finished file
+    /// (the `--remote-time` of aria2). A download can turn it off for itself
+    /// in the "Download file info" window.
+    pub remote_time: bool,
     /// A small picture of the image files is shown in the list.
     pub show_thumbnails: bool,
     pub auto_start: bool,
@@ -704,6 +855,20 @@ pub struct Prefs {
     pub show_transfer_window: bool,
     pub scheduler: Scheduler,
     pub theme: Theme,
+    /// How tall a row of the list is, and how much it says.
+    pub density: Density,
+    /// The moving decorations: full, reduced, or off.
+    pub motion: MotionPref,
+    /// Which of the six accents is the colour of what is *happening*.
+    pub accent: u8,
+    /// The small always-on-top window with the running downloads.
+    pub mini_window: bool,
+    /// The four-step welcome shown the first time the app is opened.
+    pub onboarding_done: bool,
+    /// What the app does by itself when every download has finished.
+    pub post_action: PostAction,
+    /// How long the countdown of the post-action lasts, in seconds.
+    pub post_action_delay: u32,
     /// The language of the window (French, Darija, Arabic, English).
     pub locale: Locale,
     pub clipboard_monitor: bool,
@@ -772,6 +937,7 @@ impl Default for Prefs {
             auto_extract: false,
             delete_archive_after_extract: false,
             verify_checksum: true,
+            remote_time: false,
             show_thumbnails: true,
             auto_start: true,
             show_details: true,
@@ -782,6 +948,13 @@ impl Default for Prefs {
             show_transfer_window: true,
             scheduler: Scheduler::default(),
             theme: Theme::Light,
+            density: Density::Comfortable,
+            motion: MotionPref::Full,
+            accent: 0,
+            mini_window: false,
+            onboarding_done: false,
+            post_action: PostAction::Nothing,
+            post_action_delay: 60,
             locale: Locale::En,
             clipboard_monitor: true,
             close_to_tray: true,
@@ -1625,6 +1798,9 @@ mod tests {
         assert!(!prefs.auto_extract);
         assert!(!prefs.delete_archive_after_extract);
         assert!(prefs.verify_checksum);
+        // `--remote-time` is off by default: the date of a finished file stays
+        // the date of the download, the way Windows shows it.
+        assert!(!prefs.remote_time);
         assert!(!prefs.speed_schedule.enabled);
     }
 

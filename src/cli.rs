@@ -28,6 +28,11 @@ pub enum Command {
         name: String,
         folder: String,
         mirrors: Vec<String>,
+        /// The SHA-256 the file must have (`--checksum`), in any of the three
+        /// shapes the app reads (hex, base64 or a `sha-256=…` line).
+        checksum: String,
+        /// Put the date of the server on the finished file (`--remote-time`).
+        remote_time: bool,
     },
     /// Shows the list of the downloads.
     List,
@@ -68,6 +73,8 @@ Options of \"add\":
   --name <name>        The name of the file
   --folder <folder>    The folder the file goes to
   --mirror <url>       Another address of the same file (can be repeated)
+  --checksum <hash>    The SHA-256 the file must have (hex, base64 or sha-256=…)
+  --remote-time        Puts the date of the server on the finished file
 
 Other options of the app:
   --show                Shows the window
@@ -89,6 +96,8 @@ pub fn parse(args: &[String]) -> Command {
                 let mut name = String::new();
                 let mut folder = String::new();
                 let mut mirrors: Vec<String> = Vec::new();
+                let mut checksum = String::new();
+                let mut remote_time = false;
                 let mut cursor = index + 1;
                 while cursor < args.len() {
                     let current = args[cursor].as_str();
@@ -113,6 +122,15 @@ pub fn parse(args: &[String]) -> Command {
                                 cursor += 1;
                             }
                         }
+                        "--checksum" | "-C" => {
+                            if let Some(value) = args.get(cursor + 1) {
+                                checksum = value.trim().to_string();
+                                cursor += 1;
+                            }
+                        }
+                        "--remote-time" => {
+                            remote_time = true;
+                        }
                         _ => {
                             if url.is_empty() && !current.starts_with('-') {
                                 url = current.to_string();
@@ -126,6 +144,8 @@ pub fn parse(args: &[String]) -> Command {
                     name,
                     folder,
                     mirrors,
+                    checksum,
+                    remote_time,
                 };
             }
             "list" | "ls" => return Command::List,
@@ -187,10 +207,14 @@ pub fn run(command: &Command) -> i32 {
             name,
             folder,
             mirrors,
+            checksum,
+            remote_time,
         } => {
             if url.trim().is_empty() {
                 eprintln!("flowget: the address of the file is missing.");
-                eprintln!("Usage: flowget add <url> [--name <name>] [--folder <folder>]");
+                eprintln!(
+                    "Usage: flowget add <url> [--name <name>] [--folder <folder>] [--mirror <url>] [--checksum <hash>] [--remote-time]"
+                );
                 return 2;
             }
             let mut payload = json!({ "action": "download", "url": url.trim() });
@@ -202,6 +226,13 @@ pub fn run(command: &Command) -> i32 {
             }
             if !mirrors.is_empty() {
                 payload["mirrors"] = json!(mirrors);
+            }
+            if !checksum.trim().is_empty() {
+                payload["checksum"] = json!(checksum.trim());
+            }
+            // The match is on `&Command`, so the flag arrives by reference.
+            if *remote_time {
+                payload["remote_time"] = json!(true);
             }
             match send(&payload) {
                 Ok(answer) => {
@@ -330,7 +361,9 @@ mod tests {
                 url: "https://site.com/file.zip".to_string(),
                 name: "file.zip".to_string(),
                 folder: "C:\\Downloads".to_string(),
-                mirrors: Vec::new()
+                mirrors: Vec::new(),
+                checksum: String::new(),
+                remote_time: false
             }
         );
     }
@@ -349,6 +382,28 @@ mod tests {
             Command::Add { mirrors, .. } => {
                 assert_eq!(mirrors.len(), 2);
                 assert_eq!(mirrors[1], "https://c.test/f.zip");
+            }
+            other => panic!("wrong command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_checksum_and_the_date_are_read() {
+        let command = parse(&args(&[
+            "add",
+            "https://a.test/f.iso",
+            "--checksum",
+            "LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=",
+            "--remote-time",
+        ]));
+        match command {
+            Command::Add {
+                checksum,
+                remote_time,
+                ..
+            } => {
+                assert_eq!(checksum, "LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=");
+                assert!(remote_time);
             }
             other => panic!("wrong command: {other:?}"),
         }

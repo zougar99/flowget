@@ -310,7 +310,7 @@ pub fn help() -> Value {
         "commands": {
             "GET /status": "the state of the app",
             "GET /list": "the list of the downloads",
-            "POST /add": "url=... &name=... &folder=... — adds a download",
+            "POST /add": "url=... &name=... &folder=... &checksum=... &remote_time=true — adds a download",
             "POST /pause": "id=... — pauses a download",
             "POST /resume": "id=... — resumes a download",
             "POST /remove": "id=... — removes a download from the list",

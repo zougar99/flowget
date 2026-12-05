@@ -7,6 +7,7 @@
 pub mod api;
 pub mod app;
 pub mod cli;
+pub mod design;
 pub mod engine;
 pub mod hls;
 pub mod i18n;
@@ -16,6 +17,7 @@ pub mod logo;
 pub mod media_merge;
 pub mod model;
 pub mod native_host;
+pub mod power;
 pub mod thumbs;
 pub mod toast;
 pub mod torrent;

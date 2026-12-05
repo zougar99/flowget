@@ -175,6 +175,8 @@ pub fn downloads_from_browser(
             retry_at: None,
             archived: false,
             checksum: None,
+            expected_checksum: None,
+            remote_time: false,
             extracted_to: None,
             mirrors: Vec::new(),
             referrer: String::new(),
