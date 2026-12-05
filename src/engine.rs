@@ -676,6 +676,9 @@ fn plan_ranges(total: u64, connections: usize) -> Vec<SegRange> {
 /// The most pieces a download can be cut into (the plan of a big file).
 const MAX_PARTS: usize = 64;
 
+/// The simple plan of the old engine: one piece per connection. It is kept for
+/// the tests (the downloads use [`plan_ranges`]).
+#[cfg(test)]
 fn split_ranges(total: u64, connections: usize) -> Vec<SegRange> {
     let count = connections.clamp(1, MAX_CONNECTIONS) as u64;
     if total == 0 {
@@ -872,7 +875,7 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
     // A playlist (`.m3u8`) is not a file: the segments have to be fetched and
     // joined into one.
     if crate::hls::is_playlist_url(&task.url) {
-        run_hls(task, &rt, options.clone());
+        run_hls(task, rt, options.clone());
         return;
     }
     // A DASH manifest is not the video either: saving the XML as if it were the
@@ -907,10 +910,10 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
             };
         if still_the_same {
             let ranges_refused =
-                run_segmented(task.clone(), &rt, meta.total, meta.segments, &options);
+                run_segmented(task.clone(), rt, meta.total, meta.segments, options);
             // Some CDN edges stop honouring Range in the middle of a file:
             // the last bytes are fetched on one connection instead of failing.
-            fall_back_to_single(task, &rt, &options, &path, ranges_refused);
+            fall_back_to_single(task, rt, options, &path, ranges_refused);
             return;
         }
         cleanup_parts(&path, MAX_PARTS);
@@ -933,15 +936,15 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
                     };
                     save_meta(&path, &meta);
                     let ranges_refused =
-                        run_segmented(task.clone(), &rt, wanted, ranges, &options);
-                    fall_back_to_single(task, &rt, &options, &path, ranges_refused);
+                        run_segmented(task.clone(), rt, wanted, ranges, options);
+                    fall_back_to_single(task, rt, options, &path, ranges_refused);
                     return;
                 }
             }
         }
     }
 
-    run_single(task, &rt, &options);
+    run_single(task, rt, options);
 }
 
 // ---------------------------------------------------------------------------
@@ -1315,7 +1318,7 @@ fn aes128_key(
 /// Decrypts one AES-128-CBC segment (the padding of the last block is removed).
 fn decrypt_segment(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Result<Vec<u8>, String> {
     use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, KeyIvInit};
-    if data.is_empty() || data.len() % 16 != 0 {
+    if data.is_empty() || !data.len().is_multiple_of(16) {
         return Err("The encrypted segment is not a whole number of blocks.".to_string());
     }
     let key_bytes = *key;
@@ -1429,9 +1432,7 @@ fn run_segmented(
                     &worker_rt,
                     &worker_done,
                 );
-                if result.is_err() {
-                    return result;
-                }
+                result.as_ref()?;
             }
         }));
     }
@@ -2507,7 +2508,7 @@ fn detect_embedded_players(
     }
 
     // Generic iframe embeds with video sources
-    for iframe in extract_iframe_srcs(&html) {
+    for iframe in extract_iframe_srcs(html) {
         let abs = resolve_media_url(base, &iframe);
         if let Some(url) = abs {
             if seen.insert(url.clone()) {
@@ -2743,7 +2744,7 @@ fn find_streams_in_js(
             }
 
             // Extract quoted string around this position
-            if let Some(url) = extract_quoted_string_around(&js, abs_pos, ext, base) {
+            if let Some(url) = extract_quoted_string_around(js, abs_pos, ext, base) {
                 let url_lower = url.to_ascii_lowercase();
                 if !seen.insert(url_lower.clone()) {
                     continue;
@@ -2887,7 +2888,7 @@ pub fn scan_links(page_url: &str, filter: GrabFilter) -> Result<Vec<GrabLink>, S
         }
     }
 
-    found.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    found.sort_by_key(|a| a.name.to_ascii_lowercase());
     Ok(found)
 }
 

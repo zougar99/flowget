@@ -281,8 +281,8 @@ fn print_answer(answer: &Value) {
             return;
         }
         println!(
-            "{:>4}  {:<10}  {:<8}  {}",
-            "ID", "STATUS", "SIZE", "NAME"
+            "{:>4}  {:<10}  {:<8}  NAME",
+            "ID", "STATUS", "SIZE"
         );
         for item in items {
             let id = item.get("id").and_then(|v| v.as_u64()).unwrap_or(0);

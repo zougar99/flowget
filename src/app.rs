@@ -1137,6 +1137,10 @@ struct AddOverrides {
 }
 
 impl FlowGetApp {
+    // The constructor takes the creation context and the switches of the
+    // command line (`--screenshot`, `--demo`, `--dialog`, `--theme`,
+    // `--locale`, ...): a struct for them would only move the arguments.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         screenshot_path: Option<PathBuf>,
@@ -1587,7 +1591,7 @@ impl FlowGetApp {
         let sample = if self.demo {
             let t = self.speed_history.len() as f32;
             let wave = 4.2 + (t * 0.5).sin() * 1.6 + (t * 0.17).cos() * 0.6;
-            (wave.max(0.4) * 1_000_000.0) as f32
+            wave.max(0.4) * 1_000_000.0
         } else {
             self.total_speed() as f32
         };
@@ -2570,7 +2574,7 @@ impl FlowGetApp {
                         // notification preference.
                         self.finished_count += 1;
                         if let Some(tray) = &self.tray_icon {
-                            let _ = tray.set_title(Some(self.finished_count.to_string()));
+                            tray.set_title(Some(self.finished_count.to_string()));
                             let _ = tray.set_tooltip(Some(format!(
                                 "FlowGet - {} finished",
                                 self.finished_count
@@ -3169,7 +3173,7 @@ impl FlowGetApp {
             let action = if action.is_empty() {
                 request
                     .field("action")
-                    .unwrap_or_else(|| String::new())
+                    .unwrap_or_else(String::new)
                     .trim()
                     .to_string()
             } else {
@@ -3322,7 +3326,7 @@ impl FlowGetApp {
     ) -> serde_json::Value {
         {
             match action {
-                "download" => self.ipc_download(&request),
+                "download" => self.ipc_download(request),
                 "show" => {
                     self.bring_to_front(ctx);
                     serde_json::json!({ "status": "ok", "action": "show", "running": true })
@@ -3771,26 +3775,34 @@ impl FlowGetApp {
             .get("content_length")
             .and_then(|v| v.as_u64())
             .filter(|size| *size > 0);
-        let overrides = AddOverrides { folder, mirrors, category, custom_category, queue, cookies, referrer: None, total_bytes, user_agent: None, auth: None, proxy: None };
-        let mut overrides = overrides;
-        // The browser that captured the link: its user agent is sent with the
-        // request, so a site that only answers to that browser still answers.
-        overrides.user_agent = request
-            .str_field("user_agent")
-            .map(str::trim)
-            .filter(|agent| !agent.is_empty())
-            .map(str::to_string);
-        // A login given with the command ("user:password").
-        overrides.auth = request
-            .str_field("auth")
-            .map(str::trim)
-            .filter(|login| !login.is_empty())
-            .map(str::to_string);
-        overrides.proxy = request
-            .str_field("proxy")
-            .map(str::trim)
-            .filter(|proxy| !proxy.is_empty())
-            .map(str::to_string);
+        // The browser that captured the link: its user agent, its login and its
+        // proxy travel with the request, so a site that only answers to that
+        // browser (or only from another network) still answers.
+        let overrides = AddOverrides {
+            folder,
+            mirrors,
+            category,
+            custom_category,
+            queue,
+            cookies,
+            referrer: None,
+            total_bytes,
+            user_agent: request
+                .str_field("user_agent")
+                .map(str::trim)
+                .filter(|agent| !agent.is_empty())
+                .map(str::to_string),
+            auth: request
+                .str_field("auth")
+                .map(str::trim)
+                .filter(|login| !login.is_empty())
+                .map(str::to_string),
+            proxy: request
+                .str_field("proxy")
+                .map(str::trim)
+                .filter(|proxy| !proxy.is_empty())
+                .map(str::to_string),
+        };
         match self.add_link(&url, &filename, &referrer, &capture_id, ask, overrides) {
             Ok(id) => {
                 let name = self
@@ -4548,7 +4560,7 @@ impl FlowGetApp {
                 categories.push((row.d.category, row.d.total_bytes, 1));
             }
         }
-        categories.sort_by(|a, b| b.1.cmp(&a.1));
+        categories.sort_by_key(|item| std::cmp::Reverse(item.1));
         let recent = self
             .notices
             .iter()
@@ -4567,7 +4579,7 @@ impl FlowGetApp {
             .filter(|row| row.d.total_bytes > 0)
             .map(|row| (row.d.filename.clone(), row.d.total_bytes))
             .collect();
-        largest.sort_by(|a, b| b.1.cmp(&a.1));
+        largest.sort_by_key(|item| std::cmp::Reverse(item.1));
         largest.truncate(5);
         DashData {
             active: self.active_count(),
@@ -4846,7 +4858,7 @@ impl FlowGetApp {
                         for (category, size, count) in data.categories.iter().take(5) {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(format!("{}", category.label()))
+                                    RichText::new(category.label().to_string())
                                         .size(10.5)
                                         .color(text_color()),
                                 );
@@ -5622,8 +5634,8 @@ impl FlowGetApp {
                             search.request_focus();
                             self.focus_search = false;
                         }
-                        if !self.search.is_empty() {
-                            if ui
+                        if !self.search.is_empty()
+                            && ui
                                 .add(
                                     egui::Button::new(RichText::new("x").size(11.0))
                                         .frame(false),
@@ -5633,7 +5645,6 @@ impl FlowGetApp {
                             {
                                 self.search.clear();
                             }
-                        }
                         ui.label(RichText::new("Search").size(11.0).color(muted_color()));
                     });
                 });

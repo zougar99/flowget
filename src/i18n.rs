@@ -51,7 +51,7 @@ impl Locale {
     }
 
     /// Translate a key. Missing keys fall back to English.
-    pub fn tr<'a>(self, key: &'a str) -> &'a str {
+    pub fn tr(self, key: &str) -> &str {
         match (self, key) {
             // ---- French -------------------------------------------------
             (Locale::Fr, "downloads") => "Téléchargements",

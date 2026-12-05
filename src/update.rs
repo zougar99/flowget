@@ -64,7 +64,7 @@ impl Version {
             return None;
         }
         Some(Self(
-            *parts.get(0).unwrap_or(&0),
+            *parts.first().unwrap_or(&0),
             *parts.get(1).unwrap_or(&0),
             *parts.get(2).unwrap_or(&0),
         ))
@@ -151,7 +151,7 @@ pub fn check(url: &str, token: &str) -> Result<Release, String> {
         }
         Err(err) => return Err(err.to_string()),
     };
-    parse_release(&body).map_err(|err| format!("{err}"))
+    parse_release(&body).map_err(|err| err.to_string())
 }
 
 /// True when `found` is newer than `current`.

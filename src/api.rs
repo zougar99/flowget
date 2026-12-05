@@ -55,7 +55,7 @@ impl ApiRequest {
             if let Some(found) = value.get(key) {
                 return Some(found.clone());
             }
-            if let Some(found) = value.get(&key.replace('_', "")) {
+            if let Some(found) = value.get(key.replace('_', "")) {
                 return Some(found.clone());
             }
         }

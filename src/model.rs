@@ -1746,8 +1746,10 @@ mod tests {
     fn the_referrer_is_not_the_note() {
         // A list written before the field existed kept the referrer in the
         // description: it must keep being sent as the Referer header.
-        let mut d = Download::default();
-        d.description = "https://site.test/watch".to_string();
+        let mut d = Download {
+            description: "https://site.test/watch".to_string(),
+            ..Default::default()
+        };
         assert_eq!(d.referrer(), "https://site.test/watch");
 
         // Once the referrer has its own field, writing a note cannot destroy it.
