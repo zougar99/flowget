@@ -1,283 +1,301 @@
-# FlowGet
+<p align="center">
+  <img src="assets/flowget-256.png" width="132" alt="FlowGet logo">
+</p>
 
-A download manager for Windows (Rust + egui) with a browser extension that hands
-links over to the app. Hosted as a private repository.
+<h1 align="center">FlowGet</h1>
 
-## Updates
+<p align="center">
+  <b>A download manager for Windows, built in Rust — with the working style of IDM.</b><br>
+  Segmented and resumable downloads, a browser companion that captures links, an IDM-style
+  toolbar and transfer window, HLS with AES-128, and a small local API for scripts.
+</p>
 
-The app checks for a new version when it opens (Preferences → General → Updates).
-The endpoint is the GitHub *latest release* of this repository. Because the repo
-is private, put a personal access token (with `repo` read access) in
-**Preferences → General → Updates → Access token**; it is stored locally and
-only sent to that endpoint. When a newer release is published, a banner appears
-at the top of the window with a **Download update** button. You can also press
-**Check now** at any time.
+<p align="center">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4">
+  <img alt="Rust" src="https://img.shields.io/badge/rust-edition%202021-B7410E">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.4.1-4F46E5">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-115%20passing-0A7B54">
+  <img alt="Clippy" src="https://img.shields.io/badge/clippy-0%20warnings-0A7B54">
+  <img alt="Repository" src="https://img.shields.io/badge/repository-private-6B7280">
+</p>
 
-- **Parallel segmented downloads** with resume, speed and time-left, duplicate detection, and scheduler/speed limits. A resume compares the length and the validators (ETag / Last-Modified) of the remote file, so a file that changed on the server starts again instead of being joined with old pieces.
-- **Browser integration** — Chrome / Edge (Manifest V3) and Firefox (Manifest V2)
-  capture links through the native messaging host (`com.flowget.host` →
-  `127.0.0.1:1003`). The old WebSocket door is off by default (`--ws` turns it
-  back on): the companion of v2 does not need it and an open loopback port is an
-  attack surface. Supports Alt+click takeover, YouTube MP4/audio flow, media
-  sniffing/HLS, and a page panel including **Download all images** and **Import Browser Downloads**.
-- **HLS streams** — a captured `.m3u8` playlist is downloaded segment by segment and joined into one `.ts` file. The initialization segment of an fMP4 stream (`EXT-X-MAP`) is joined first, and an **AES-128** stream (the usual `EXT-X-KEY`) is decrypted with its key before the join, IV of the tag or media sequence. `SAMPLE-AES` and byte-range playlists are refused with a clear message instead of being saved as a file no player opens. Pause and cancel work on a stream too.
-- **Mirrors and resilience** — downloads can store mirror URLs and the engine falls back across main/mirror URLs on failure. Direct `http://`/`https://` URLs (including direct IP URLs) are supported; proxy can be configured in preferences.
-- **Remote/control interfaces** — local HTTP API on `127.0.0.1:1004` (JSON, one
-  token per installation) and CLI commands for script/VPS/RDP workflows.
-- **Portable and transfer** — `--portable` keeps runtime data beside the executable; import/export download list (JSON) and browser history import are supported.
-- **UX** — Windows toast notifications on completion (optional), image thumbnails in the download list (optional), categories/queue/scheduler/page grabber/media sniffer, and app-owned settings synced with the extension.
-- **Browser settings** — capture rules, context menu, Alt+click takeover, page panel size, completion notifications, referrer sending, local-link capture, and "Download all images" size/extensions. They live **only in the app** (*Browser* button); the companion reads them from there.
-- **One tool with the app** — the extension popup has a quick-add box, a live download list with progress + pause/resume/remove/folder controls, "Grab all links" (opens the app's page grabber), "Download links in selected text", a checkable list of the page's links, a media sniffer, and a picker for the app's own categories. Settings and captures always go to the single app list.
-- **Always available** — the app can start with Windows and stay in the tray (closing the window only hides it; the tray menu's Quit really exits). The browser bridge, the IPC and the API keep running (the WebSocket only with `--ws`), so links are captured even when no window is open.
-- **Languages** — the window can be switched between English, Français, Darija and العربية in *Preferences → General → Language*: the menus, the sidebar, the table headers, the status bar, the toolbar tooltips, the main dialogs (Add, File Info, Preferences, Browser, Scheduler, Grabber, Sniffer, About) and their buttons are translated. The long messages of the engine stay in English (they are also the sentences the logs keep). Arabic script is right-to-left; the layout of egui is left-to-right and it does not join the Arabic letters yet, so Darija in Latin characters is the comfortable choice for Arabic speakers today.
-- **Streams** — the separate video + audio tracks of a stream can be joined into one MP4 with ffmpeg (*Preferences → Downloads → Streams*); stream copy is tried first, then a re-encode.
-- **Torrent links** — `magnet:` and `.torrent` links are handed to a real torrent client (configurable external handler in *Preferences → Network*) instead of failing in the HTTP engine.
+<p align="center">
+  <img src="assets/social-preview.png" width="840" alt="FlowGet">
+</p>
 
-## The mark
+---
 
-One drawing, used everywhere: the window of the app, the icon of the tray, the
-icons of the extension and the icon of the program file. It is drawn by the
-program itself (`src/logo.rs`), so it stays sharp at every size.
+## Why FlowGet
+
+Most browsers can fetch a file, but they do not resume a broken transfer, they do not cut a
+file into pieces, and they forget everything when the tab closes. FlowGet is a desktop
+download manager that does: it keeps the list, splits big files, survives a pause, a crash or
+a reboot, and it lets the browser hand links over to one place — **the way Internet Download
+Manager works**, built from scratch in Rust with `egui`.
+
+The window is a native, custom-painted UI (no Electron): 216 px sidebar, 56 px icon toolbar, a
+transfer window with the map of the pieces, and hover actions on every row.
+
+## What it does
+
+### Downloads
+
+- **Segmented transfers** — a big file is cut into more pieces than there are connections
+  (2× connections, 1 MiB minimum, 64 maximum) and the workers pull them from a queue, so a
+  slow piece never leaves a connection idle.
+- **Resume that is safe** — a resume compares the length, the `ETag` and the `Last-Modified`
+  of the remote file (and checks `Content-Range` while a piece lands). A file that changed on
+  the server, or a server that stopped honouring `Range`, starts again instead of joining old
+  bytes with new ones.
+- **Retries with a watchdog** — a stalled connection is retried with backoff, `Retry-After` is
+  honoured, and a retry counter is never incremented twice for one failure.
+- **Mirrors** — a download can hold mirror URLs; the engine falls back across them.
+- **Speed control** — a total or per-file limit, a free/busy schedule, and a limit per download.
+- **Queues, categories, priority and a scheduler** — start the queue, stop it, move a download
+  up, or start it at a given time. "Stop after N bytes" cuts a file.
+- **Per-download login and proxy** — a `user:password` (Basic header) and a `host:port` proxy
+  can travel with one download, next to the cookies and the referrer captured by the browser.
+- **Checksums and archives** — SHA-256 of a finished file, and optional auto-extract of a zip.
+
+### The IDM-style window
+
+- **Icon toolbar** — start, pause, remove, preferences, browser, scheduler, page grabber,
+  media sniffer, **Start Queue / Stop Queue** — 32×32 icons drawn with shapes and a tooltip.
+- **Transfer window** — status, size, speed and time left, a large progress bar, the map of
+  the pieces and the table of the connections (`N.` / `Downloaded` / `Info`), with
+  Pause/Resume, Open folder, Remove and Open file. It opens when a download starts.
+- **File Info while the bytes arrive** — a download starts while its "Download File Info"
+  window is open (the IDM behaviour), with *Start Download* / *Download Later* / *Cancel*.
+- **Rows with hover actions** — play/pause, remove (with confirmation) and open folder appear
+  on the row under the mouse.
+- **Details panel, dashboard and activity centre** — speed graph, daily figures, the recent
+  events, and a status bar with the theme switch at its right.
+- **Light and dark themes**, drawn with one set of tokens; **Segoe UI** is loaded from Windows
+  at startup, so the letters are the ones of Explorer and Settings.
+
+### Browser capture
+
+- A **native messaging host** (`com.flowget.host` → `127.0.0.1:1003`) lets Chrome/Edge
+  (Manifest V3) and Firefox (Manifest V2) hand a link to the app, with its cookies, referrer,
+  user agent and the size the browser already knew.
+- **Alt+click takeover**, a **media sniffer** (HLS/MP4/audio), a **page grabber** (files,
+  images, links in selected text), **Download all images**, and **Import browser downloads**.
+- Works while the app is in the tray: closing the window hides it, and the bridge keeps
+  answering. A capture that arrives while the app is closed is written ahead to an inbox and
+  picked up on the next start — no link is lost between the ack and the save.
+- DASH manifests (`.mpd`) are **listed but refused** with a clear sentence (see
+  [Known limits](#known-limits)).
+
+### Streams, HLS and torrents
+
+- **HLS** — a `.m3u8` playlist is downloaded segment by segment and joined into one `.ts`
+  file. `EXT-X-MAP` is joined first, and **AES-128** (`EXT-X-KEY`) is decrypted with its key
+  (IV of the tag, or the media sequence number). `SAMPLE-AES` and byte-range playlists are
+  refused with a message instead of being saved as a file no player opens.
+- **Streams** — the separate video and audio tracks can be joined into one MP4 with ffmpeg
+  (*Preferences → Downloads → Streams*), stream copy first, then a re-encode.
+- **Torrents** — `magnet:` and `.torrent` links are handed to a real client instead of failing.
+
+### Languages
+
+The window switches between **English, Français, Darija and العربية** (*Preferences → General →
+Language*): the menus, the sidebar, the table headers, the status bar, the toolbar tooltips,
+the main dialogs and their buttons. The long engine messages stay in English (they are also
+the log lines). Arabic is translated, but `egui` draws left-to-right and does not join the
+Arabic letters yet, so **Darija in Latin characters is the comfortable choice** today.
+
+### Scripts and remote control
+
+- **CLI** (`flowget add/list/status/pause/resume/remove/open/token`).
+- **Local HTTP API** on `127.0.0.1:1004` with one token per installation.
+- **Portable mode** (`--portable`), import/export of the download list, and browser-history import.
+
+## Screenshots
+
+| The list, light theme | The dashboard, dark theme |
+|---|---|
+| <img src="assets/screenshots/list-light.png" width="480" alt="The list in the light theme"> | <img src="assets/screenshots/dashboard-dark.png" width="480" alt="The dashboard in the dark theme"> |
+
+| Transfer window | The window in Darija |
+|---|---|
+| <img src="assets/screenshots/transfer.png" width="480" alt="The transfer window"> | <img src="assets/screenshots/list-darija.png" width="480" alt="The window in Darija"> |
+
+## Install
+
+### The setup program
 
 ```powershell
-cargo run --release --bin make-icons
-```
-
-writes:
-
-- `extension-v2/chrome/icons/icon{16,32,48,64,128}.png` and the same for Firefox
-- `assets/flowget-{16,24,32,48,64,256}.png` and `assets/flowget.ico`
-- the icon inside `flowget.exe` (the taskbar and the Explorer show it)
-
-## Install like any other application (setup.exe)
-
-Build the single self-contained installer:
-
-```powershell
+git clone https://github.com/zougar99/flowget.git
+cd flowget
 powershell -ExecutionPolicy Bypass -File build-setup.ps1
 ```
 
-That produces **`FlowGet-Setup.exe`** (~10 MB) with the app, the browser bridge
-and the extension inside. Double-click it and follow the wizard:
-**Welcome → folder → options → Install → Finish**. It registers the browser
-host, adds Start-menu/Desktop shortcuts, lists FlowGet in *Add or Remove
-Programs*, and saves the GitHub token so updates work. To remove the app, run
-`FlowGet-Setup.exe --uninstall` (or use *Add or Remove Programs*). For scripted
-installs: `FlowGet-Setup.exe --silent --dir "C:\Path"`.
+`build-setup.ps1` produces **`FlowGet-Setup.exe`** (~10 MB): the app, the browser bridge, the
+extension and the native-host registration, in one self-contained file. The setup registers
+the host for the pinned extension id and copies the app where it belongs.
 
-## Install on this PC with PowerShell (one command)
-
-```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1
-```
-
-The installer builds the app, copies `flowget.exe` + `flowget-host.exe` to
-`%LOCALAPPDATA%\FlowGet`, registers the browser host for Chrome/Edge/Firefox,
-creates Start-menu and Desktop shortcuts, writes the installed version, and
-saves your GitHub token (from `gh auth login`) so **updates work automatically**
-even though this is a private repo. Your download list in `%APPDATA%\FlowGet`
-is never touched. Use `-Uninstall` to remove everything except your list.
-
-## Update cycle
-
-When you publish a new version, every installed app shows a banner:
-*A new version is available* with a **Download update** button.
-
-1. Publish (one command — bumps the version everywhere, builds, packages,
-   commits, tags and creates the GitHub release with the zip attached):
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File release.ps1 -Version 0.4.0
-   ```
-2. On each PC, when the banner appears:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File update.ps1
-   ```
-   It downloads the new zip, replaces the binaries, re-registers the bridge and
-   keeps your list and settings.
-
-The check endpoint and token can be changed in *Preferences → General → Updates*.
-The token is read from the preference, then `%APPDATA%\FlowGet\update-token.txt`,
-then `FLOWGET_UPDATE_TOKEN`.
-
-## Build
+### The portable way
 
 ```powershell
 cargo build --release
+.\target\release\flowget.exe --portable
 ```
 
-Two binaries are produced:
+`--portable` keeps the runtime data (the list, the token, the settings) beside the executable
+instead of `%APPDATA%\FlowGet`.
 
-| Binary | Role |
-| --- | --- |
-| `flowget.exe` | the desktop application (the window, the download list) |
-| `flowget-host.exe` | the native messaging host the browser starts |
+### The browser companion
 
-They have to stay in the same folder: the host finds the app next to itself.
+- **Firefox — fully automatic**:
 
-## Install (app + browser bridge)
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File extension-v2\install-v2.ps1 -Browser firefox
+  ```
+
+  The script builds the extension, writes `flowget-firefox.xpi` (a zip with `manifest.json` at
+  its root), writes `policies.json` with `force_installed` and copies it to
+  `Mozilla Firefox\distribution\`: the next start of Firefox installs and enables the
+  companion, no click and no Developer mode.
+- **Chrome / Edge — one click** (Google does not allow an extension to install itself outside
+  the Web Store or an enterprise policy):
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File extension-v2\build.ps1
+  powershell -ExecutionPolicy Bypass -File extension-v2\install-v2.ps1 -Browser chrome
+  ```
+
+  The page `chrome://extensions` and the folder open; turn *Developer mode* on, click
+  *Load unpacked*, choose `extension-v2\chrome`. The id stays
+  `lipnnafdccpiiccngcfnmcadeapcolah` (pinned by the `key` of the manifest), so the host
+  manifest already points at it.
+
+### From source
+
+Requirements: **Rust** (stable, edition 2021) on Windows 10/11. `cargo build --release` is the
+whole build; there is no build script and no downloaded asset.
+
+```powershell
+cargo build --release
+cargo test
+cargo clippy --all-targets
+node --test extension-v2/tests/core.test.mjs
+```
+
+## How it works
+
+```
+browser (extension) --native messaging--> flowget-host.exe --> 127.0.0.1:1003 --> FlowGet
+browser (extension) ---------------------native messaging------------------> inbox/
+a script ------------- HTTP + token -----> 127.0.0.1:1004 --> FlowGet
+a script / the app --- CLI ---------------> flowget add <url>
+```
+
+| Door | Address | Notes |
+|---|---|---|
+| Native messaging host | `127.0.0.1:1003` | fixed local port; the app answers the extension |
+| Local HTTP API | `127.0.0.1:1004` | JSON, **token required** (`X-FlowGet-Token`) |
+| Optional WebSocket | `127.0.0.1:1002` | only with `--ws`; Origin allowlist, 16 connections |
+
+The app is the only writer of the download list (`state.json`, atomic saves). The engine is
+split per connection (threads, no async runtime), and the UI thread owns the state: a finished
+worker is reaped off the UI thread, so the window never joins a thread.
+
+### HTTP API
+
+```powershell
+$token = .\target\release\flowget.exe token
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:1004/add `
+  -Headers @{ "X-FlowGet-Token" = $token } `
+  -ContentType "application/json" `
+  -Body '{"url":"https://example.com/file.zip"}'
+```
+
+`GET /status`, `GET /list`, `GET /help`; mutating calls are `POST /add`, `/pause`,
+`/resume`, `/remove`, `/open`. Every request except `/` and `/help` must carry the token.
+
+### CLI
+
+```powershell
+flowget add https://example.com/file.zip --name file.zip --folder "D:\Downloads"
+flowget list
+flowget status
+flowget token
+flowget pause 3 ; flowget resume 3 ; flowget remove 3 ; flowget open 3
+```
+
+### Browser protocol in one line
+
+The extension sends `{ "action": "download", "url": ..., "cookies": ..., "referrer": ...,
+"user_agent": ..., "content_length": ... }` and the app answers `{ "status": "ok", "id": 7 }`.
+An unreachable app is not lost: the host writes the whole command to `inbox/` before it asks,
+and the app takes it on its next start.
+
+## Project layout
+
+| Path | What it is |
+|---|---|
+| `src/app.rs` | the window, its pages and dialogs, the IPC and the API handlers |
+| `src/engine.rs` | segmented / single / HLS transfer, retries, the probes |
+| `src/hls.rs` | the `.m3u8` reader (segments, key, IV, map, byte ranges) |
+| `src/model.rs` | the download, the settings, the statistics, the state file |
+| `src/logo.rs` | the mark, drawn once for every size |
+| `src/native_host.rs`, `src/inbox.rs`, `src/ws.rs` | the browser bridge (host, inbox, optional WebSocket) |
+| `src/api.rs`, `src/cli.rs` | the local HTTP API and the command line |
+| `src/media_merge.rs`, `src/torrent.rs` | ffmpeg merge and torrent handoff |
+| `extension-v2/` | the companion (shared core, `chrome/` MV3, `firefox/` MV2, tests) |
+| `assets/` | the logo, the icons, the screenshots, the social card |
+| `tools/make-brand.py` | the vector logo and the social card, generated by hand |
+| `build-setup.ps1`, `install.ps1`, `package.ps1` | the setup program and the scripts around it |
+
+## Tests
+
+```
+cargo test --all-targets        115 tests   engine (local HTTP servers), model, HLS, IPC, UI helpers
+cargo clippy --all-targets      0 warnings
+node --test extension-v2/tests/core.test.mjs   8 tests   the capture core
+```
+
+The engine tests start real loopback servers: a pause that resumes, a size cap, a file
+replaced on the server (new length + ETag) that must not be joined with old pieces, a proxy
+that answers `flowget.invalid`, a login that gets `401` without its Basic header and `206`
+with it, and an AES-128 HLS stream that is decrypted and joined byte for byte.
+
+## Known limits
+
+- **DASH manifests** (`.mpd`) are refused with a clear sentence — the manifest is XML, not the
+  video. The Page Grabber and the Media Sniffer list one (a page links it) but mark it in
+  amber, do not select it, and leave it out of a batch. The workaround: capture the playing
+  stream (HLS), or join separate tracks in *Preferences → Downloads → Streams*.
+- **Arabic script** is translated, but `egui` does not join Arabic letters yet; Darija in
+  Latin characters is the comfortable choice.
+- **Chrome/Edge installation is one click**, not zero (a Google rule); Firefox is automatic.
+- **The engine's sentences** stay in English; the window and its dialogs are translated.
+- **No automatic stream merge**: a stream whose audio is a separate track needs the Streams
+  tool, the app does not join the two by itself.
+- **Private repository**: the update check reads the latest release of this repo, which needs
+  a token with `repo` read access (*Preferences → General → Updates*).
+
+## License
+
+Private project. © 2026 zougar99 — all rights reserved; no license is granted for
+redistribution. The dependencies keep their own licenses (see `Cargo.lock`).
+
+---
+
+## بالعربية / Darija
+
+**FlowGet** هو مدير تحميل لويندوز مكتوب بـ Rust، كيخدم بطريقة **IDM**: تحميل مجزأ وكيتكمل من
+بعد التوقف، إضافة المتصفح كتصيفط الروابط، شريط أدوات بالعكس، **نافذة Transfer** فيها خريطة
+الأجزاء وجدول الاتصالات، دعم HLS مع **فك تشفير AES-128**، API محلي مع توكن، ودريجة ف الواجهة.
+
+للتثبيت الكامل (التطبيق + الإضافة):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-The script builds the release binaries, copies them to
-`%LOCALAPPDATA%\FlowGet`, writes the native messaging manifests with the real
-paths and registers the host for Chrome, Edge and Firefox.
+وإلا بغيتي غير الإضافة ف فايرفوكس أوتوماتيكياً:
+`extension-v2\install-v2.ps1 -Browser firefox`.
 
-Then load the extension:
-
-- **Chrome / Edge**: build the extension first
-  (`powershell -ExecutionPolicy Bypass -File extension-v2\build.ps1`), then
-  `chrome://extensions` → *Developer mode* → *Load unpacked* →
-  `extension-v2\chrome`.
-  The id must be `lipnnafdccpiiccngcfnmcadeapcolah` — it is pinned by the
-  `key` field of the manifest, so it never changes.
-- **Firefox**: `powershell -ExecutionPolicy Bypass -File extension-v2\install-v2.ps1 -Browser firefox`
-  installs and enables the companion with no click (a policy file). The manual
-  way stays `about:debugging` → *This Firefox* → *Load Temporary Add-on* →
-  `extension-v2\firefox\manifest.json`.
-
-Details and troubleshooting: [`extension-v2/README.md`](extension-v2/README.md).
-
-## Test the bridge without a browser
-
-```powershell
-powershell -File test-bridge.ps1 -Action ping
-powershell -File test-bridge.ps1 -Action download -Url "https://example.com/file.zip"
-```
-
-The script speaks the real native messaging protocol (4-byte little-endian
-length prefix + UTF-8 JSON).
-
-## How the browser talks to the app
-
-```
-Chrome / Edge / Firefox
-        │  chrome.runtime.sendNativeMessage("com.flowget.host", {...})
-        ▼
-flowget-host.exe        ← the browser starts this for every message
-        │  4-byte LE length + UTF-8 JSON over stdin/stdout
-        ▼
-127.0.0.1:1003         ← the fixed local port of the app
-        ▼
-flowget.exe             ← the running app adds the download and starts it
-```
-
-The extension also talks to the app **directly over a WebSocket**
-(`ws://127.0.0.1:1002`) only when the app is started with `--ws` (kept for the
-old tooling and the tests; the v2 companion does not use it), and otherwise
-falls back to the native messaging host (`127.0.0.1:1003`), which always
-works: Chrome only lets an extension reach the local network when the user
-allows it (the *Local Network Access* permission, new in Chrome 142).
-
-Both ports are on `127.0.0.1` only. The files the two sides share (the port
-file, the lock, the log and the inbox) live **next to the program**
-(`%LOCALAPPDATA%\FlowGet`): the browser starts the native messaging host in a
-sandbox where the files of the user are not visible, so nothing may depend on
-the environment.
-
-**Trust model.** The HTTP API is the only door a web page can reach, so it asks
-for `X-FlowGet-Token`. The native-messaging port (`1003`) is local and does not
-ask: the browser starts the host in a sandbox where it cannot read the token
-file, and a capture would be lost if it were refused. It is reachable by a
-program of the user, which can already write the download folder by itself.
-The WebSocket is off unless `--ws` is given.
-
-- The app is the **only** writer of `%APPDATA%\FlowGet\state.json`: it owns the
-  ids, the order and the status of every download.
-- If the app is closed, the host leaves the link in `%LOCALAPPDATA%\FlowGet\inbox\`
-  and starts the app, which picks it up.
-- Only one instance of the app runs; a second copy hands its request over and
-  quits. The lock is claimed **before** the ports are opened, and the ports
-  are opened without `SO_REUSEADDR` — on Windows a socket with that option
-  may take a port that is already in use, which would leave the browser
-  without a way to reach the app.
-
-## CLI and local HTTP API
-
-The app exposes control surfaces for local scripts and remote desktop/VPS-style workflows (loopback only):
-
-- **CLI** (sends commands to a running instance over IPC):
-  ```powershell
-  flowget status
-  flowget list
-  flowget add "https://example.com/file.zip" --name file.zip --folder "C:\Downloads" --mirror "https://mirror.example/file.zip"
-  flowget pause <id>
-  flowget resume <id>
-  flowget remove <id>
-  flowget open <id>
-  ```
-- **HTTP API** (`http://127.0.0.1:1004`, JSON): `GET /status`, `GET /list`, `GET /help`; mutating endpoints require `POST` (`/add`, `/pause`, `/resume`, `/remove`, `/open`). **Every request except `/` and `/help` must carry `X-FlowGet-Token`** — read it with `flowget token` (it is also in `bridge.token` next to the program). A web page that finds the port cannot guess it, so it cannot add a download or read the list. Example:
-  ```powershell
-  $token = flowget token
-  Invoke-RestMethod -Method Post -Uri http://127.0.0.1:1004/add `
-    -Headers @{ "X-FlowGet-Token" = $token } `
-    -ContentType application/json `
-    -Body '{"url":"https://example.com/file.zip","mirrors":["https://mirror.example/file.zip"]}'
-  ```
-- **Portable mode**: run `flowget.exe --portable` to store runtime/app data beside the executable instead of `%LOCALAPPDATA%\FlowGet`. Use `--api-port <port>` if `1004` is already taken (e.g. on a shared VPS). Build a ready-to-ship portable zip with:
-  ```powershell
-  powershell -ExecutionPolicy Bypass -File package.ps1
-  ```
-  (binaries + extension + usage note, zipped as `target\package\flowget-portable-<version>.zip`).
-
-## Files
-
-| Path | What it is |
-| --- | --- |
-| `src/main.rs` | startup, args (`--portable`), single-instance guard, IPC/API/WS wiring |
-| `src/app.rs` | egui UI/state, command handling, download flow, transfer/import-export, prefs |
-| `src/engine.rs` | download engine (segments, resume, HLS/media, mirror fallback) |
-| `src/model.rs` | download/prefs model, paths, portable mode, state |
-| `src/api.rs` | local HTTP API server (`127.0.0.1:1004`) |
-| `src/cli.rs` | CLI command parsing and IPC client |
-| `src/ipc.rs` | local command channel between host/CLI/API and app |
-| `src/ws.rs` | optional WebSocket server for the extension (`127.0.0.1:1002`, only with `--ws`) |
-| `src/inbox.rs` | queue for links arriving while app is closed |
-| `src/hls.rs` | `.m3u8` playlist parsing |
-| `src/native_host.rs` | native messaging protocol |
-| `src/bin/flowget-host.rs` | native messaging host binary |
-| `src/i18n.rs` | translations (EN/FR/Darija/AR) and RTL text direction |
-| `src/media_merge.rs` | joining DASH video + audio with ffmpeg |
-| `src/torrent.rs` | magnet/.torrent recognition and external handoff |
-| `src/transfer.rs` | list export/import and browser history mapping |
-| `src/toast.rs` | Windows toast notifications |
-| `src/thumbs.rs` | image thumbnail cache/render helpers |
-| `src/logo.rs` | programmatic app/extension branding assets |
-| `extension-v2/` | Chrome/Edge (MV3) and Firefox (MV2) integration, one shared core |
-| `install.ps1` | installs the app and registers the browser bridge |
-| `package.ps1` | builds a portable release zip (binaries + extension + notes) |
-| `test-bridge.ps1` | sends a real native message to the host |
-| `test-websocket.mjs` | talks to the app over WebSocket |
-| `extension-v2/tests/core.test.mjs` | unit tests of the capture core (`node --test`) |
-| `RELEASE-CHECKLIST.md` | manual validation and release/roadmap checklist |
-
-## Known limits
-
-These are the things the app does **not** do today, written down so nothing
-promises more than the code delivers:
-
-- **DASH manifests** (`.mpd`) are refused with a clear sentence — the manifest
-  is XML, not the video, and saving it would be a broken file that looks
-  complete. The Page Grabber and the Media Sniffer list a manifest (a page links
-  it) but they mark it in amber, do not select it, and leave it out of a batch.
-  The workaround: play the video in the browser and capture the stream (HLS), or
-  download the separate tracks and join them in *Preferences → Downloads →
-  Streams* (ffmpeg).
-- **Arabic script** is translated but egui draws left-to-right and does not join
-  the Arabic letters, so the Arabic locale is readable but not beautiful; Darija
-  in Latin characters is the comfortable choice.
-- **Chrome/Edge installation** is one click, not zero: Google does not allow an
-  extension to install itself outside the Web Store or an enterprise policy.
-  Firefox is fully automatic (`extension-v2/install-v2.ps1 -Browser firefox`).
-- **The engine's sentences** (the errors of a download) stay in English: the
-  window, its menus and its dialogs are translated, the log lines are not.
-- **A DASH/HLS stream with separate audio** is not merged automatically; the
-  Streams tool joins two files the user already has.
-
-## Other notes
-
-- `RELEASE-CHECKLIST.md` — user-side validation steps, packaging checks, and prioritized roadmap.
-- `ANALYSIS.md` — what the app does today and what could come next.
-- `MECHANICS.md` — the numbers and rules read out of the real Internet Download Manager, and how this app mirrors them.
-- `.github/workflows/ci.yml` (repo root) — CI for app build/tests and extension checks.
+الحدود المعروفة (DASH، العربية ف الواجهة، كليك Chrome) مكتوبة ف قسم
+[Known limits](#known-limits).

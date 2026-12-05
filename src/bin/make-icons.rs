@@ -38,6 +38,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", path.display());
     }
 
+    // The mark in the sizes the README, the shop page and GitHub use.
+    for size in [512u32, 1024] {
+        let path = assets.join(format!("logo-{size}.png"));
+        write_png(&path, size)?;
+        println!("{}", path.display());
+    }
+
     // The icon of the program file (Windows).
     let ico = assets.join("flowget.ico");
     write_ico(&ico, &[16, 32, 48, 64, 128, 256])?;

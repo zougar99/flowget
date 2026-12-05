@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1" width="1024" height="1024">
+  <defs>
+    <linearGradient id="flowget" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6366F1"/>
+      <stop offset="1" stop-color="#06B6D4"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.02" y="0.02" width="0.96" height="0.96" rx="0.2112" fill="url(#flowget)"/>
+  <circle cx="0.5" cy="0.137" r="0.052" fill="#FFFFFF"/>
+  <circle cx="0.5" cy="0.322" r="0.052" fill="#FFFFFF"/>
+  <circle cx="0.5" cy="0.507" r="0.052" fill="#FFFFFF"/>
+  <path d="M0.235 0.640 L0.765 0.640 L0.5 0.935 Z" fill="#FFFFFF"/>
+</svg>
