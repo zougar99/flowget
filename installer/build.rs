@@ -9,6 +9,16 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=payload.zip");
 
+    // The same for the mark: `build-setup.ps1` copies `assets/flowget.ico`
+    // here before the build, so the wizard's own window carries the icon of
+    // the app. A `cargo build` alone leaves the file empty and the wizard
+    // draws its two letters.
+    let icon = Path::new("icon.ico");
+    if !icon.exists() {
+        fs::write(icon, b"").ok();
+    }
+    println!("cargo:rerun-if-changed=icon.ico");
+
     // The version the wizard shows is the version of the program it installs,
     // not the wizard's own (0.1.0, which never moves). The root manifest is
     // the one place that number lives, so it is read at build time and handed

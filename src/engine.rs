@@ -26,6 +26,82 @@ pub const CONNECT_TIMEOUT_SECS: u64 = 20;
 /// (logs "Connection restarted because of timeout (1)/(2)/(3)").
 pub const MAX_RECONNECT_RETRIES: u32 = 3;
 
+/// How many connections a host answered well with, at least, per download.
+///
+/// It is the idea of Prism (`ARCHITECTURE.md` §4.2, "Server connection
+/// limits"): a server that refuses a burst of connections (`429`, `503`, or a
+/// `403` that comes with a Range request) tells the app how many it can take.
+/// That number is remembered for the host — not for the download — so the next
+/// file from the same site starts with the number the site accepted, instead of
+/// asking again and again with sixteen.
+///
+/// It only ever goes down, and never below [`MIN_HOST_CONNECTIONS`]: a single
+/// bad answer (a captcha page, an expired token) must not lock a host at one
+/// connection for ever.
+const MIN_HOST_CONNECTIONS: usize = 1;
+
+fn host_limits() -> &'static Mutex<std::collections::HashMap<String, usize>> {
+    static LIMITS: OnceLock<Mutex<std::collections::HashMap<String, usize>>> = OnceLock::new();
+    LIMITS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// The number of connections this host answered well with, when it is known.
+///
+/// `None` means "not known": the caller keeps its own number.
+pub fn host_limit(url: &str) -> Option<usize> {
+    let host = crate::model::host_of(url);
+    if host.is_empty() {
+        return None;
+    }
+    let limits = host_limits().lock().ok()?;
+    limits.get(&host).copied()
+}
+
+/// Records that a host refused a burst of connections.
+///
+/// `active` is the number of connections that were running when the refusal
+/// came: the host is remembered with that number, unless it was already lower.
+pub fn lower_host_limit(url: &str, active: usize) {
+    let host = crate::model::host_of(url);
+    if host.is_empty() {
+        return;
+    }
+    let Ok(mut limits) = host_limits().lock() else {
+        return;
+    };
+    let wanted = active.clamp(MIN_HOST_CONNECTIONS, MAX_CONNECTIONS);
+    let entry = limits.entry(host).or_insert(wanted);
+    if wanted < *entry {
+        *entry = wanted;
+    }
+}
+
+/// The connections a download may use: the settings of the user, cut to what
+/// the host is known to accept.
+pub fn connections_for(url: &str, wanted: usize) -> usize {
+    let wanted = wanted.clamp(1, MAX_CONNECTIONS);
+    wanted.min(host_limit(url).unwrap_or(MAX_CONNECTIONS))
+}
+
+/// The limit that the window shows in the status bar (for the tests and for a
+/// future "forget the limits" button).
+pub fn host_limits_snapshot() -> Vec<(String, usize)> {
+    let Ok(limits) = host_limits().lock() else {
+        return Vec::new();
+    };
+    let mut all: Vec<(String, usize)> = limits.iter().map(|(k, v)| (k.clone(), *v)).collect();
+    all.sort();
+    all
+}
+
+/// Drops every remembered host limit (a "reset" in the settings, and the tests
+/// need a clean table).
+pub fn clear_host_limits() {
+    if let Ok(mut limits) = host_limits().lock() {
+        limits.clear();
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiveStatus {
     Running,
@@ -251,11 +327,14 @@ pub struct TaskRuntime {
 /// The map of the pieces is what the window shows under the progress bar:
 /// every small block is a part of the file, and it is green when that part
 /// is already there (the way FlowGet draws it).
-struct SegmentPlan {
-    /// The first byte and the size of every piece.
-    ranges: Vec<(u64, u64)>,
-    /// The file where every piece is written.
-    parts: Vec<PathBuf>,
+enum SegmentPlan {
+    /// One file that is not cut: the map is a single block that grows with the
+    /// bytes on disk (`len` is the total, or 0 while the server has not said
+    /// it).
+    Single { path: PathBuf, len: u64 },
+    /// A download in pieces. The plan is the live one: a piece that is cut
+    /// while the download runs appears as two blocks on the next redraw.
+    Cut { plan: Arc<Plan>, target: PathBuf },
 }
 
 /// The state of one piece of the file.
@@ -299,27 +378,32 @@ impl TaskRuntime {
         let Ok(guard) = self.segments.lock() else {
             return Vec::new();
         };
-        let Some(plan) = guard.as_ref() else {
-            return Vec::new();
-        };
-        plan.ranges
-            .iter()
-            .zip(plan.parts.iter())
-            .map(|((start, len), part)| {
-                let done = fs::metadata(part).map(|m| m.len()).unwrap_or(0).min(*len);
-                SegmentState {
-                    start: *start,
-                    len: *len,
+        match guard.as_ref() {
+            None => Vec::new(),
+            Some(SegmentPlan::Single { path, len }) => {
+                let done = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                vec![SegmentState {
+                    start: 0,
+                    len: (*len).max(done),
                     done,
-                }
-            })
-            .collect()
+                }]
+            }
+            Some(SegmentPlan::Cut { plan, target }) => plan
+                .parts()
+                .into_iter()
+                .map(|(start, end, part)| {
+                    let len = end.saturating_sub(start) + 1;
+                    let done = part_len(target, part).min(len);
+                    SegmentState { start, len, done }
+                })
+                .collect(),
+        }
     }
 
     /// Keeps the pieces of the file, so the window can draw the map of them.
-    fn set_segments(&self, ranges: Vec<(u64, u64)>, parts: Vec<PathBuf>) {
+    fn set_segments(&self, plan: SegmentPlan) {
         if let Ok(mut guard) = self.segments.lock() {
-            *guard = Some(SegmentPlan { ranges, parts });
+            *guard = Some(plan);
         }
     }
 
@@ -679,6 +763,15 @@ fn cleanup_parts(target: &Path, count: usize) {
     for index in 0..count {
         let _ = fs::remove_file(part_path(target, index));
     }
+    // A tail of a cut is past the number of planned pieces and the sidecar does
+    // not know it: every part that exists is removed, up to the ceiling of a
+    // plan (`MAX_PARTS`), so no stray part is left next to a finished or
+    // cancelled file.
+    // (No `break` on a missing one: a tail can be numbered past a planned
+    // piece that a pause left empty, so a gap proves nothing.)
+    for index in count..MAX_PARTS + 1 {
+        let _ = fs::remove_file(part_path(target, index));
+    }
     let _ = fs::remove_file(meta_path(target));
 }
 
@@ -710,6 +803,231 @@ fn plan_ranges(total: u64, connections: usize) -> Vec<SegRange> {
 
 /// The most pieces a download can be cut into (the plan of a big file).
 const MAX_PARTS: usize = 64;
+
+/// The plan of a download that hands its pieces out while it runs.
+///
+/// It is the idea of Prism (`ARCHITECTURE.md` §4.2: "a connection that has
+/// finished its piece takes the largest piece left and cuts it in two") and the
+/// idea IDM is known for: a connection that is faster than its neighbours does
+/// not sit idle while the slowest piece finishes the file alone.
+///
+/// How it works here:
+///
+/// * the planned pieces are handed out one by one to the workers that ask;
+/// * when no planned piece is left, a free worker takes the **widest piece
+///   that is still running** and cuts what is *left of it* in two: the second
+///   half becomes a part file of its own and the worker starts it at once.
+///
+/// A part file is never moved or rewritten, so a resume still finds it, and a
+/// part number is always one fixed range of the file. The end of a running
+/// piece is an `AtomicU64` that its worker re-reads with every block of 64 KiB:
+/// a worker that was cut stops at the new end. If it had already read past that
+/// end, it truncates its own part file — the bytes it lost are the tail that
+/// the other worker is fetching, so nothing is missing.
+struct Plan {
+    /// The first byte of every planned piece.
+    start: Vec<u64>,
+    /// The last byte of every planned piece: it moves down when the piece is
+    /// cut, never up.
+    end: Vec<Arc<AtomicU64>>,
+    /// The part files that cuts created, in the order they were cut.
+    tails: Mutex<Vec<Span>>,
+    /// The pieces that are still waiting for a worker, and the ones that are
+    /// running right now (a running piece can be cut, a waiting one is taken
+    /// whole).
+    state: Mutex<Queues>,
+    /// The next part number a cut takes (the planned count, then one more per
+    /// cut).
+    next_part: AtomicUsize,
+}
+
+#[derive(Default)]
+struct Queues {
+    open: std::collections::BTreeSet<usize>,
+    running: std::collections::BTreeSet<usize>,
+}
+
+/// A tail: the second half of a piece that was cut, and its part file.
+#[derive(Clone, Copy)]
+struct Span {
+    start: u64,
+    end: u64,
+    part: usize,
+}
+
+/// The work a worker does for one part file: a range that nobody else writes.
+struct PieceJob {
+    /// The planned piece this job belongs to (the head), for the bookkeeping.
+    index: usize,
+    /// The number of the part file the job writes.
+    part: usize,
+    /// The first byte of the job in the file.
+    start: u64,
+    /// Where the job stops: a shared end for a head (it can move down), a
+    /// constant for a tail.
+    end: End,
+}
+
+/// Where a worker reads the last byte of its part.
+enum End {
+    /// A head: another worker may pull this end down while it runs.
+    Shared(Arc<AtomicU64>),
+    /// A tail: nobody else touches it.
+    Fixed(u64),
+}
+
+impl End {
+    fn value(&self) -> u64 {
+        match self {
+            End::Shared(end) => end.load(Ordering::SeqCst),
+            End::Fixed(end) => *end,
+        }
+    }
+}
+
+impl Plan {
+    fn new(ranges: &[SegRange]) -> Self {
+        let mut open = std::collections::BTreeSet::new();
+        for index in 0..ranges.len() {
+            open.insert(index);
+        }
+        Self {
+            start: ranges.iter().map(|range| range.start).collect(),
+            end: ranges
+                .iter()
+                .map(|range| Arc::new(AtomicU64::new(range.end)))
+                .collect(),
+            tails: Mutex::new(Vec::new()),
+            state: Mutex::new(Queues {
+                open,
+                running: std::collections::BTreeSet::new(),
+            }),
+            next_part: AtomicUsize::new(ranges.len()),
+        }
+    }
+
+    /// How many bytes of a planned piece are still to come: from its current
+    /// end back to its first byte.
+    fn len(&self, index: usize) -> u64 {
+        let end = self.end[index].load(Ordering::SeqCst);
+        end.saturating_sub(self.start[index]) + 1
+    }
+
+    /// Every part file of the download as `(start, end, part)`, sorted by the
+    /// first byte. It is what the merge reads and what the map in the window
+    /// draws.
+    fn parts(&self) -> Vec<(u64, u64, usize)> {
+        let mut all: Vec<(u64, u64, usize)> = Vec::new();
+        for (index, start) in self.start.iter().enumerate() {
+            let end = self.end[index].load(Ordering::SeqCst);
+            if end >= *start {
+                all.push((*start, end, index));
+            }
+        }
+        if let Ok(tails) = self.tails.lock() {
+            for span in tails.iter() {
+                all.push((span.start, span.end, span.part));
+            }
+        }
+        all.sort_by_key(|(start, _, _)| *start);
+        all
+    }
+
+    /// A worker has finished with the planned piece `index`: it can no longer
+    /// be cut.
+    fn release(&self, index: usize) {
+        if let Ok(mut state) = self.state.lock() {
+            state.running.remove(&index);
+        }
+    }
+}
+
+/// The task of one worker: a piece of the file to write, or `None` when every
+/// byte already has a worker.
+///
+/// The planned pieces go first, whole. When they are all handed out, the widest
+/// piece that is still running is cut: what is left of it (the part file is
+/// read to know what has already arrived) is divided in two, the second half
+/// goes to this worker now, and the end of the first half moves down so its
+/// worker stops there.
+fn next_piece(plan: &Plan, target: &Path) -> Option<PieceJob> {
+    let mut state = plan.state.lock().ok()?;
+    // 1. A planned piece nobody has taken yet: handed out whole.
+    if let Some(index) = state.open.iter().next().copied() {
+        state.open.remove(&index);
+        state.running.insert(index);
+        return Some(PieceJob {
+            index,
+            part: index,
+            start: plan.start[index],
+            end: End::Shared(plan.end[index].clone()),
+        });
+    }
+    // 2. Nothing is waiting: the widest running piece is cut. Its own worker
+    //    keeps the first half, and this worker starts the second one.
+    //
+    //    The candidates are sorted by what is left to fetch for them right
+    //    now, and the first that is worth a cut (at least two [`MIN_SPLIT`])
+    //    is taken: the widest piece may be a piece whose worker is already at
+    //    its end, and the worker below it can still be cut.
+    let mut candidates: Vec<(u64, usize)> = state
+        .running
+        .iter()
+        .map(|index| {
+            (
+                plan.len(*index)
+                    .saturating_sub(part_len(target, *index)),
+                *index,
+            )
+        })
+        .collect();
+    candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    let (remaining, widest) = candidates
+        .into_iter()
+        .find(|(remaining, _)| *remaining >= 2 * MIN_SPLIT)?;
+    let start = plan.start[widest];
+    let end = plan.end[widest].load(Ordering::SeqCst);
+    let have = part_len(target, widest);
+    // A file never grows more than `MAX_PARTS` part files, however long it
+    // runs: the map in the window and the sidecar of a resume both have a
+    // ceiling. The check comes first: a head that was shortened with no tail
+    // to fetch its second half would lose bytes.
+    if plan.next_part.load(Ordering::SeqCst) >= MAX_PARTS {
+        return None;
+    }
+    let mid = start + have + remaining / 2;
+    // The first half stops before the middle; its worker sees it on its next
+    // block. The tail starts at the middle: the two ranges meet with no gap
+    // and no byte in two parts.
+    //
+    // A worker that has already written past the middle (a block in flight
+    // when the cut was decided) keeps its bytes, and the cut is not made: the
+    // piece is simply not cut, and the file still ends right.
+    let written = part_len(target, widest);
+    if written >= mid.saturating_sub(start) {
+        return None;
+    }
+    plan.end[widest].store(mid - 1, Ordering::SeqCst);
+    let part = plan.next_part.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut tails) = plan.tails.lock() {
+        tails.push(Span {
+            start: mid,
+            end,
+            part,
+        });
+    }
+    Some(PieceJob {
+        index: widest,
+        part,
+        start: mid,
+        end: End::Fixed(end),
+    })
+}
+
+/// The smallest piece that is worth cutting in two: 512 KiB, the number of
+/// Prism (`ARCHITECTURE.md` §4.2, "split only if the piece is larger than
+/// 512 KiB").
+const MIN_SPLIT: u64 = 512 * 1024;
 
 /// The simple plan of the old engine: one piece per connection. It is kept for
 /// the tests (the downloads use [`plan_ranges`]).
@@ -922,6 +1240,11 @@ pub struct Probe {
 }
 
 /// The sentence a failed fetch gives the user.
+///
+/// A refusal here does **not** teach the host limit: this is one request, and a
+/// `429` to a single request is a rate limit or a captcha, not a statement
+/// about how many connections the host accepts. Only a refusal that came while
+/// a burst of connections was open (`download_segment`) changes the table.
 fn fetch_message(error: FetchError, prefix: &str) -> String {
     match error {
         FetchError::Status { code, .. } => match code {
@@ -1014,10 +1337,12 @@ fn run(task: Download, rt: Arc<TaskRuntime>, options: EngineOptions) {
             // The parts of a segmented download belong to the old address: the
             // metadata and the parts are thrown away so the next address does
             // not continue a file that was cut from another one.
-            if let Some(meta) = load_meta(&path) {
-                cleanup_parts(&path, meta.segments.len());
-            } else {
-                let _ = std::fs::remove_file(meta_path(&path));
+            let planned = load_meta(&path).map(|meta| meta.segments.len());
+            match planned {
+                Some(count) => cleanup_parts(&path, count),
+                None => {
+                    let _ = std::fs::remove_file(meta_path(&path));
+                }
             }
         }
     }
@@ -1382,9 +1707,9 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
 
     // Join the pieces into the final file. Every segment must be on disk: a
     // missing one would silently produce a shorter video.
-    let ranges: Vec<SegRange> = (0..total_segments)
-        .map(|_| SegRange { start: 0, end: 0 })
-        .collect();
+    // The HLS pieces are not ranges of one file (every segment is its own
+    // request), so the merge only needs their order and their part numbers.
+    let parts: Vec<(u64, u64, usize)> = (0..total_segments).map(|index| (0, 0, index)).collect();
     let mut expected = 0u64;
     for index in 0..total_segments {
         match fs::metadata(part_path(&target, index)) {
@@ -1399,7 +1724,7 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
             }
         }
     }
-    match merge_parts_hashed(&target, &ranges, expected) {
+    match merge_parts_hashed(&target, &parts, expected) {
         Ok((_, hash)) => update_live(rt, |p| {
             // The hash was taken while the pieces were joined: a finished file
             // always carries its fingerprint (no `--checksum` flag to set).
@@ -1580,51 +1905,63 @@ fn run_segmented(
 ) -> bool {
     let path = task.path();
     let count = ranges.len();
+    // A part file past the planned count is a tail of a cut that happened in an
+    // earlier run: the sidecar does not describe it (it keeps the ranges as
+    // they were planned), so the head will be fetched whole again and the tail
+    // is in the way. It is removed, never read.
+    let mut stray = count;
+    while part_path(&path, stray).exists() {
+        let _ = fs::remove_file(part_path(&path, stray));
+        stray += 1;
+    }
     // The pieces are kept, so the window can draw the map of them (the way
-    // FlowGet shows which part of the file is already there).
-    let parts: Vec<PathBuf> = (0..count).map(|index| part_path(&path, index)).collect();
-    let plan: Vec<(u64, u64)> = ranges.iter().map(|r| (r.start, r.len())).collect();
-    rt.set_segments(plan, parts);
+    // FlowGet shows which part of the file is already there). A piece that is
+    // cut while the download runs does not redraw here: the map is read once
+    // per 200 ms from the files on disk, and a tail is one more of them.
+    let shared = Arc::new(Plan::new(&ranges));
+    rt.set_segments(SegmentPlan::Cut {
+        plan: shared.clone(),
+        target: path.clone(),
+    });
     let mut initial = 0u64;
     for (index, range) in ranges.iter().enumerate() {
         initial += part_len(&path, index).min(range.len());
     }
     let done = Arc::new(AtomicU64::new(initial));
+    // The plan hands its pieces out: a worker that finishes takes the widest
+    // piece left and cuts it in two (see `Plan`), so a slow piece never leaves
+    // a connection idle while another one finishes the file alone.
+    let workers = count.min(options.connections.max(1)).max(1);
     update_live(rt, |p| {
         p.downloaded = initial;
         p.total = total;
         p.status = LiveStatus::Running;
         p.error = None;
         p.speed = 0.0;
-        p.connections = count;
+        // The number of connections the window shows is the number that is
+        // really open: a file with two pieces asks the server for two even
+        // when the settings allow sixteen.
+        p.connections = workers;
     });
 
     let mut handles = Vec::new();
     let referrer = task.referrer().to_string();
     let profile = options.profile.clone();
-    // A queue of pieces instead of a thread per piece: there are more pieces
-    // than connections, and a connection that finishes early takes the next
-    // one instead of waiting (the map of IDM, with a plan a resume can keep).
-    let next_piece = Arc::new(AtomicUsize::new(0));
-    let workers = count.min(options.connections.max(1)).max(1);
-    // The plan is shared with the threads (it is read only), so a worker can
-    // take the next piece by its number.
-    let plan_for_workers = Arc::new(ranges.clone());
     for _ in 0..workers {
         let url = task.url.clone();
         let target = path.clone();
-        let ranges = plan_for_workers.clone();
-        let next_piece = next_piece.clone();
+        let plan = shared.clone();
         let worker_rt = rt.clone();
         let worker_done = done.clone();
         let worker_referrer = referrer.clone();
         let worker_profile = profile.clone();
         handles.push(thread::spawn(move || {
             loop {
-                let index = next_piece.fetch_add(1, Ordering::Relaxed);
-                if index >= ranges.len() {
+                // The planned pieces first, then the cuts: the plan is what
+                // decides, and it is a lock and a `max`, not a network call.
+                let Some(piece) = next_piece(&plan, &target) else {
                     return Ok(());
-                }
+                };
                 if worker_rt.cancel.load(Ordering::SeqCst)
                     || worker_rt.pause.load(Ordering::SeqCst)
                 {
@@ -1635,13 +1972,23 @@ fn run_segmented(
                         url: &url,
                         referrer: &worker_referrer,
                         target: &target,
-                        range: ranges[index],
-                        index,
+                        range: SegRange {
+                            start: piece.start,
+                            end: piece.end.value(),
+                        },
+                        end: &piece.end,
+                        index: piece.part,
                         profile: &worker_profile,
                     },
                     &worker_rt,
                     &worker_done,
                 );
+                // Only the worker of a head takes it out of the running set:
+                // the worker of a tail belongs to the same head, which is
+                // still running.
+                if piece.part == piece.index {
+                    plan.release(piece.index);
+                }
                 result.as_ref()?;
             }
         }));
@@ -1669,7 +2016,11 @@ fn run_segmented(
         update_live(rt, |p| {
             p.downloaded = current;
             p.speed = smooth;
-            p.connections = count;
+            // A tail adds a connection while the file runs: the number in the
+            // window follows the plan, not the settings.
+            p.connections = workers
+                .saturating_add(shared.tails.lock().map(|t| t.len()).unwrap_or(0))
+                .min(MAX_CONNECTIONS.max(workers));
         });
     }
 
@@ -1691,7 +2042,9 @@ fn run_segmented(
     }
 
     if rt.cancel.load(Ordering::SeqCst) {
-        cleanup_parts(&path, count);
+        // The plan may have made more part files than it was given (the tails
+        // of the cuts): they all go, and the sidecar with them.
+        cleanup_parts(&path, shared.next_part.load(Ordering::SeqCst).max(count));
         update_live(rt, |p| {
             p.status = LiveStatus::Cancelled;
             p.speed = 0.0;
@@ -1729,17 +2082,20 @@ fn run_segmented(
         return false;
     }
 
-    // Every piece must have the size of its range before the file is built: a
-    // short piece is a corrupt file, not a finished download.
-    for (index, range) in ranges.iter().enumerate() {
-        let have = part_len(&path, index);
-        if have != range.len() {
+    // Every part file must have the size of its range before the file is
+    // built: a short piece is a corrupt file, not a finished download. The
+    // ranges are read now, not as they were planned: a worker may have cut a
+    // piece and another one filled the tail.
+    let parts = shared.parts();
+    for (start, end, part) in &parts {
+        let want = end.saturating_sub(*start) + 1;
+        let have = part_len(&path, *part);
+        if have != want {
             update_live(rt, |p| {
                 p.status = LiveStatus::Error;
                 p.speed = 0.0;
                 p.error = Some(format!(
-                    "A temporary piece is incomplete ({have} of {} bytes).",
-                    range.len()
+                    "A temporary piece is incomplete ({have} of {want} bytes)."
                 ));
                 p.downloaded = done.load(Ordering::Relaxed);
             });
@@ -1755,7 +2111,7 @@ fn run_segmented(
         p.status = LiveStatus::Running;
         p.error = None;
     });
-    match merge_parts_hashed(&path, &ranges, total) {
+    match merge_parts_hashed(&path, &parts, total) {
         Ok((_, hash)) => update_live(rt, |p| {
             // The fingerprint of the whole file, taken during the merge.
             p.sha256 = Some(hash);
@@ -1768,14 +2124,17 @@ fn run_segmented(
             return false;
         }
     }
-    cleanup_parts(&path, count);
+    // The parts of a file that was cut are more than the planned ones: every
+    // part file that was made is removed, the plan's next number included.
+    let made = shared.next_part.load(Ordering::SeqCst).max(count);
+    cleanup_parts(&path, made);
     update_live(rt, |p| {
         p.downloaded = total;
         p.total = total;
         p.speed = 0.0;
         p.status = LiveStatus::Complete;
         p.error = None;
-        p.connections = count;
+        p.connections = 0;
     });
     false
 }
@@ -1785,7 +2144,10 @@ struct SegmentJob<'a> {
     url: &'a str,
     referrer: &'a str,
     target: &'a Path,
+    /// The first byte and the far end the piece was planned with. The end may
+    /// have moved down (a cut): `end` is where the piece really stops.
     range: SegRange,
+    end: &'a End,
     index: usize,
     profile: &'a RequestProfile,
 }
@@ -1800,10 +2162,14 @@ fn download_segment(
         referrer,
         target,
         range,
+        end,
         index,
         profile,
     } = job;
     let part = part_path(target, index);
+    // The planned length, only used to reset a part file that is longer than
+    // the piece (a cut, or a part from a plan that changed): what a worker
+    // really stops at is `end`, read on every block.
     let length = range.len();
     let mut have = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
     if have > length {
@@ -1822,13 +2188,42 @@ fn download_segment(
     let mut progress_bytes = have;
     let mut buffer = vec![0u8; 64 * 1024];
 
-    while have < length {
+    loop {
+        // The length of the piece now: a cut may have shortened it since the
+        // loop began (or since the last block arrived). A block that was in
+        // flight when the cut was decided may have put bytes past that end in
+        // this part file: they belong to the tail's part, and they are cut
+        // back here so the merge finds every byte exactly once.
+        let length_now = end.value().saturating_sub(range.start) + 1;
+        if have > length_now {
+            let excess = have - length_now;
+            if let Ok(file) = OpenOptions::new().write(true).open(&part) {
+                let _ = file.set_len(length_now);
+            }
+            have = length_now;
+            // The counter is given back what this file no longer holds. A
+            // resume counted some of these bytes before the loop: the update
+            // is saturating, so the counter can never go below zero.
+            // `fetch_update` is renamed `try_update` in a future standard
+            // library; the deprecation is not on this toolchain yet, and the
+            // name that works on both is kept.
+            #[allow(deprecated)]
+            let _ = done.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                Some(value.saturating_sub(excess))
+            });
+        }
+        if have >= length_now {
+            break;
+        }
         if rt.cancel.load(Ordering::SeqCst) || rt.pause.load(Ordering::SeqCst) {
             return Ok(());
         }
         let start = range.start + have;
         let agent = build_agent_manual(NO_PROGRESS_TIMEOUT_SECS, profile);
-        let range_header = format!("bytes={start}-{}", range.end);
+        // The request asks for what is left of the piece *now*, not for the
+        // planned end: a reconnection after a cut must not re-fetch the half
+        // that another worker owns.
+        let range_header = format!("bytes={start}-{}", end.value());
         let response = fetch_following(&agent, url, referrer, profile, Some(&range_header));
 
         match response {
@@ -1874,14 +2269,26 @@ fn download_segment(
                             break;
                         }
                     };
-                    let remaining = (length - have) as usize;
+                    // The end of the piece may have been pulled down while
+                    // the bytes were coming (another worker took the second
+                    // half). What is written stops at that end; the rest of
+                    // the response is dropped, and the tail goes to the worker
+                    // that stole it. A block that overshoots it is cut back by
+                    // the top of the outer loop.
+                    let stop = end.value();
+                    let length_now = stop.saturating_sub(range.start) + 1;
+                    let remaining = length_now.saturating_sub(have) as usize;
+                    if remaining == 0 {
+                        let _ = file.flush();
+                        break;
+                    }
                     let take = read.min(remaining);
                     file.write_all(&buffer[..take])
                         .map_err(|e| format!("Could not write a temporary piece: {e}"))?;
                     have += take as u64;
                     done.fetch_add(take as u64, Ordering::Relaxed);
                     rt.account(take as u64);
-                    if have >= length {
+                    if have >= length_now {
                         break;
                     }
                 }
@@ -1913,6 +2320,12 @@ fn download_segment(
                 retry_after,
                 ..
             }) => {
+                // A server that refuses the burst of connections is telling
+                // us how many it wants: the number is remembered for the
+                // host, so the next file starts there.
+                if matches!(code, 403 | 429 | 503) {
+                    lower_host_limit(url, rt.snapshot().connections);
+                }
                 let retryable = code == 408 || code == 429 || code >= 500;
                 if !retryable || attempts >= MAX_RECONNECT_RETRIES {
                     return Err(match code {
@@ -2035,7 +2448,7 @@ pub fn sha256_of(bytes: &[u8]) -> String {
 /// result is `(bytes, sha256)`.
 fn merge_parts_hashed(
     target: &Path,
-    ranges: &[SegRange],
+    parts: &[(u64, u64, usize)],
     expected: u64,
 ) -> Result<(u64, String), String> {
     use sha2::{Digest, Sha256};
@@ -2045,8 +2458,10 @@ fn merge_parts_hashed(
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1024 * 1024];
     let mut built = 0u64;
-    for index in 0..ranges.len() {
-        let part = part_path(target, index);
+    // `parts` is sorted by the first byte: the heads and the tails of the
+    // cuts, in the order of the file.
+    for (_, _, index) in parts {
+        let part = part_path(target, *index);
         let mut input =
             File::open(&part).map_err(|e| format!("A temporary piece is missing: {e}"))?;
         loop {
@@ -2220,7 +2635,10 @@ fn run_single(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
     // The file is not cut into parts, but the map still shows the one piece
     // that grows.
     if total > 0 {
-        rt.set_segments(vec![(0, total)], vec![path.clone()]);
+        rt.set_segments(SegmentPlan::Single {
+            path: path.clone(),
+            len: total,
+        });
     }
 
     let mut file = if resumed {
@@ -3512,6 +3930,149 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_burst_lowers_the_limit_for_the_next_download() {
+        // The table is global: a test that writes to it leaves it clean.
+        clear_host_limits();
+        assert_eq!(connections_for("https://slow.test/big.iso", 16), 16);
+        // Sixteen connections were running when the server said 429: the host
+        // is remembered with that number, and the next file starts there.
+        lower_host_limit("https://slow.test/big.iso", 16);
+        assert_eq!(host_limit("https://slow.test/big.iso"), Some(16));
+        lower_host_limit("https://slow.test/other.iso", 4);
+        assert_eq!(
+            host_limit("https://slow.test/big.iso"),
+            Some(4),
+            "the limit only goes down"
+        );
+        assert_eq!(connections_for("https://slow.test/third.iso", 16), 4);
+        assert_eq!(
+            connections_for("https://fast.test/third.iso", 16),
+            16,
+            "another host keeps its own number"
+        );
+        // A host is known by its name only: the path and the query do not
+        // make another host.
+        lower_host_limit("https://slow.test/a?b=1", 2);
+        assert_eq!(host_limit("https://slow.test/elsewhere/file"), Some(2));
+        // The floor: a host never drops to zero connections.
+        lower_host_limit("https://slow.test/big.iso", 0);
+        assert_eq!(connections_for("https://slow.test/big.iso", 8), 1);
+        clear_host_limits();
+        assert!(host_limits_snapshot().is_empty());
+    }
+
+    #[test]
+    fn a_free_worker_cuts_the_piece_that_is_still_running() {
+        // 8 MiB in two pieces of 4 MiB. Two workers take them; the third call
+        // has no planned piece left, so it cuts the widest running piece and
+        // the head of that piece stops at the middle.
+        let dir = std::env::temp_dir().join(format!("flowget-cut-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let target = dir.join("cut.bin");
+        // Two pieces of 4 MiB each: no planned piece is left after the two
+        // workers have theirs, so the third call can only be a cut.
+        let ranges = vec![
+            SegRange {
+                start: 0,
+                end: 4 * 1024 * 1024 - 1,
+            },
+            SegRange {
+                start: 4 * 1024 * 1024,
+                end: 8 * 1024 * 1024 - 1,
+            },
+        ];
+        let plan = Plan::new(&ranges);
+
+        let first = next_piece(&plan, &target).expect("the first piece");
+        assert_eq!(first.start, ranges[0].start);
+        let second = next_piece(&plan, &target).expect("the second piece");
+        assert_eq!(second.start, ranges[1].start);
+
+        let tail = next_piece(&plan, &target).expect("a cut");
+        // A part that has not started has nothing on disk: the cut is the
+        // second half of the widest piece, and that piece is now shorter.
+        let len = tail.end.value() - tail.start + 1;
+        assert!(len >= MIN_SPLIT, "a tail is at least MIN_SPLIT: {len}");
+        assert_eq!(
+            tail.part,
+            ranges.len(),
+            "the first cut takes the first free part"
+        );
+        // The head of the cut piece is the part that ends right where the tail
+        // starts; it is shorter than the piece as it was planned.
+        let parts_before = plan.parts();
+        let cut_head = parts_before
+            .iter()
+            .find(|(start, end, part)| *start < tail.start && *end + 1 == tail.start && *part < ranges.len())
+            .copied()
+            .expect("the head of the cut");
+        assert!(
+            cut_head.1 < ranges[cut_head.2].end,
+            "the head was shortened to the middle"
+        );
+        let parts = plan.parts();
+        assert_eq!(parts.len(), 3, "two planned pieces and one tail");
+        // Every byte is in exactly one part.
+        assert_eq!(parts.first().unwrap().0, 0);
+        assert_eq!(
+            parts.last().unwrap().1,
+            ranges.last().unwrap().end,
+            "the last byte of the tail is the last byte of the file"
+        );
+        for pair in parts.windows(2) {
+            assert_eq!(pair[0].1 + 1, pair[1].0, "the parts meet");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plan_hands_out_every_piece_once_and_then_stops_cutting_small_ones() {
+        // 4 MiB on three connections: every piece is around 1 MiB, so after
+        // the planned ones only pieces of at least 2 x MIN_SPLIT are cut, and
+        // the plan always ends: `next_piece` returns `None` at some point
+        // (nothing left to cut), and the parts still cover the file.
+        let dir = std::env::temp_dir().join(format!("flowget-plan-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let target = dir.join("plan.bin");
+        let total = 4 * 1024 * 1024u64;
+        let plan = Plan::new(&plan_ranges(total, 3));
+        let mut handed = 0;
+        while next_piece(&plan, &target).is_some() {
+            handed += 1;
+            assert!(handed < 1000, "the plan must run out");
+        }
+        assert!(handed >= 3, "at least the planned pieces were handed out");
+        let parts = plan.parts();
+        let mut covered = 0u64;
+        for (start, end, _) in &parts {
+            covered += end.saturating_sub(*start) + 1;
+        }
+        assert_eq!(covered, total, "every byte is in one part");
+        for pair in parts.windows(2) {
+            assert_eq!(pair[0].1 + 1, pair[1].0, "the parts meet");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_piece_smaller_than_two_min_splits_is_not_cut() {
+        // 600 KiB on 4 connections: no piece is 1 MiB, so no cut can happen.
+        let dir = std::env::temp_dir().join(format!("flowget-small-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let target = dir.join("small.bin");
+        let plan = Plan::new(&plan_ranges(600 * 1024, 4));
+        let mut taken = 0;
+        while let Some(piece) = next_piece(&plan, &target) {
+            assert_eq!(piece.part, piece.index);
+            taken += 1;
+        }
+        assert!(taken >= 1);
+        assert!(plan.tails.lock().unwrap().is_empty());
+        assert_eq!(plan.parts().len(), taken, "no part was added");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_big_file_is_cut_into_more_pieces_than_there_are_connections() {
         // 100 MiB on four connections: 32 pieces of ~3 MiB, so a slow piece does
         // not leave a connection idle.
@@ -3932,17 +4493,14 @@ mod tests {
         let target = dir.join("movie.bin");
         std::fs::write(part_path(&target, 0), [1u8, 2, 3, 4]).unwrap();
         std::fs::write(part_path(&target, 1), [5u8, 6]).unwrap();
-        let ranges = vec![
-            SegRange { start: 0, end: 3 },
-            SegRange { start: 4, end: 7 },
-        ];
-        let error = merge_parts_hashed(&target, &ranges, 8).expect_err("a short piece must fail");
+        let parts = vec![(0u64, 3u64, 0usize), (4, 7, 1)];
+        let error = merge_parts_hashed(&target, &parts, 8).expect_err("a short piece must fail");
         assert!(error.contains("short"), "{error}");
         assert!(!target.exists(), "no file may be reported as finished");
 
         // The same two pieces, complete, make the file.
         std::fs::write(part_path(&target, 1), [5u8, 6, 7, 8]).unwrap();
-        merge_parts_hashed(&target, &ranges, 8).expect("a complete file must merge");
+        merge_parts_hashed(&target, &parts, 8).expect("a complete file must merge");
         assert_eq!(fs::metadata(&target).unwrap().len(), 8);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -4360,8 +4918,8 @@ mod tests {
         // Two pieces, the way the engine writes them.
         fs::write(part_path(&target, 0), &body[..170_000]).expect("piece 0");
         fs::write(part_path(&target, 1), &body[170_000..]).expect("piece 1");
-        let ranges = [SegRange { start: 0, end: 169_999 }, SegRange { start: 170_000, end: 299_999 }];
-        let (built, hash) = merge_parts_hashed(&target, &ranges, body.len() as u64)
+        let parts = [(0u64, 169_999u64, 0usize), (170_000, 299_999, 1)];
+        let (built, hash) = merge_parts_hashed(&target, &parts, body.len() as u64)
             .expect("the pieces are joined");
         assert_eq!(built, body.len() as u64);
         assert_eq!(fs::read(&target).expect("the file"), body);

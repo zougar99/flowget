@@ -41,8 +41,10 @@ function renderMedia(items) {
     name.textContent = item.filename || item.url.split("/").pop() || item.url;
     name.title = item.url;
     var kind = document.createElement("span");
-    kind.className = "kind";
-    kind.textContent = item.kind || "file";
+    kind.className = "kind " + (
+      /hls|dash|stream/i.test(String(item.kind || "")) ? "run" : ""
+    );
+    kind.textContent = String(item.kind || "file").toUpperCase();
     var button = document.createElement("button");
     button.textContent = "Get";
     button.addEventListener("click", async function () {
@@ -71,9 +73,28 @@ function renderDownloads(rows) {
     name.title = row.url;
     var percent = row.size > 0 ? Math.round((row.downloaded / row.size) * 100) + "%" : "";
     var kind = document.createElement("span");
-    kind.className = "kind";
-    kind.textContent = (row.status || "") + (percent ? " · " + percent : "");
+    // Prism's status tokens in the popup too: the same green, amber, red and
+    // blue as the row of the app.
+    var status = String(row.status || "");
+    kind.className = "kind " + (
+      /complet|done|finish/i.test(status) ? "done" :
+      /error|fail|refus/i.test(status) ? "wait" :
+      /run|download/i.test(status) ? "run" : ""
+    );
+    kind.textContent = (status || "") + (percent ? " · " + percent : "");
     li.append(name, kind);
+    // A running row carries its bar: the number is not the only thing the eye
+    // can read at a glance.
+    if (row.size > 0 && row.downloaded > 0 && row.downloaded < row.size) {
+      var bar = document.createElement("div");
+      bar.className = "bar";
+      var fill = document.createElement("i");
+      fill.style.width = Math.max(2, Math.min(100, (row.downloaded / row.size) * 100)) + "%";
+      bar.appendChild(fill);
+      li.appendChild(bar);
+      li.style.flexWrap = "wrap";
+      bar.style.flexBasis = "100%";
+    }
     downloadList.appendChild(li);
   });
 }

@@ -203,6 +203,57 @@ fn accent_text_color() -> Color32 {
     }
 }
 
+/// The accent as a gradient: `--gradient-accent` and `--progress-fill` of
+/// Prism. The second stop is the accent mixed a quarter towards white on the
+/// dark theme (a beam has a bright end) and towards black on the light one.
+///
+/// It is drawn as a horizontal gradient in two bands; egui has no mesh
+/// gradient on a rectangle without a texture, and two bands at this size read
+/// as one smooth ramp.
+fn paint_accent_gradient(painter: &egui::Painter, rect: Rect, radius: f32) {
+    let start = accent();
+    let end = design::mix(start, if dark_mode() { WHITE } else { Color32::BLACK }, 0.22);
+    let middle = design::mix(start, end, 0.5);
+    let half = rect.width() / 2.0;
+    painter.rect_filled(
+        Rect::from_min_size(rect.min, Vec2::new(half, rect.height())),
+        egui::CornerRadius {
+            nw: radius as u8,
+            sw: radius as u8,
+            ne: 0,
+            se: 0,
+        },
+        start,
+    );
+    painter.rect_filled(
+        Rect::from_min_size(
+            egui::pos2(rect.left() + half, rect.top()),
+            Vec2::new(half, rect.height()),
+        ),
+        egui::CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: radius as u8,
+            se: radius as u8,
+        },
+        middle,
+    );
+    // A soft cap at the far end, so the ramp does not stop on a hard edge.
+    painter.rect_filled(
+        Rect::from_min_size(
+            egui::pos2(rect.right() - 3.0, rect.top()),
+            Vec2::new(3.0, rect.height()),
+        ),
+        egui::CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: radius as u8,
+            se: radius as u8,
+        },
+        end,
+    );
+}
+
 /// The colour of the quiet text in the window.
 fn muted_color() -> Color32 {
     if DARK_MODE.load(Ordering::Relaxed) {
@@ -302,41 +353,53 @@ fn describe_ago(elapsed: Duration) -> String {
     }
 }
 
-const BG: Color32 = Color32::from_rgb(0xED, 0xF1, 0xF7);
+// ---------------------------------------------------------------------------
+// The palette: Prism's "Obsidian" (dark) and "Porcelain" (light), from
+// `app/src/design/tokens.css`. The names below are the semantic tokens of that
+// file, not hex values picked here: a painter asks for a *role* (a sheet, a
+// raised card, a quiet line), so the two themes can move together and a third
+// one would only be a new block.
+// ---------------------------------------------------------------------------
+
+/// The window behind everything: the canvas the glass sits on.
+const BG: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEE);
+/// A raised sheet (the light theme's cards are white porcelain).
 const WHITE: Color32 = Color32::WHITE;
 
 fn panel_fill(theme: Theme) -> Color32 {
     match theme {
         Theme::Light => BG,
-        Theme::Dark => Color32::from_rgb(0x0F, 0x11, 0x17),
+        Theme::Dark => Color32::from_rgb(0x0D, 0x0E, 0x13), // --surface-base
     }
 }
 
 fn card_fill(theme: Theme) -> Color32 {
     match theme {
-        Theme::Light => WHITE,
-        Theme::Dark => Color32::from_rgb(0x17, 0x1A, 0x22),
+        Theme::Light => WHITE, // --surface-raised
+        Theme::Dark => Color32::from_rgb(0x14, 0x15, 0x1C), // --surface-raised
     }
 }
 
 fn card_text(theme: Theme) -> Color32 {
     match theme {
         Theme::Light => TEXT,
-        Theme::Dark => Color32::from_rgb(0xE7, 0xEA, 0xF0),
+        Theme::Dark => Color32::from_rgb(0xEC, 0xEE, 0xF4), // --text-primary
     }
 }
 
 fn card_muted(theme: Theme) -> Color32 {
     match theme {
         Theme::Light => MUTED,
-        Theme::Dark => Color32::from_rgb(0x9A, 0xA3, 0xB4),
+        Theme::Dark => Color32::from_rgb(0xA3, 0xA7, 0xB5), // --text-secondary
     }
 }
 
 fn card_border(theme: Theme) -> Color32 {
     match theme {
         Theme::Light => BORDER,
-        Theme::Dark => Color32::from_rgb(0x26, 0x2B, 0x36),
+        // --border-default is white at 10 %: a translucent line over whatever
+        // the card sits on, which egui paints as a solid here.
+        Theme::Dark => Color32::from_rgb(0x26, 0x28, 0x32),
     }
 }
 
@@ -352,13 +415,18 @@ fn card_border_stroke(theme: Theme) -> Color32 {
 fn menu_fill(theme: Theme) -> Color32 {
     match theme {
         Theme::Light => MENU_BG,
-        Theme::Dark => Color32::from_rgb(0x1B, 0x1F, 0x28),
+        Theme::Dark => Color32::from_rgb(0x1A, 0x1B, 0x23), // --surface-overlay
     }
 }
 
+/// The sidebar is the one surface that is a *material* rather than a solid: in
+/// Prism it is the glass panel over the ambient canvas. egui cannot blur what
+/// is behind a panel, so the glass is approximated by the tint of that panel
+/// (light: the white of the sheet, a little cooler; dark: a shade above the
+/// canvas) plus the glass rim that `design::paint_glass_rim` draws on its edge.
 fn sidebar_fill(dark: bool) -> Color32 {
     if dark {
-        Color32::from_rgb(0x12, 0x14, 0x1C)
+        Color32::from_rgb(0x14, 0x15, 0x1C) // --glass-tint over --bg-canvas
     } else {
         SIDEBAR
     }
@@ -366,47 +434,55 @@ fn sidebar_fill(dark: bool) -> Color32 {
 
 fn toolbar_fill(theme: Theme) -> Color32 {
     match theme {
-        Theme::Light => WHITE,
-        Theme::Dark => Color32::from_rgb(0x17, 0x1A, 0x22),
+        Theme::Light => Color32::from_rgb(0xFB, 0xFB, 0xFD), // --surface-base
+        Theme::Dark => Color32::from_rgb(0x14, 0x15, 0x1C),  // --glass-tint
     }
 }
 
 fn status_bar_fill(theme: Theme) -> Color32 {
     match theme {
-        Theme::Light => Color32::from_rgb(0xF1, 0xF5, 0xF9),
-        Theme::Dark => Color32::from_rgb(0x13, 0x16, 0x1D),
+        Theme::Light => Color32::from_rgb(0xF0, 0xF1, 0xF5), // --surface-sunken
+        Theme::Dark => Color32::from_rgb(0x09, 0x0A, 0x0E),  // --surface-sunken
     }
 }
 
 fn table_header_fill(theme: Theme) -> Color32 {
     match theme {
-        Theme::Light => Color32::from_rgb(0xF8, 0xFA, 0xFC),
-        Theme::Dark => Color32::from_rgb(0x1B, 0x1F, 0x28),
+        Theme::Light => Color32::from_rgb(0xFF, 0xFF, 0xFF), // --surface-raised
+        Theme::Dark => Color32::from_rgb(0x14, 0x15, 0x1C),  // --surface-raised
     }
 }
 
 fn grid_fill(theme: Theme) -> Color32 {
     match theme {
         Theme::Light => GRID,
-        Theme::Dark => Color32::from_rgb(0x24, 0x29, 0x33),
+        Theme::Dark => Color32::from_rgb(0x1A, 0x1B, 0x23), // --surface-overlay
     }
 }
 
-const SIDEBAR: Color32 = Color32::from_rgb(0xF8, 0xFA, 0xFC);
-const MENU_BG: Color32 = Color32::from_rgb(0xF1, 0xF5, 0xF9);
-const BORDER: Color32 = Color32::from_rgb(0xE3, 0xE8, 0xEF);
-const GRID: Color32 = Color32::from_rgb(0xEE, 0xF2, 0xF7);
-const TEXT: Color32 = Color32::from_rgb(0x0F, 0x17, 0x2A);
-const MUTED: Color32 = Color32::from_rgb(0x5E, 0x6E, 0x84);
+const SIDEBAR: Color32 = Color32::from_rgb(0xF8, 0xF9, 0xFC); // --glass-tint, light
+const MENU_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF); // --surface-overlay
+const BORDER: Color32 = Color32::from_rgb(0xE3, 0xE5, 0xEB); // --border-default, light
+const GRID: Color32 = Color32::from_rgb(0xF0, 0xF1, 0xF5); // --divider, light
+const TEXT: Color32 = Color32::from_rgb(0x11, 0x13, 0x18); // --text-primary, light
+const MUTED: Color32 = Color32::from_rgb(0x5E, 0x63, 0x73); // --text-tertiary, light
 /// The accent in force (the one the user picked in Preferences). It is a
 /// function and not a constant since Prism's six presets arrived: the painters
 /// ask [`design::accent`], which the window registers once per frame.
 fn accent() -> Color32 {
     design::accent()
 }
-const GREEN: Color32 = Color32::from_rgb(0x0A, 0x7B, 0x54);
-const AMBER: Color32 = Color32::from_rgb(0xB4, 0x53, 0x09);
-const RED: Color32 = Color32::from_rgb(0xDC, 0x26, 0x3C);
+/// Prism's status tokens, for the place that has no theme at hand: a toast
+/// painted before the frame knows the theme, or a test.
+fn green() -> Color32 {
+    design::status_tone(design::StatusTone::Done, dark_mode())
+}
+fn amber() -> Color32 {
+    design::status_tone(design::StatusTone::Waiting, dark_mode())
+}
+fn red() -> Color32 {
+    design::status_tone(design::StatusTone::Failed, dark_mode())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
@@ -815,6 +891,9 @@ struct GrabberState {
     items: Vec<GrabLink>,
     error: Option<String>,
     scanning: bool,
+    /// The scan is a yt-dlp job, not the page scanner: the dialog shows what
+    /// the tool says, and its lines become the files.
+    ytdlp: bool,
     rx: Option<Receiver<Result<Vec<GrabLink>, String>>>,
 }
 
@@ -903,9 +982,9 @@ impl NoticeKind {
     fn color(self) -> Color32 {
         match self {
             NoticeKind::Info => accent(),
-            NoticeKind::Done => GREEN,
-            NoticeKind::Warn => AMBER,
-            NoticeKind::Error => RED,
+            NoticeKind::Done => green(),
+            NoticeKind::Warn => amber(),
+            NoticeKind::Error => red(),
         }
     }
 }
@@ -929,8 +1008,22 @@ struct MiniSnapshot {
     reduce_motion: bool,
 }
 
+/// An install of an external tool that runs in the background: the window
+/// keeps drawing while a build of ffmpeg comes down.
+struct ToolJob {
+    tool: crate::tools::Tool,
+    progress: std::sync::Arc<std::sync::Mutex<(u64, u64)>>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>,
+}
+
 /// The button a toast offers: the one thing the user is likely to want next.
+///
+/// `OpenFolder`, `CopyText` and `RemoveRow` are the shape of the API (Prism's
+/// `ToastHost` offers them); a toast that uses them is a two-line change, so
+/// they stay here instead of being re-invented at each call.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 enum ToastAction {
     OpenFile(String),
     OpenFolder(String),
@@ -1040,6 +1133,8 @@ pub struct FlowGetApp {
     show_grabber: bool,
     show_media_sniffer: bool,
     show_about: bool,
+    /// The sheet of the changes of this version (Prism's whats-new).
+    show_whats_new: bool,
     confirm_remove: Option<u64>,
     /// The question "remove these N files?" — one entry per selected row.
     confirm_remove_many: Vec<u64>,
@@ -1052,6 +1147,7 @@ pub struct FlowGetApp {
     /// The ids whose background jobs (the fingerprint, the archive) have
     /// already been started once: a finished row is swept only one time.
     post_jobs_started: std::collections::HashSet<u64>,
+
     /// The file info window that shows the details of a file before it is
     /// fetched. It holds the id of the download it belongs to.
     file_info: Option<u64>,
@@ -1091,6 +1187,10 @@ pub struct FlowGetApp {
     merge_video: String,
     merge_audio: String,
     merge_status: String,
+    /// What the tools page says about yt-dlp and ffmpeg (found, version, or
+    /// the error of an install), and the install that is running.
+    tool_note: [String; 2],
+    tool_job: Option<ToolJob>,
     /// The result of the update check, received from the background thread.
     update_rx: Option<std::sync::mpsc::Receiver<Result<crate::update::Release, String>>>,
     update_note: String,
@@ -1238,6 +1338,10 @@ enum Job {
     Extracted { id: u64, folder: String },
     /// The archive could not be opened.
     ExtractFailed { message: String },
+    /// The two tracks of a DASH pair were joined.
+    Merged { id: u64, path: String },
+    /// The two tracks of a DASH pair could not be joined.
+    MergeFailed { id: u64, message: String },
 }
 
 /// A download that is about to be added to the list.
@@ -1258,7 +1362,7 @@ struct NewDownload {
 /// Everything here is applied before the folder is created and the name is
 /// made unique, so an override cannot be undone by a post-hoc patch after the
 /// engine already started.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct AddOverrides {
     folder: Option<String>,
     mirrors: Vec<String>,
@@ -1286,6 +1390,10 @@ struct AddOverrides {
     checksum: Option<String>,
     /// Put the date of the server on the finished file (`--remote-time`).
     remote_time: bool,
+    /// One half of a DASH pair: which track this download is, the URL of the
+    /// other one and the name of the joined file. The two downloads of a pair
+    /// each carry it, so the merge survives a restart.
+    dash_half: Option<crate::model::DashHalf>,
 }
 
 impl FlowGetApp {
@@ -1419,6 +1527,11 @@ impl FlowGetApp {
         let wanted_transfer = wanted == "transfer";
         // The jobs of the background (the fingerprint, the archives) give
         // their result back through this channel.
+        // Read before `prefs` is moved into the app: the sheet of the changes
+        // asks whether this version was already seen.
+        let show_whats_new =
+            crate::whats_new::notes_for(env!("CARGO_PKG_VERSION"), &prefs.whats_new_seen)
+                .is_some();
         let (jobs_tx, jobs_rx) = std::sync::mpsc::channel::<Job>();
         let frames = Arc::new(AtomicU64::new(0));
         let mut app = Self {
@@ -1445,6 +1558,7 @@ impl FlowGetApp {
             show_grabber: false,
             show_media_sniffer,
             show_about: false,
+            show_whats_new,
             confirm_remove: None,
             confirm_remove_many: Vec::new(),
             duplicate_dialog: None,
@@ -1469,6 +1583,8 @@ impl FlowGetApp {
             merge_video: String::new(),
             merge_audio: String::new(),
             merge_status: String::new(),
+            tool_note: [String::new(), String::new()],
+            tool_job: None,
             update_rx: None,
             update_note: String::new(),
             update_url: String::new(),
@@ -1726,6 +1842,173 @@ impl FlowGetApp {
     /// egui's own `copy_text` does under the hood.
     fn clipboard_set(&mut self, text: String) {
         self.pending_clipboard = Some(text);
+    }
+
+    /// One tool of the Preferences page: what was found, and the two buttons
+    /// (download the official build, or forget the path of the settings).
+    ///
+    /// The install runs in a thread of its own (`ToolJob`), so the window keeps
+    /// drawing while a 100 MB ffmpeg comes down: the card shows the same bar as
+    /// a download row.
+    fn tool_row(&mut self, ui: &mut egui::Ui, prefs: &mut crate::model::Prefs, tool: crate::tools::Tool, slot: usize) {
+        use crate::tools;
+        ui.add_space(6.0);
+        let configured = match tool {
+            tools::Tool::YtDlp => &mut prefs.ytdlp_path,
+            tools::Tool::Ffmpeg => &mut prefs.ffmpeg_path,
+        };
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tool.label())
+                    .size(11.5)
+                    .strong()
+                    .color(text_color()),
+            );
+            // What the search found: a path and a version, or "not found".
+            let found = tools::locate(tool, configured);
+            let (text, colour) = match &found {
+                Some(path) => (
+                    format!(
+                        "{}  ·  {}",
+                        path.display(),
+                        tools::version(tool, configured).unwrap_or_else(|| "version unknown".to_string())
+                    ),
+                    design::status_tone(design::StatusTone::Done, dark_mode()),
+                ),
+                None => (
+                    "not found".to_string(),
+                    design::status_tone(design::StatusTone::Idle, dark_mode()),
+                ),
+            };
+            ui.label(RichText::new(text).size(10.0).color(colour));
+        });
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(configured)
+                    .desired_width(250.0)
+                    .hint_text(if tool.is_single_file() { "yt-dlp (from PATH)" } else { "ffmpeg (from PATH)" }),
+            );
+            let busy = self
+                .tool_job
+                .as_ref()
+                .map(|job| job.tool == tool)
+                .unwrap_or(false);
+            if ui
+                .add_enabled(!busy, egui::Button::new("Download the official build"))
+                .clicked()
+            {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let progress = std::sync::Arc::new(std::sync::Mutex::new((0u64, 0u64)));
+                let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let worker_progress = progress.clone();
+                let worker_cancel = cancel.clone();
+                let options = crate::engine::EngineOptions::default();
+                std::thread::spawn(move || {
+                    let result = tools::install(
+                        tool,
+                        &|done, total| {
+                            if let Ok(mut slot) = worker_progress.lock() {
+                                *slot = (done, total);
+                            }
+                        },
+                        &worker_cancel,
+                        &options,
+                    );
+                    let _ = tx.send(result);
+                });
+                self.tool_job = Some(ToolJob {
+                    tool,
+                    progress,
+                    cancel,
+                    rx,
+                });
+            }
+            if busy {
+                if ui.button("Stop").clicked() {
+                    if let Some(job) = self.tool_job.as_ref() {
+                        job.cancel.store(true, Ordering::SeqCst);
+                    }
+                }
+                // The bar of the install, on the same rules as a download.
+                if let Some(job) = self.tool_job.as_ref() {
+                    if let Ok(state) = job.progress.lock() {
+                        let (done, total) = *state;
+                        let fraction = if total > 0 {
+                            (done as f32 / total as f32).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let (bar, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width().min(180.0), 6.0),
+                            Sense::hover(),
+                        );
+                        paint_progress(
+                            ui.painter(),
+                            bar,
+                            fraction,
+                            Status::Downloading,
+                            6.0,
+                            self.prefs.theme,
+                            ui.input(|input| input.time) as f32,
+                        );
+                    }
+                }
+            }
+            if !self.tool_note[slot].is_empty() {
+                ui.label(
+                    RichText::new(&self.tool_note[slot])
+                        .size(10.0)
+                        .color(muted_color()),
+                );
+            }
+        });
+    }
+
+    /// Takes the answer of a finished tool install (once per frame, before the
+    /// window is drawn).
+    fn poll_tool_job(&mut self) {
+        // The answer is taken first, so the borrow of `self.tool_job` ends
+        // before anything else on `self` changes.
+        let Some(job) = self.tool_job.as_ref() else {
+            return;
+        };
+        let tool = job.tool;
+        let answer = job.rx.try_recv();
+        if matches!(&answer, Err(std::sync::mpsc::TryRecvError::Empty)) {
+            return;
+        }
+        let slot = match tool {
+            crate::tools::Tool::YtDlp => 0,
+            crate::tools::Tool::Ffmpeg => 1,
+        };
+        match answer {
+            Ok(Ok(path)) => {
+                self.tool_note[slot] = format!("Installed: {}", path.display());
+                self.set_note(format!("{} installed", tool.label()));
+                self.tool_job = None;
+                // The path of the settings follows the program that was just
+                // installed, so the next merge uses it without a search.
+                match tool {
+                    crate::tools::Tool::YtDlp => {
+                        self.prefs.ytdlp_path = path.to_string_lossy().to_string()
+                    }
+                    crate::tools::Tool::Ffmpeg => {
+                        self.prefs.ffmpeg_path = path.to_string_lossy().to_string()
+                    }
+                }
+                self.dirty = true;
+            }
+            Ok(Err(message)) => {
+                self.tool_note[slot] = message.clone();
+                self.set_note(format!("{}: {message}", tool.label()));
+                self.tool_job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.tool_note[slot] = "The install stopped.".to_string();
+                self.tool_job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
     }
 
     fn set_note(&mut self, text: impl Into<String>) {
@@ -2042,7 +2325,10 @@ impl FlowGetApp {
             self.prefs.speed_limit_kbps
         };
         let options = engine::EngineOptions {
-            connections: self.prefs.connections.clamp(1, engine::MAX_CONNECTIONS),
+            // What the host accepted the last time wins over the setting: a
+            // site that answered 429 to sixteen connections is asked with the
+            // number it did answer.
+            connections: engine::connections_for(&task.url, self.prefs.connections),
             speed_limit_kbps: limit,
             profile: engine::RequestProfile {
                 // The browser of the capture wins over the one of the settings.
@@ -2768,6 +3054,7 @@ impl FlowGetApp {
             // The date of the site on the file, when the capture asked for it
             // or when the preference of the app turns it on for everything.
             remote_time: overrides.remote_time || self.prefs.remote_time,
+            dash_pair: overrides.dash_half.clone(),
             ..Default::default()
         };
         self.rows.insert(
@@ -2988,9 +3275,10 @@ impl FlowGetApp {
                         self.complete_dialog = Some(row.d.id);
                     }
                     // The sound and the note of the tray: the user knows the
-                    // file is there, even when the window is closed.
-                    if self.prefs.sound_on_complete {
-                        beep_done();
+                    // file is there, even when the window is closed. The
+                    // chime is the one chosen in Preferences (Prism's eleven).
+                    if self.prefs.sound_on_complete && !was_complete {
+                        crate::sound::complete(self.prefs.complete_sound);
                     }
                     // The notification note stays inside its own preference.
                     if self.prefs.notify_on_complete {
@@ -3038,13 +3326,20 @@ impl FlowGetApp {
                             NoticeKind::Warn,
                             format!("{} retries in {wait}s", row.d.filename),
                         ));
-                    } else if self.prefs.windows_toast {
-                        let name = row.d.filename.clone();
-                        crate::toast::show(
-                            crate::toast::APP_TITLE,
-                            &format!("Download failed: {name}"),
-                            None,
-                        );
+                    } else {
+                        // The last failure: this one has a sound, and the
+                        // toast of Windows when it is asked for.
+                        if self.prefs.sound_on_failed {
+                            crate::sound::failed();
+                        }
+                        if self.prefs.windows_toast {
+                            let name = row.d.filename.clone();
+                            crate::toast::show(
+                                crate::toast::APP_TITLE,
+                                &format!("Download failed: {name}"),
+                                None,
+                            );
+                        }
                     }
                     terminal.push(index);
                 }
@@ -3128,6 +3423,7 @@ impl FlowGetApp {
             self.post_jobs_started.insert(id);
             self.start_post_jobs(id);
         }
+        self.start_dash_merges();
         if self.post_jobs_started.len() > self.rows.len() {
             let ids: std::collections::HashSet<u64> = self.rows.iter().map(|r| r.d.id).collect();
             self.post_jobs_started.retain(|id| ids.contains(id));
@@ -3136,6 +3432,109 @@ impl FlowGetApp {
         // finished, so the list is not borrowed twice.
         if let Some(name) = finished {
             self.set_note(format!("{name} is finished."));
+        }
+    }
+
+    /// Joins the two halves of a DASH pair when both are finished.
+    ///
+    /// The pair lives on the two downloads (`Download::dash_pair`), so the
+    /// merge survives a restart, a pause and a queue. The work is the one the
+    /// transfer window already does with ffmpeg (`media_merge::DashPair`), in
+    /// a thread of its own: an hour of video takes a moment to join, and the
+    /// window keeps answering. A pair whose rows are not both `Complete` yet,
+    /// or whose ffmpeg is not there, waits for the next frame — nothing is
+    /// lost and nothing spins.
+    fn start_dash_merges(&mut self) {
+        let halves: Vec<(u64, crate::model::DashHalf)> = self
+            .rows
+            .iter()
+            .filter(|r| r.d.status == Status::Complete)
+            .filter_map(|r| r.d.dash_pair.clone().map(|half| (r.d.id, half)))
+            .collect();
+        if halves.is_empty() {
+            return;
+        }
+        let ffmpeg = self.prefs.ffmpeg_path.clone();
+        // ffmpeg can be installed from Preferences; the pair waits for it.
+        if !media_merge::ffmpeg_available(&ffmpeg) {
+            return;
+        }
+        for (id, half) in halves {
+            // The other track: the same output name, the other track, and
+            // finished. Its own half says which is which, so the two rows are
+            // never taken for each other.
+            let other = self
+                .rows
+                .iter()
+                .find(|r| {
+                    r.d.id != id
+                        && r.d.status == Status::Complete
+                        && r.d.dash_pair.as_ref().map(|h| h.output.as_str())
+                            == Some(half.output.as_str())
+                        && r.d.dash_pair.as_ref().map(|h| h.track.as_str())
+                            != Some(half.track.as_str())
+                })
+                .map(|r| r.d.path());
+            let Some(other) = other else {
+                // Is the other half still in the list, but not finished? Then
+                // the pair simply waits. If it is gone (removed, or it failed
+                // for good), the pair is over and the row says why once.
+                let waiting = self.rows.iter().any(|r| {
+                    r.d.id != id
+                        && r.d.dash_pair.as_ref().map(|h| h.output.as_str())
+                            == Some(half.output.as_str())
+                });
+                if !waiting {
+                    if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
+                        row.d.dash_pair = None;
+                    }
+                    self.set_note(format!(
+                        "{} is a single track: its other half is not in the list.",
+                        half.output
+                    ));
+                }
+                return;
+            };
+
+            // The video row owns the merge (one job per pair, whoever asks).
+            if half.track != "video" {
+                continue;
+            }
+            let folder = self.prefs.default_folder.clone();
+            let video = self
+                .rows
+                .iter()
+                .find(|r| r.d.id == id)
+                .map(|r| r.d.path())
+                .unwrap_or_default();
+            let job = media_merge::DashPair::new(
+                video,
+                other,
+                Path::new(&folder).join(&half.output),
+            );
+            let tx = self.jobs_tx.clone();
+            let ffmpeg = ffmpeg.clone();
+            // The flag is cleared before the thread starts, so the next frame
+            // does not start a second ffmpeg on the same pair.
+            for row in self.rows.iter_mut() {
+                if row.d.dash_pair.as_ref().map(|h| h.output.as_str())
+                    == Some(half.output.as_str())
+                {
+                    row.d.dash_pair = None;
+                }
+            }
+            std::thread::spawn(move || match job.merge(&ffmpeg) {
+                Ok(path) => {
+                    let _ = tx.send(Job::Merged {
+                        id,
+                        path: path.to_string_lossy().to_string(),
+                    });
+                }
+                Err(message) => {
+                    let _ = tx.send(Job::MergeFailed { id, message });
+                }
+            });
+            return;
         }
     }
 
@@ -3235,6 +3634,52 @@ impl FlowGetApp {
                 Job::ExtractFailed { message, .. } => {
                     note = Some(message);
                 }
+                Job::Merged { id, path } => {
+                    // The joined file is a row of its own, finished from the
+                    // first frame — no worker, no probe. The two tracks stay:
+                    // a second run needs them to join again, and they are what
+                    // the item is made of.
+                    let file = PathBuf::from(&path);
+                    let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+                    let mut done = None;
+                    if let Some(track) = self.rows.iter().find(|r| r.d.id == id) {
+                        let mut download = track.d.clone();
+                        download.id = self.next_id;
+                        download.url = format!("file://{}", path.replace('\\', "/"));
+                        download.filename = file
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| path.clone());
+                        download.description =
+                            "The video and the audio of a stream, joined".to_string();
+                        download.status = Status::Complete;
+                        download.total_bytes = size;
+                        download.downloaded_bytes = size;
+                        download.speed = 0.0;
+                        download.error = None;
+                        done = Some(download);
+                    }
+                    if let Some(download) = done {
+                        self.next_id = self.next_id.saturating_add(1);
+                        self.rows.push(Row {
+                            d: download.clone(),
+                            rt: None,
+                            handle: None,
+                            segments: Vec::new(),
+                            pause_requested: false,
+                        });
+                        note = Some(format!("{} is joined.", download.filename));
+                    }
+                }
+                Job::MergeFailed { id, message } => {
+                    let name = self
+                        .rows
+                        .iter()
+                        .find(|r| r.d.id == id)
+                        .map(|r| r.d.filename.clone())
+                        .unwrap_or_default();
+                    note = Some(format!("The two tracks of {name} were not joined: {message}"));
+                }
             }
         }
         if let Some(text) = note {
@@ -3259,6 +3704,7 @@ impl FlowGetApp {
             || self.show_grabber
             || self.show_media_sniffer
             || self.show_about
+            || self.show_whats_new
             || self.file_info.is_some()
             || self.duplicate_dialog.is_some()
             || self.confirm_remove.is_some()
@@ -3366,6 +3812,9 @@ impl FlowGetApp {
             Ok(result) => {
                 self.grabber.scanning = false;
                 self.grabber.rx = None;
+                // The dialog is back to the page scanner (the next scan is a
+                // normal one unless the tool button is pressed again).
+                self.grabber.ytdlp = false;
                 match result {
                     Ok(links) => {
                         if links.is_empty() {
@@ -4290,6 +4739,7 @@ impl FlowGetApp {
             cookies,
             referrer: None,
             total_bytes,
+            dash_half: None,
             user_agent: request
                 .str_field("user_agent")
                 .map(str::trim)
@@ -4316,6 +4766,36 @@ impl FlowGetApp {
             // The date of the server on the finished file (`--remote-time`).
             remote_time: request.bool_field("remote_time").unwrap_or(false),
         };
+        // The two tracks of a DASH stream: the capture gave a video URL and an
+        // audio URL, and the two files are joined when both are finished. Each
+        // track is a download of its own — the pieces, the resume and the
+        // retries of the engine apply to it — and the pair only remembers that
+        // the two rows are the halves of one item.
+        //
+        // The rows of a pair carry `{capture_id}:video` and `{capture_id}:audio`
+        // as their source ids, so the duplicate check above (an exact match on
+        // `capture_id`) does not see them; the pair checks its own two halves
+        // and the second capture finds them.
+        let pair = request.payload.get("pair").and_then(|value| {
+            let video = value.get("video_url").and_then(|v| v.as_str()).map(str::trim);
+            let audio = value.get("audio_url").and_then(|v| v.as_str()).map(str::trim);
+            let video = video.filter(|v| !v.is_empty());
+            let audio = audio.filter(|v| !v.is_empty());
+            match (video, audio) {
+                (Some(video), Some(audio)) if video != audio => Some((video.to_string(), audio.to_string())),
+                _ => None,
+            }
+        });
+        if let Some((video_url, audio_url)) = pair {
+            return self.add_dash_pair(
+                &capture_id,
+                &video_url,
+                &audio_url,
+                &filename,
+                &referrer,
+                overrides,
+            );
+        }
         match self.add_link(&url, &filename, &referrer, &capture_id, ask, overrides) {
             Ok(id) => {
                 let name = self
@@ -4394,6 +4874,126 @@ impl FlowGetApp {
             self.bring_front = true;
         }
         Ok(id)
+    }
+
+    /// Adds the two tracks of a DASH pair the browser captured.
+    ///
+    /// The two tracks are two downloads of the engine — the pieces, the resume,
+    /// the host cap and the retries are the ones of any other file — and each
+    /// row carries its half of the pair (`Download::dash_pair`), so the two
+    /// finished files are joined with ffmpeg even if the app is closed in
+    /// between (see `start_dash_merges`). The rows are named `….video.…` and
+    /// `….audio.…`, so the list tells why there are two files for one item; the
+    /// joined file takes the name the capture chose.
+    ///
+    /// The answer to the companion is the same shape as a single capture: the
+    /// id of the video row, its name, and the capture id it already knows.
+    fn add_dash_pair(
+        &mut self,
+        capture_id: &str,
+        video_url: &str,
+        audio_url: &str,
+        filename: &str,
+        referrer: &str,
+        overrides: AddOverrides,
+    ) -> serde_json::Value {
+        // The name of the item, without a track's extension: the joined file
+        // is the mp4 of this name.
+        let wanted = sanitize_filename(filename.trim());
+        let wanted = if wanted.is_empty() {
+            filename_from_url(video_url)
+        } else {
+            wanted
+        };
+        let stem = Path::new(&wanted)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "video".to_string());
+        let output = format!("{stem}.mp4");
+        let tracks = [
+            (video_url, format!("{stem}.video.mp4"), "video", audio_url),
+            (audio_url, format!("{stem}.audio.m4a"), "audio", video_url),
+        ];
+        let folder = self.prefs.default_folder.clone();
+        let start_now = self.prefs.auto_start;
+        let mut ids: Vec<u64> = Vec::with_capacity(2);
+        let mut video_name = String::new();
+        for (index, (url, name, track, other_url)) in tracks.into_iter().enumerate() {
+            if index == 0 {
+                video_name = name.clone();
+            }
+            // The same capture, twice: the pair is not added again and the
+            // companion is told the rows are already there.
+            if let Some(row) = self.rows.iter().find(|r| {
+                r.d.source_id.as_deref() == Some(format!("{capture_id}:{track}").as_str())
+            }) {
+                ids.push(row.d.id);
+                continue;
+            }
+            let mut track_overrides = overrides.clone();
+            if track_overrides.referrer.is_none() && !referrer.trim().is_empty() {
+                track_overrides.referrer = Some(referrer.to_string());
+            }
+            track_overrides.dash_half = Some(crate::model::DashHalf {
+                track: track.to_string(),
+                other_url: other_url.to_string(),
+                output: output.clone(),
+            });
+            let description = if track == "video" {
+                "Video track of a DASH stream"
+            } else {
+                "Audio track of a DASH stream"
+            };
+            match self.insert_download(
+                NewDownload {
+                    url: url.trim().to_string(),
+                    folder: folder.clone(),
+                    filename: name.clone(),
+                    description: description.to_string(),
+                    category: Category::Video,
+                    start_now,
+                    quiet: true,
+                },
+                track_overrides,
+            ) {
+                Ok(id) => {
+                    if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
+                        row.d.source_id = Some(format!("{capture_id}:{track}"));
+                    }
+                    ids.push(id);
+                }
+                Err(message) => {
+                    return serde_json::json!({
+                        "status": "error",
+                        "message": format!("{name}: {message}"),
+                        "rejected": capture_refused_for_good(&message),
+                        "running": true
+                    });
+                }
+            }
+        }
+        let Some(video) = ids.first().copied() else {
+            return serde_json::json!({
+                "status": "error",
+                "message": "The pair added no track.".to_string(),
+                "rejected": true,
+                "running": true
+            });
+        };
+        self.notice(
+            NoticeKind::Info,
+            format!("Captured the two tracks of {stem}"),
+        );
+        serde_json::json!({
+            "status": "ok",
+            "action": "download",
+            "id": video,
+            "filename": video_name,
+            "capture_id": capture_id,
+            "pair": true,
+            "running": true
+        })
     }
 
     /// Looks at the folders that are watched: every new link file in them
@@ -4514,7 +5114,7 @@ impl FlowGetApp {
                     0 => self.set_note("Select a download first."),
                     // One row keeps the question of one row.
                     1 => self.confirm_remove = Some(chosen[0]),
-                    many => self.confirm_remove_many = chosen,
+                    _ => self.confirm_remove_many = chosen,
                 }
             }
             Action::StartAll => self.start_all(),
@@ -4571,6 +5171,7 @@ impl FlowGetApp {
             || self.show_scheduler
             || self.show_grabber
             || self.show_about
+            || self.show_whats_new
             || self.confirm_remove.is_some()
             || !self.confirm_remove_many.is_empty()
             || self.complete_dialog.is_some()
@@ -4791,7 +5392,7 @@ impl FlowGetApp {
         let selection_count = self.selection.len();
 
         egui::TopBottomPanel::top("toolbar")
-            .exact_height(56.0)
+            .exact_height(52.0) // --toolbar-h
             .frame(
                 egui::Frame::NONE
                     .fill(toolbar_fill(self.prefs.theme))
@@ -4803,7 +5404,10 @@ impl FlowGetApp {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
                     paint_logo(ui.painter(), rect, &self.logo);
                     ui.add_space(10.0);
-                    ui.vertical(|ui| {
+                        ui.vertical(|ui| {
+                        // The wordmark of Prism: 16 px semibold, and the line
+                        // under it in the quiet colour, 10 px with the caps
+                        // tracking of `tokens.css` §typography.
                         ui.label(
                             RichText::new(APP_NAME)
                                 .size(16.0)
@@ -4811,8 +5415,8 @@ impl FlowGetApp {
                                 .color(text_color()),
                         );
                         ui.label(
-                            RichText::new("Download Manager")
-                                .size(10.0)
+                            RichText::new("DOWNLOAD MANAGER")
+                                .size(9.5)
                                 .color(muted_color()),
                         );
                     });
@@ -4820,16 +5424,31 @@ impl FlowGetApp {
                     vertical_separator(ui);
                     ui.add_space(10.0);
 
+                    // The primary button of the shell: --control-h-lg (36) and
+                    // --radius-md (8), filled with the accent and a soft glow,
+                    // the way Prism draws the one action that matters.
                     let add = egui::Button::new(
                         RichText::new(format!("＋  {}", self.tr("add_url")))
                             .size(12.5)
                             .strong()
-                            .color(WHITE),
+                            .color(design::on_accent()),
                     )
-                    .min_size(Vec2::new(112.0, 36.0))
-                    .corner_radius(9.0)
+                    .min_size(Vec2::new(116.0, 36.0))
+                    .corner_radius(8.0)
                     .fill(accent());
-                    if ui.add(add).on_hover_text("Add a web address to download").clicked() {
+                    let add_hit = ui
+                        .add(add)
+                        .on_hover_text("Add a web address to download");
+                    if add_hit.hovered() {
+                        // --accent-glow: a ring of the accent, 35 %.
+                        ui.painter().rect_stroke(
+                            add_hit.rect,
+                            8.0,
+                            Stroke::new(2.0_f32, design::fade(accent(), 0.35)),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                    if add_hit.clicked() {
                         action = Some(Action::AddUrl);
                     }
 
@@ -5032,7 +5651,7 @@ impl FlowGetApp {
                         let (text, color) = if active > 0 {
                             (format!("{active} downloading"), accent())
                         } else {
-                            ("Ready".to_string(), GREEN)
+                            ("Ready".to_string(), green())
                         };
                         let pill_width = text.chars().count() as f32 * 6.6 + 26.0;
                         let (pill, _) =
@@ -5125,7 +5744,7 @@ impl FlowGetApp {
                     "FINISHED",
                     &finished.to_string(),
                     &format!("{} in the list", self.rows.len()),
-                    GREEN,
+                    green(),
                     self.prefs.theme,
                 );
                 x += card_w + gap;
@@ -5310,7 +5929,7 @@ impl FlowGetApp {
                             let color = if data.active > 0 {
                                 mix(panel_fill(theme), accent(), 0.35 + 0.65 * pulse)
                             } else {
-                                GREEN
+                                green()
                             };
                             ui.painter().circle_filled(dot.center(), 4.2, color);
                             ui.label(
@@ -5320,7 +5939,7 @@ impl FlowGetApp {
                                 ))
                                 .size(26.0)
                                 .strong()
-                                .color(if data.active > 0 { accent() } else { GREEN }),
+                                .color(if data.active > 0 { accent() } else { green() }),
                             );
                         });
                         ui.label(
@@ -5357,7 +5976,7 @@ impl FlowGetApp {
                             RichText::new(format!("{}", finished_shown.round() as u64))
                                 .size(26.0)
                                 .strong()
-                                .color(GREEN),
+                                .color(green()),
                         );
                         ui.label(
                             RichText::new(format!("{} in the list", self.rows.len()))
@@ -5608,17 +6227,26 @@ impl FlowGetApp {
     fn draw_status(&mut self, ctx: &egui::Context) {
         let locale = self.prefs.locale;
         egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(28.0)
+            .exact_height(30.0) // --statusbar-h
             .frame(egui::Frame::NONE.fill(status_bar_fill(self.prefs.theme)))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
                 let painter = ui.painter();
+                // The top edge of the bar is the rim of the glass in Prism
+                // (`edge-top`): a hairline and the key light above it.
                 painter.line_segment(
                     [
-                        egui::pos2(rect.left(), rect.top()),
-                        egui::pos2(rect.right(), rect.top()),
+                        egui::pos2(rect.left(), rect.top() + 0.5),
+                        egui::pos2(rect.right(), rect.top() + 0.5),
                     ],
-                    Stroke::new(1.0_f32, card_border(self.prefs.theme)),
+                    Stroke::new(
+                        1.0_f32,
+                        if self.prefs.theme == Theme::Dark {
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+                        } else {
+                            Color32::from_rgba_unmultiplied(16, 20, 40, 14)
+                        },
+                    ),
                 );
                 let active = self.active_count();
                 let queued = self.count_for_queue(Filter::Queued);
@@ -5947,7 +6575,7 @@ impl FlowGetApp {
                         ui.label(
                             RichText::new(ellipsize(&detail, 100))
                                 .size(10.5)
-                                .color(if d.status == Status::Error { RED } else { MUTED }),
+                                .color(if d.status == Status::Error { red() } else { MUTED }),
                         );
                     });
 
@@ -6025,7 +6653,7 @@ impl FlowGetApp {
         let mut new_queue_name = String::new();
         let locale = self.prefs.locale;
         egui::SidePanel::left("categories_panel")
-            .exact_width(216.0)
+            .exact_width(236.0) // --sidebar-w
             .resizable(false)
             .frame(
                 egui::Frame::NONE
@@ -6033,6 +6661,26 @@ impl FlowGetApp {
                     .inner_margin(Margin::symmetric(12, 12)),
             )
             .show(ctx, |ui| {
+                // The edge of the glass panel, facing the content: a hairline
+                // that is a little stronger at the top, where the light is.
+                let panel = ui.max_rect();
+                let edge = panel.right() - 0.5;
+                let dark = self.prefs.theme == Theme::Dark;
+                for (from, to, alpha) in [(0.0, 0.35, 16u8), (0.35, 0.75, 10), (0.75, 1.0, 6)] {
+                    let top = panel.top() + panel.height() * from;
+                    let bottom = panel.top() + panel.height() * to;
+                    ui.painter().line_segment(
+                        [egui::pos2(edge, top), egui::pos2(edge, bottom)],
+                        Stroke::new(
+                            1.0_f32,
+                            if dark {
+                                Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
+                            } else {
+                                Color32::from_rgba_unmultiplied(16, 20, 40, alpha)
+                            },
+                        ),
+                    );
+                }
                 ui.add_space(4.0);
                 let dashboard_open = self.view == View::Dashboard;
                 if view_tab(ui, self.prefs.theme, "Dashboard", dashboard_open) {
@@ -6077,7 +6725,7 @@ impl FlowGetApp {
                     locale.tr("finished"),
                     finished,
                     self.filter == Filter::Finished,
-                    Some(GREEN),
+                    Some(green()),
                     self.prefs.theme,
                 ) {
                     chosen = Some(Filter::Finished);
@@ -6088,7 +6736,7 @@ impl FlowGetApp {
                     locale.tr("queued"),
                     queued,
                     self.filter == Filter::Queued,
-                    Some(AMBER),
+                    Some(amber()),
                     self.prefs.theme,
                 ) {
                     chosen = Some(Filter::Queued);
@@ -6099,7 +6747,7 @@ impl FlowGetApp {
                     "Failed",
                     failed,
                     self.filter == Filter::Failed,
-                    Some(RED),
+                    Some(red()),
                     self.prefs.theme,
                 ) {
                     chosen = Some(Filter::Failed);
@@ -6121,7 +6769,7 @@ impl FlowGetApp {
                     "Today",
                     today,
                     self.filter == Filter::Today,
-                    Some(GREEN),
+                    Some(green()),
                     self.prefs.theme,
                 ) {
                     chosen = Some(Filter::Today);
@@ -6132,7 +6780,7 @@ impl FlowGetApp {
                     "Important",
                     important,
                     self.filter == Filter::Priority(Priority::High),
-                    Some(RED),
+                    Some(red()),
                     self.prefs.theme,
                 ) {
                     chosen = Some(Filter::Priority(Priority::High));
@@ -6659,6 +7307,7 @@ impl FlowGetApp {
         self.draw_grabber_dialog(ctx);
         self.draw_media_sniffer_dialog(ctx);
         self.draw_about_dialog(ctx);
+        self.draw_whats_new(ctx);
         self.draw_transfer_dialog(ctx);
         self.draw_complete_dialog(ctx);
         self.draw_file_info_dialog(ctx);
@@ -6774,57 +7423,17 @@ impl FlowGetApp {
                             .color(muted_color()),
                     );
                 });
-                // The table of the connections: N., downloaded, info.
+                // The lanes of the connections (Prism's graph, one line per
+                // part): a numbered lane, its beam, and what it carries.
                 if segments.len() > 1 {
                     ui.add_space(6.0);
                     egui::ScrollArea::vertical()
                         .max_height(150.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
-                            egui::Grid::new("transfer_connections")
-                                .num_columns(3)
-                                .spacing([16.0, 3.0])
-                                .show(ui, |ui| {
-                                    for header in ["N.", "Downloaded", "Info"] {
-                                        ui.label(
-                                            RichText::new(header)
-                                                .size(9.5)
-                                                .color(muted_color()),
-                                        );
-                                    }
-                                    ui.end_row();
-                                    for (number, segment) in segments.iter().enumerate() {
-                                        ui.label(
-                                            RichText::new(format!("{}", number + 1))
-                                                .size(10.5)
-                                                .color(text_color()),
-                                        );
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} / {}",
-                                                short_bytes(segment.done),
-                                                short_bytes(segment.len)
-                                            ))
-                                            .size(10.5)
-                                            .color(text_color()),
-                                        );
-                                        let info = if segment.len > 0
-                                            && segment.done >= segment.len
-                                        {
-                                            "Complete"
-                                        } else if segment.done > 0 {
-                                            "Receiving data..."
-                                        } else {
-                                            "Connecting..."
-                                        };
-                                        ui.label(
-                                            RichText::new(info)
-                                                .size(10.5)
-                                                .color(muted_color()),
-                                        );
-                                        ui.end_row();
-                                    }
-                                });
+                            for (number, segment) in segments.iter().enumerate() {
+                                connection_lane(ui, number, segment);
+                            }
                         });
                 }
                 ui.add_space(8.0);
@@ -9103,7 +9712,7 @@ impl FlowGetApp {
                     ui.label(
                         RichText::new(message)
                             .size(10.8)
-                            .color(if probe_good { GREEN } else { RED }),
+                            .color(if probe_good { green() } else { red() }),
                     );
                 }
 
@@ -9116,7 +9725,7 @@ impl FlowGetApp {
                         ui.label(
                             RichText::new("This address is already in the list.")
                                 .size(10.8)
-                                .color(AMBER),
+                                .color(amber()),
                         );
                     }
                 }
@@ -9152,7 +9761,7 @@ impl FlowGetApp {
                 );
                 if let Some(error) = &form.error {
                     ui.add_space(4.0);
-                    ui.colored_label(RED, error);
+                    ui.colored_label(red(), error);
                 }
                 ui.add_space(10.0);
                 ui.separator();
@@ -9564,22 +10173,18 @@ impl FlowGetApp {
                             .show(ui, |ui| {
                                 ui.label("At the same time");
                                 ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::Slider::new(&mut prefs.max_concurrent, 1..=8)
-                                            .show_value(true),
-                                    );
+                                    design::slider(ui, &mut prefs.max_concurrent, 1..=8, "");
                                     ui.label("files");
                                 });
                                 ui.end_row();
 
                                 ui.label("Pieces per file");
                                 ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::Slider::new(
-                                            &mut prefs.connections,
-                                            1..=engine::MAX_CONNECTIONS,
-                                        )
-                                        .show_value(true),
+                                    design::slider(
+                                        ui,
+                                        &mut prefs.connections,
+                                        1..=engine::MAX_CONNECTIONS,
+                                        "",
                                     );
                                     ui.label("parallel connections");
                                     // A preview of the spectrum: the number of
@@ -9857,6 +10462,25 @@ impl FlowGetApp {
                                     .color(muted_color()),
                             );
                         }
+
+                        ui.add_space(14.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("External tools")
+                                .size(13.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "yt-dlp hands a video page to FlowGet as a file (it picks the best video + audio and asks ffmpeg to join them). Both are found next to the app, in its tool folder, or on PATH — and the official build can be downloaded here.",
+                            )
+                            .size(10.5)
+                            .color(muted_color()),
+                        );
+                        self.tool_row(ui, &mut prefs, crate::tools::Tool::YtDlp, 0);
+                        self.tool_row(ui, &mut prefs, crate::tools::Tool::Ffmpeg, 1);
                     }
 
                     PrefTab::Categories => {
@@ -10310,11 +10934,7 @@ impl FlowGetApp {
                                 ui.label("Countdown");
                                 ui.horizontal(|ui| {
                                     let mut delay = prefs.post_action_delay as i32;
-                                    ui.add(
-                                        egui::Slider::new(&mut delay, 0..=300)
-                                            .suffix(" s")
-                                            .clamping(egui::SliderClamping::Always),
-                                    );
+                                    design::slider(ui, &mut delay, 0..=300, " s");
                                     prefs.post_action_delay = delay.max(0) as u32;
                                     ui.label(
                                         RichText::new("0 runs it at once")
@@ -10424,6 +11044,36 @@ impl FlowGetApp {
                         );
                         ui.add_space(8.0);
                         ui.checkbox(&mut prefs.sound_on_complete, "Play a sound when a file is finished");
+                        // The eleven chimes of Prism, with a Play button: a
+                        // picker that cannot be heard is a list of names.
+                        if prefs.sound_on_complete {
+                            ui.horizontal(|ui| {
+                                ui.add_space(20.0);
+                                let mut chosen = prefs.complete_sound;
+                                egui::ComboBox::from_id_salt("complete_sound")
+                                    .selected_text(chosen.label())
+                                    .width(170.0)
+                                    .show_ui(ui, |ui| {
+                                        for choice in SoundChoice::ALL {
+                                            let selected = choice == chosen;
+                                            if ui
+                                                .selectable_label(selected, choice.label())
+                                                .clicked()
+                                            {
+                                                chosen = choice;
+                                            }
+                                        }
+                                    });
+                                prefs.complete_sound = chosen;
+                                if ui.button("Play").clicked() {
+                                    crate::sound::complete(prefs.complete_sound);
+                                }
+                            });
+                        }
+                        ui.checkbox(
+                            &mut prefs.sound_on_failed,
+                            "Play a sound when a download has failed for good",
+                        );
                         ui.checkbox(
                             &mut prefs.notify_on_complete,
                             "Show the number of finished files next to the icon of the tray",
@@ -10584,7 +11234,7 @@ impl FlowGetApp {
                         let (dot, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                         let painter = ui.painter();
                         if done {
-                            painter.circle_filled(dot.center(), 6.5, GREEN);
+                            painter.circle_filled(dot.center(), 6.5, green());
                             painter.text(
                                 dot.center(),
                                 Align2::CENTER_CENTER,
@@ -10599,7 +11249,7 @@ impl FlowGetApp {
                                 Align2::CENTER_CENTER,
                                 format!("{}", index + 1),
                                 FontId::proportional(9.0),
-                                WHITE,
+                                design::on_accent(),
                             );
                         } else {
                             painter.circle_stroke(
@@ -10674,7 +11324,7 @@ impl FlowGetApp {
                         });
                     let scan = ui.add_enabled(
                         !grabber.scanning && is_web_url(&grabber.url),
-                        egui::Button::new(RichText::new("Scan page").size(13.0).color(WHITE))
+                        egui::Button::new(RichText::new("Scan page").size(13.0).color(design::on_accent()))
                             .min_size(Vec2::new(92.0, 30.0))
                             .fill(accent()),
                     );
@@ -10690,6 +11340,35 @@ impl FlowGetApp {
                         });
                         grabber.rx = Some(rx);
                     }
+                    // A page a scanner cannot read (a player that is a script)
+                    // is a job for yt-dlp: it is the one tool that reads the
+                    // page the way a browser does and hands back one file.
+                    if crate::tools::available(crate::tools::Tool::YtDlp, &self.prefs.ytdlp_path)
+                        && ui
+                            .add_enabled(
+                                !grabber.scanning && is_web_url(&grabber.url),
+                                egui::Button::new("Download with yt-dlp"),
+                            )
+                            .on_hover_text(
+                                "yt-dlp reads the page itself and saves the best video + audio as one file",
+                            )
+                            .clicked()
+                    {
+                        use crate::tools;
+                        grabber.items.clear();
+                        grabber.error = None;
+                        grabber.scanning = true;
+                        grabber.ytdlp = true;
+                        let (tx, rx) = mpsc::channel();
+                        let url = grabber.url.clone();
+                        let ytdlp = self.prefs.ytdlp_path.clone();
+                        let ffmpeg = self.prefs.ffmpeg_path.clone();
+                        std::thread::spawn(move || {
+                            let result = tools::read_media(&url, &ytdlp, &ffmpeg);
+                            let _ = tx.send(result);
+                        });
+                        grabber.rx = Some(rx);
+                    }
                 });
                 if grabber.scanning {
                     ui.add_space(8.0);
@@ -10700,7 +11379,7 @@ impl FlowGetApp {
                 }
                 if let Some(error) = &grabber.error {
                     ui.add_space(6.0);
-                    ui.colored_label(RED, error);
+                    ui.colored_label(red(), error);
                 }
                 ui.add_space(8.0);
                 if !grabber.items.is_empty() {
@@ -10772,7 +11451,7 @@ impl FlowGetApp {
                                                     "DASH manifest - not downloaded yet; play the video in the browser and capture its stream",
                                                 )
                                                 .size(9.0)
-                                                .color(AMBER),
+                                                .color(amber()),
                                             );
                                         }
                                     });
@@ -10878,7 +11557,7 @@ impl FlowGetApp {
                     );
                     let scan = ui.add_enabled(
                         !sniffer.scanning && is_web_url(&sniffer.url),
-                        egui::Button::new(RichText::new("Scan for Media").size(13.0).color(WHITE))
+                        egui::Button::new(RichText::new("Scan for Media").size(13.0).color(design::on_accent()))
                             .min_size(Vec2::new(110.0, 30.0))
                             .fill(accent()),
                     );
@@ -10903,7 +11582,7 @@ impl FlowGetApp {
                 }
                 if let Some(error) = &sniffer.error {
                     ui.add_space(6.0);
-                    ui.colored_label(RED, error);
+                    ui.colored_label(red(), error);
                 }
                 // The streams the browser found in the pages: the extension
                 // watches the answers and the media elements of the page.
@@ -10928,7 +11607,7 @@ impl FlowGetApp {
                                     let type_color = match stream.stream_type() {
                                         engine::MediaStreamType::M3u8 => Color32::from_rgb(0x1F, 0x6F, 0xD0),
                                         engine::MediaStreamType::Mpd => Color32::from_rgb(0x7A, 0x57, 0xC2),
-                                        engine::MediaStreamType::Mp4 => GREEN,
+                                        engine::MediaStreamType::Mp4 => green(),
                                         engine::MediaStreamType::Webm => Color32::from_rgb(0x0E, 0x9A, 0x8A),
                                         engine::MediaStreamType::Mp3 => Color32::from_rgb(0xE0, 0x7A, 0x1B),
                                         engine::MediaStreamType::Other => Color32::from_rgb(0x64, 0x74, 0x8B),
@@ -11006,7 +11685,7 @@ impl FlowGetApp {
                                     let type_color = match stream.stream_type {
                                         engine::MediaStreamType::M3u8 => Color32::from_rgb(0x1F, 0x6F, 0xD0),
                                         engine::MediaStreamType::Mpd => Color32::from_rgb(0x7A, 0x57, 0xC2),
-                                        engine::MediaStreamType::Mp4 => GREEN,
+                                        engine::MediaStreamType::Mp4 => green(),
                                         engine::MediaStreamType::Webm => Color32::from_rgb(0x0E, 0x9A, 0x8A),
                                         engine::MediaStreamType::Mp3 => Color32::from_rgb(0xE0, 0x7A, 0x1B),
                                         engine::MediaStreamType::Other => Color32::from_rgb(0x64, 0x74, 0x8B),
@@ -11088,7 +11767,7 @@ impl FlowGetApp {
                                 "{skipped} DASH manifest(s) skipped"
                             ))
                             .size(9.5)
-                            .color(AMBER),
+                            .color(amber()),
                         );
                     }
                     if action_button(ui, "Close", false, 80.0) {
@@ -11489,6 +12168,86 @@ impl FlowGetApp {
         }
     }
 
+    /// The sheet of the changes (Prism's `WhatsNewSheet`): the notes of the
+    /// version that was just installed, once. Closing it — with the button or
+    /// the ✕ — writes the version to `Prefs`, so it is not asked again.
+    fn draw_whats_new(&mut self, ctx: &egui::Context) {
+        let Some(release) = crate::whats_new::notes_for(
+            env!("CARGO_PKG_VERSION"),
+            &self.prefs.whats_new_seen,
+        ) else {
+            self.show_whats_new = false;
+            return;
+        };
+        if !self.show_whats_new {
+            return;
+        }
+        let mut open = true;
+        let mut done = false;
+        egui::Window::new("What's new")
+            .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(430.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                    paint_logo(ui.painter(), rect, &self.logo);
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!("FlowGet {}", release.version))
+                                .size(17.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new("What changed in this version")
+                                .size(10.5)
+                                .color(muted_color()),
+                        );
+                    });
+                });
+                ui.add_space(10.0);
+                for note in release.notes {
+                    ui.horizontal_top(|ui| {
+                        // The bullet is the accent of what is new, not a
+                        // status: a small beam, the way the list marks a row.
+                        let (beam, _) =
+                            ui.allocate_exact_size(Vec2::new(3.0, 14.0), Sense::hover());
+                        ui.painter().rect_filled(beam, 1.5, accent());
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(*note)
+                                .size(11.5)
+                                .color(text_color()),
+                        );
+                    });
+                    ui.add_space(6.0);
+                }
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if action_button(ui, "Got it", true, 90.0) {
+                        done = true;
+                    }
+                    if !self.update_url.is_empty() && ui.button("Download update").clicked() {
+                        let url = self.update_url.clone();
+                        let _ = crate::update::open_url(&url);
+                    }
+                });
+            });
+        if done || !open {
+            self.prefs.whats_new_seen = release.version.to_string();
+            self.show_whats_new = false;
+            self.dirty = true;
+        }
+    }
+
     fn draw_remove_dialog(&mut self, ctx: &egui::Context) {
         let Some(id) = self.confirm_remove else {
             return;
@@ -11673,6 +12432,7 @@ impl FlowGetApp {
         self.poll_grabber();
         self.poll_sniffer();
         self.poll_update();
+        self.poll_tool_job();
         self.poll_jobs();
         self.sample_speed();
         self.handle_ipc(ctx);
@@ -11976,120 +12736,156 @@ fn apply_style(ctx: &egui::Context, theme: Theme) {
     };
 
     if theme == Theme::Dark {
-        visuals.panel_fill = Color32::from_rgb(0x0F, 0x11, 0x17);
-        visuals.window_fill = Color32::from_rgb(0x17, 0x1A, 0x22);
-        visuals.extreme_bg_color = Color32::from_rgb(0x0B, 0x0D, 0x12);
-        visuals.faint_bg_color = Color32::from_rgb(0x1B, 0x1F, 0x28);
-        visuals.code_bg_color = Color32::from_rgb(0x13, 0x16, 0x1D);
-        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(99, 102, 241, 60);
-        visuals.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x81, 0x8C, 0xF8));
-        visuals.override_text_color = Some(Color32::from_rgb(0xE7, 0xEA, 0xF0));
-        visuals.hyperlink_color = Color32::from_rgb(0x81, 0x8C, 0xF8);
-        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(0x1B, 0x1F, 0x28);
-        visuals.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(0x16, 0x19, 0x21);
+        // "Obsidian": near-black solids, cool neutral greys, a violet accent.
+        visuals.panel_fill = Color32::from_rgb(0x0D, 0x0E, 0x13); // --surface-base
+        visuals.window_fill = Color32::from_rgb(0x14, 0x15, 0x1C); // --surface-raised
+        visuals.extreme_bg_color = Color32::from_rgb(0x09, 0x0A, 0x0E); // --surface-sunken
+        visuals.faint_bg_color = Color32::from_rgb(0x1A, 0x1B, 0x23); // --surface-overlay
+        visuals.code_bg_color = Color32::from_rgb(0x09, 0x0A, 0x0E);
+        let accent = accent();
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            36,
+        );
+        visuals.selection.stroke = Stroke::new(1.0_f32, accent);
+        visuals.override_text_color = Some(text_color());
+        visuals.hyperlink_color = accent;
+        // --control-bg is white at 6 % on a raised surface; it is painted as a
+        // solid so a button does not darken twice where two surfaces overlap.
+        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(0x1A, 0x1B, 0x23);
+        visuals.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(0x14, 0x15, 0x1C);
         visuals.widgets.noninteractive.fg_stroke =
-            Stroke::new(1.0_f32, Color32::from_rgb(0x2C, 0x32, 0x3E));
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x1E, 0x23, 0x2D);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x26, 0x2C, 0x39);
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x22, 0x27, 0x32);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(0x2C, 0x33, 0x42);
+            Stroke::new(1.0_f32, Color32::from_rgb(0x26, 0x28, 0x32));
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x1C, 0x1E, 0x26);
+        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x1A, 0x1B, 0x23);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x23, 0x25, 0x2F);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x20, 0x22, 0x2B);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(0x2A, 0x2C, 0x38);
     } else {
-        visuals.panel_fill = BG;
-        visuals.window_fill = WHITE;
-        visuals.extreme_bg_color = WHITE;
-        visuals.faint_bg_color = Color32::from_rgb(0xF6, 0xF8, 0xFC);
-        visuals.code_bg_color = Color32::from_rgb(0xF4, 0xF6, 0xFA);
-        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(79, 70, 229, 40);
-        visuals.selection.stroke = Stroke::new(1.0_f32, accent());
+        // "Porcelain": cool off-white sheets, ink typography.
+        visuals.panel_fill = BG; // --bg-canvas
+        visuals.window_fill = WHITE; // --surface-raised
+        visuals.extreme_bg_color = Color32::from_rgb(0xFB, 0xFB, 0xFD); // --surface-base
+        visuals.faint_bg_color = Color32::from_rgb(0xF0, 0xF1, 0xF5); // --surface-sunken
+        visuals.code_bg_color = Color32::from_rgb(0xF0, 0xF1, 0xF5);
+        let accent = accent();
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            28,
+        );
+        visuals.selection.stroke = Stroke::new(1.0_f32, accent);
         visuals.override_text_color = Some(TEXT);
-        visuals.hyperlink_color = accent();
-        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(0xF8, 0xFA, 0xFC);
-        visuals.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(0xF3, 0xF6, 0xFA);
+        visuals.hyperlink_color = accent;
+        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        visuals.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(0xFB, 0xFB, 0xFD);
         visuals.widgets.noninteractive.fg_stroke =
-            Stroke::new(1.0_f32, Color32::from_rgb(0xE3, 0xE8, 0xEF));
-        visuals.widgets.inactive.bg_fill = WHITE;
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0xF3, 0xF5, 0xFC);
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xF7, 0xF9, 0xFC);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(0xEE, 0xF0, 0xFE);
+            Stroke::new(1.0_f32, Color32::from_rgb(0xE3, 0xE5, 0xEB));
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(0xFB, 0xFB, 0xFD);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0xF4, 0xF5, 0xFA);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xF8, 0xF9, 0xFC);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(0xEC, 0xEE, 0xF6);
     }
 
-    // The shapes are round: it is what makes the app look modern.
-    visuals.window_corner_radius = 12.0.into();
+    // The radii of `tokens.css` §radii, not numbers chosen here: a dialog is
+    // 16, a panel 12, a menu 10, a control 8, a small button 6.
+    visuals.window_corner_radius = 16.0.into();
     visuals.menu_corner_radius = 10.0.into();
-        visuals.widgets.noninteractive.corner_radius = 8.0.into();
+    visuals.widgets.noninteractive.corner_radius = 12.0.into();
     visuals.widgets.inactive.corner_radius = 8.0.into();
     visuals.widgets.hovered.corner_radius = 8.0.into();
     visuals.widgets.active.corner_radius = 8.0.into();
-    visuals.widgets.open.corner_radius = 8.0.into();
+    visuals.widgets.open.corner_radius = 10.0.into();
 
     // Edges and depth. In the light theme a card and the panel used to be two
     // whites a few steps apart, so the window looked flat: the page is a shade
     // darker, the cards keep a hairline, and the windows get a soft shadow.
     match theme {
         Theme::Light => {
-            let line = Color32::from_rgb(0xDD, 0xE4, 0xEE);
+            // --border-subtle 6 %, --border-default 10 %, --border-strong 17 %
+            // of ink on a white sheet.
+            let line = Color32::from_rgb(0xEE, 0xEF, 0xF3);
+            let strong = Color32::from_rgb(0xD4, 0xD6, 0xDF);
             visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, line);
-            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, line);
-            visuals.widgets.hovered.bg_stroke =
-                Stroke::new(1.0_f32, Color32::from_rgb(0xC2, 0xCD, 0xDD));
+            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, strong);
+            visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, strong);
             visuals.window_stroke = Stroke::new(1.0_f32, line);
+            // --shadow-3: two passes, a tight one and a wide one.
             visuals.window_shadow = egui::epaint::Shadow {
-                offset: [0, 3],
-                blur: 16,
+                offset: [0, 6],
+                blur: 24,
                 spread: 0,
-                color: Color32::from_rgba_unmultiplied(0x0F, 0x17, 0x2A, 26),
+                color: Color32::from_rgba_unmultiplied(16, 20, 40, 40),
             };
-            visuals.popup_shadow = visuals.window_shadow;
-        }
-        Theme::Dark => {
-            let line = Color32::from_rgb(0x25, 0x2B, 0x36);
-            visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, line);
-            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, line);
-            visuals.widgets.hovered.bg_stroke =
-                Stroke::new(1.0_f32, Color32::from_rgb(0x33, 0x3C, 0x4B));
-            visuals.window_stroke = Stroke::new(1.0_f32, line);
-            visuals.window_shadow = egui::epaint::Shadow {
+            visuals.popup_shadow = egui::epaint::Shadow {
                 offset: [0, 4],
                 blur: 18,
                 spread: 0,
-                color: Color32::from_rgba_unmultiplied(0, 0, 0, 130),
+                color: Color32::from_rgba_unmultiplied(16, 20, 40, 34),
             };
-            visuals.popup_shadow = visuals.window_shadow;
+        }
+        Theme::Dark => {
+            // The same borders as white at 6 % / 10 % / 16 % over #14151c.
+            let line = Color32::from_rgb(0x20, 0x21, 0x2A);
+            let strong = Color32::from_rgb(0x2C, 0x2E, 0x38);
+            visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, line);
+            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, strong);
+            visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, strong);
+            visuals.window_stroke = Stroke::new(1.0_f32, line);
+            // --shadow-4, which on an almost-black canvas is a black bloom.
+            visuals.window_shadow = egui::epaint::Shadow {
+                offset: [0, 10],
+                blur: 32,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 150),
+            };
+            visuals.popup_shadow = egui::epaint::Shadow {
+                offset: [0, 6],
+                blur: 22,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 120),
+            };
         }
     }
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
-    // The rhythm of the window: 8 px between blocks, 7 px inside a block, a
-    // control 30 px high. The same numbers everywhere, so the eye can rest.
-    style.spacing.item_spacing = Vec2::new(8.0, 7.0);
-    style.spacing.button_padding = Vec2::new(12.0, 6.0);
-    style.spacing.interact_size.y = 30.0;
+    // The rhythm of the window: 8 px between blocks, a control 30 px high.
+    // The numbers are `tokens.css` §spacing on a 4 px grid, so a patch that
+    // adds a block to a dialog lands on the same line as the one next to it.
+    style.spacing.item_spacing = Vec2::new(8.0, 6.0);
+    style.spacing.button_padding = Vec2::new(12.0, 5.0);
+    style.spacing.interact_size.y = 30.0; // --control-h
     style.spacing.scroll.bar_width = 9.0;
     // A solid scrollbar instead of a floating one: it reads as part of the
-    // window, not as a hint.
+    // window, not a hint. The thumb is a shade lighter than the track.
     style.spacing.scroll.floating = false;
-    style.spacing.menu_margin = Margin::symmetric(6, 6);
-    style.spacing.window_margin = Margin::symmetric(14, 13);
-    style.text_styles.insert(
-        egui::TextStyle::Body,
-        FontId::proportional(13.5),
-    );
+    style.spacing.menu_margin = Margin::symmetric(8, 8);
+    style.spacing.window_margin = Margin::symmetric(16, 16);
+    // The type scale of `tokens.css` §typography: 10 / 11 / 12 / 13 / 14 /
+    // 16 / 20 / 26. egui has five named styles, so the five used most get a
+    // step of that scale and the rest of the window asks for a size itself.
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, FontId::proportional(13.0));
     style
         .text_styles
         .insert(egui::TextStyle::Button, FontId::proportional(12.5));
-    style.text_styles.insert(
-        egui::TextStyle::Small,
-        FontId::proportional(11.5),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Heading,
-        FontId::proportional(20.0),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Monospace,
-        FontId::monospace(12.0),
-    );
+    style
+        .text_styles
+        .insert(egui::TextStyle::Small, FontId::proportional(11.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, FontId::proportional(20.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Monospace, FontId::monospace(12.0));
+    // The metrics of the shell (`tokens.css` §layout): the heights the panels
+    // below ask for are these, so a change lands in one place.
     ctx.set_style(style);
 }
 
@@ -12236,45 +13032,21 @@ fn set_file_modified(path: &Path, seconds: i64) {
     }
 }
 
-/// The sound of Windows when a download is finished.
-///
-/// The sound of the system is used, so there is no file to carry with the
-/// program.
-#[cfg(target_os = "windows")]
-fn beep_done() {
-    #[link(name = "winmm")]
-    extern "system" {
-        fn MessageBeep(flags: u32) -> i32;
-    }
-    // MB_ICONASTERISK: the little "ding" of Windows.
-    unsafe {
-        MessageBeep(0x40);
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn beep_done() {}
-
 /// The colour of a status, readable on both themes.
 ///
 /// The light values are picked against white (>= 4.5:1); the dark values are
 /// picked against the dark panel, where the accent itself would be unreadable.
 fn status_color(status: Status) -> Color32 {
-    if DARK_MODE.load(Ordering::Relaxed) {
-        return match status {
-            Status::Queued => Color32::from_rgb(0x9A, 0xA7, 0xB8),
-            Status::Downloading => Color32::from_rgb(0x8E, 0x9B, 0xFF),
-            Status::Paused => Color32::from_rgb(0xF0, 0xB4, 0x4C),
-            Status::Complete => Color32::from_rgb(0x41, 0xD1, 0x9A),
-            Status::Error => Color32::from_rgb(0xFF, 0x7B, 0x72),
-        };
-    }
+    use design::{status_tone, StatusTone};
+    let dark = DARK_MODE.load(Ordering::Relaxed);
     match status {
-        Status::Queued => MUTED,
+        Status::Queued => status_tone(StatusTone::Idle, dark),
+        // A transfer that runs is the accent of the user, not a fixed blue:
+        // the speed card, the bar and the dot of the row say the same thing.
         Status::Downloading => accent(),
-        Status::Paused => AMBER,
-        Status::Complete => GREEN,
-        Status::Error => RED,
+        Status::Paused => status_tone(StatusTone::Waiting, dark),
+        Status::Complete => status_tone(StatusTone::Done, dark),
+        Status::Error => status_tone(StatusTone::Failed, dark),
     }
 }
 
@@ -12283,8 +13055,8 @@ fn status_color(status: Status) -> Color32 {
 fn accent_of_post(action: PostAction) -> Color32 {
     match action {
         PostAction::Nothing | PostAction::CloseApp | PostAction::Lock => accent(),
-        PostAction::Sleep => AMBER,
-        PostAction::Shutdown => RED,
+        PostAction::Sleep => amber(),
+        PostAction::Shutdown => red(),
     }
 }
 
@@ -12400,6 +13172,20 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
         (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t) as u8,
         (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t) as u8,
     )
+}
+
+/// The letter of the tile of a file: V for video, M for music, and so on. A
+/// letter is used instead of an icon because it survives every font and every
+/// language, and it is what the eye learns in a minute.
+fn kind_mark(category: Category) -> &'static str {
+    match category {
+        Category::Video => "V",
+        Category::Music => "M",
+        Category::Documents => "D",
+        Category::Programs => "P",
+        Category::Compressed => "Z",
+        Category::Other => "?",
+    }
 }
 
 fn ellipsize(text: &str, max_chars: usize) -> String {
@@ -12620,7 +13406,7 @@ fn disabled_text() -> Color32 {
 /// a status, the square of a file kind).
 fn soft_tint(color: Color32, amount: f32) -> Color32 {
     let base = if dark_mode() {
-        Color32::from_rgb(0x1B, 0x20, 0x29)
+        Color32::from_rgb(0x14, 0x15, 0x1C) // --surface-raised
     } else {
         WHITE
     };
@@ -12628,17 +13414,19 @@ fn soft_tint(color: Color32, amount: f32) -> Color32 {
 }
 
 /// The empty part of a progress bar or of a piece of the segment map.
+/// `--track-bg` of the two themes: white at 7.5 % on the almost-black canvas,
+/// ink at 7.5 % on the near-white one.
 fn track_fill() -> Color32 {
     if dark_mode() {
-        Color32::from_rgb(0x2A, 0x2F, 0x3A)
+        Color32::from_rgb(0x1C, 0x1D, 0x24)
     } else {
-        Color32::from_rgb(0xDF, 0xE5, 0xED)
+        Color32::from_rgb(0xE8, 0xE9, 0xEE)
     }
 }
 
 fn action_button(ui: &mut egui::Ui, label: &str, primary: bool, width: f32) -> bool {
     let text = RichText::new(label).size(12.0).color(if primary {
-        WHITE
+        design::on_accent()
     } else {
         text_color()
     });
@@ -12699,19 +13487,18 @@ fn paint_progress(
     fraction: f32,
     status: Status,
     height: f32,
-    theme: Theme,
+    _theme: Theme,
     time: f32,
 ) {
-    let radius = height / 2.0;
-    let track = match theme {
-        Theme::Light => Color32::from_rgb(0xDF, 0xE5, 0xED),
-        Theme::Dark => Color32::from_rgb(0x2A, 0x2F, 0x3A),
-    };
+    // --radius-xs, not a pill: Prism's bars are small rounded rectangles, and
+    // a pill on a 6 px bar rounds into a lens.
+    let radius = 3.0_f32.min(height / 2.0);
+    let track = track_fill();
     painter.rect_filled(rect, radius, track);
     let color = match status {
-        Status::Complete => GREEN,
-        Status::Error => RED,
-        Status::Paused => AMBER,
+        Status::Complete => green(),
+        Status::Error => red(),
+        Status::Paused => amber(),
         Status::Queued => Color32::from_rgb(0x9A, 0xA6, 0xB6),
         Status::Downloading => accent(),
     };
@@ -12725,7 +13512,12 @@ fn paint_progress(
     }
     let width = (rect.width() * fraction.clamp(0.0, 1.0)).max(2.0);
     let filled = Rect::from_min_size(rect.min, Vec2::new(width, rect.height()));
-    painter.rect_filled(filled, radius, color);
+    if status == Status::Downloading {
+        // --progress-fill: the accent into its bright end, not a flat colour.
+        paint_accent_gradient(painter, filled, radius);
+    } else {
+        painter.rect_filled(filled, radius, color);
+    }
     // A soft band runs along the filled part while the file is moving: the
     // window says "this is alive" without a number that jumps around. The
     // timing and the span come from the design layer (Prism's shimmer: 1.8 s,
@@ -12733,7 +13525,7 @@ fn paint_progress(
     if status == Status::Downloading {
         let band = design::shimmer_rect(filled, time);
         if band.width() > 1.0 {
-            painter.rect_filled(band, radius, mix(color, Color32::WHITE, 0.25));
+            painter.rect_filled(band, radius, mix(color, Color32::WHITE, 0.30));
         }
     }
 }
@@ -12746,6 +13538,79 @@ fn paint_progress(
 /// is the connection. The hue of a block comes from [`design::spectrum`], which
 /// is the one place the eight "spectrum" colours are meant for; a piece that is
 /// done keeps its colour but goes quiet, so the eye finds the running ones.
+/// One lane of the transfer window: the number of the part, a line that fills
+/// with its bytes, and the two ends of the range it covers.
+///
+/// It is Prism's graph (`Visuals.tsx`, the connection lanes) in the shape of
+/// egui: the colour of the lane is the spectrum of its number, so the map of
+/// the pieces and the lanes have the same colours and the eye matches a block
+/// with its line without reading a number.
+fn connection_lane(ui: &mut egui::Ui, number: usize, segment: &engine::SegmentState) {
+    let (row, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), 20.0),
+        Sense::hover(),
+    );
+    let painter = ui.painter();
+    let centre = row.center().y;
+    let colour = design::spectrum(number, dark_mode());
+    // "01" to "64": the monospace number never moves the line beside it.
+    painter.text(
+        egui::pos2(row.left(), centre),
+        Align2::LEFT_CENTER,
+        format!("{:02}", number + 1),
+        egui::FontId::monospace(10.0),
+        muted_color(),
+    );
+    // A part that has already arrived keeps a quiet line (its colour at
+    // 55 %), the one that is running keeps the full beam: the eye finds the
+    // work left at a glance, the same rule as the map above.
+    let done = segment.len > 0 && segment.done >= segment.len;
+    let fraction = if segment.len == 0 {
+        0.0
+    } else {
+        (segment.done as f32 / segment.len as f32).clamp(0.0, 1.0)
+    };
+    let track = Rect::from_min_max(
+        egui::pos2(row.left() + 26.0, centre - 3.0),
+        egui::pos2(row.right() - 150.0, centre + 3.0),
+    );
+    if track.width() > 4.0 {
+        painter.rect_filled(track, 3.0, track_fill());
+        if fraction > 0.0 {
+            let beam = Rect::from_min_max(
+                track.min,
+                egui::pos2(track.left() + track.width() * fraction, track.bottom()),
+            );
+            painter.rect_filled(
+                beam,
+                3.0,
+                if done {
+                    design::fade(colour, 0.55)
+                } else {
+                    colour
+                },
+            );
+        }
+    }
+    // The two ends of the range, in the bytes of the file (Prism prints the
+    // same pair under its lanes).
+    let range = Rect::from_min_max(
+        egui::pos2(row.right() - 146.0, row.top()),
+        egui::pos2(row.right(), row.bottom()),
+    );
+    painter.text(
+        range.left_center(),
+        Align2::LEFT_CENTER,
+        format!(
+            "{}–{}",
+            short_bytes(segment.start),
+            short_bytes(segment.start + segment.len)
+        ),
+        egui::FontId::monospace(9.5),
+        muted_color(),
+    );
+}
+
 fn paint_segment_map(
     painter: &egui::Painter,
     rect: Rect,
@@ -12803,6 +13668,13 @@ fn paint_segment_map(
         };
         if fraction > 0.0 {
             let colour = design::spectrum(index, dark);
+            // A done connection goes quiet (its colour at 55 %), the running
+            // one keeps the full beam: the eye finds the work left at a glance.
+            let colour = if fraction >= 1.0 {
+                design::fade(colour, 0.55)
+            } else {
+                colour
+            };
             let height = design::head_height(fraction, rect.height());
             let filled = Rect::from_min_size(
                 egui::pos2(block.left(), block.bottom() - height),
@@ -12845,15 +13717,17 @@ fn draw_stat_card(
     let border = card_border(theme);
     let text = card_text(theme);
     let muted = card_muted(theme);
-    painter.rect_filled(rect, 8.0, fill);
+    // A raised card: the shadow first, then the sheet on top of it.
+    design::paint_shadow(painter, rect, 12.0, matches!(theme, Theme::Dark));
+    painter.rect_filled(rect, 12.0, fill);
     painter.rect_stroke(
         rect,
-        8.0,
+        12.0,
         Stroke::new(1.0_f32, border),
         egui::StrokeKind::Inside,
     );
-    // The key light of the top edge, the way Prism's glass cards catch it.
-    design::paint_glass_rim(painter, rect, 8.0, matches!(theme, Theme::Dark));
+    // The rim of the glass, the way Prism's cards catch the light.
+    design::paint_glass_rim(painter, rect, 12.0, matches!(theme, Theme::Dark));
     painter.rect_filled(
         Rect::from_min_size(
             egui::pos2(rect.left() + 1.0, rect.top() + 12.0),
@@ -12897,25 +13771,27 @@ fn draw_speed_card(
     let text = card_text(theme);
     let muted = card_muted(theme);
     let graph_bg = match theme {
-        Theme::Light => Color32::from_rgb(0xF5, 0xF8, 0xFD),
-        Theme::Dark => Color32::from_rgb(0x1E, 0x20, 0x24),
+        Theme::Light => Color32::from_rgb(0xF0, 0xF1, 0xF5), // --surface-sunken
+        Theme::Dark => Color32::from_rgb(0x09, 0x0A, 0x0E),  // --surface-sunken
     };
     let graph_line = match theme {
-        Theme::Light => Color32::from_rgb(0xE8, 0xEE, 0xF7),
-        Theme::Dark => Color32::from_rgb(0x33, 0x36, 0x3C),
+        Theme::Light => Color32::from_rgb(0xEE, 0xEF, 0xF3), // --border-subtle
+        Theme::Dark => Color32::from_rgb(0x20, 0x21, 0x2A),  // --border-subtle
     };
     let max_label = match theme {
-        Theme::Light => Color32::from_rgb(0x9A, 0xA6, 0xB6),
-        Theme::Dark => Color32::from_rgb(0x8A, 0x8A, 0x8A),
+        Theme::Light => MUTED,                              // --text-tertiary
+        Theme::Dark => Color32::from_rgb(0x88, 0x8D, 0xA1), // --text-tertiary
     };
 
-    painter.rect_filled(rect, 8.0, fill);
+    design::paint_shadow(painter, rect, 12.0, matches!(theme, Theme::Dark));
+    painter.rect_filled(rect, 12.0, fill);
     painter.rect_stroke(
         rect,
-        8.0,
+        12.0,
         Stroke::new(1.0_f32, border),
         egui::StrokeKind::Inside,
     );
+    design::paint_glass_rim(painter, rect, 12.0, matches!(theme, Theme::Dark));
     let text_w = (rect.width() * 0.42).clamp(118.0, 156.0);
     painter.text(
         egui::pos2(rect.left() + 14.0, rect.top() + 15.0),
@@ -13008,6 +13884,53 @@ fn draw_speed_card(
         painter.circle_filled(dot, 2.4, accent());
         painter.circle_filled(dot, 4.6, accent().gamma_multiply(0.22));
     }
+    // Prism's `data-tip-now`: the sample under the pointer gets a line, a dot
+    // and its speed. The samples are `history` oldest first, so the pointer's
+    // x is the index — no extra state, and the tip follows the pointer at once.
+    let hovered = painter
+        .ctx()
+        .pointer_hover_pos()
+        .filter(|pos| graph.contains(*pos));
+    if let Some(pointer) = hovered.filter(|_| !samples.is_empty()) {
+        let step = graph.width() / (samples.len() - 1).max(1) as f32;
+        let index = (((pointer.x - graph.left()) / step).round() as usize)
+            .min(samples.len() - 1);
+        let x = graph.left() + index as f32 * step;
+        let y = design::graph_y(graph, samples[index], max);
+        painter.line_segment(
+            [egui::pos2(x, graph.top()), egui::pos2(x, graph.bottom())],
+            Stroke::new(1.0_f32, muted.gamma_multiply(0.55)),
+        );
+        painter.circle_filled(egui::pos2(x, y), 3.0, accent());
+        painter.circle_filled(egui::pos2(x, y), 5.6, accent().gamma_multiply(0.22));
+        // The age of the sample: the newest is "now", the oldest 30 s.
+        let ago = ((samples.len() - 1 - index) as f32 * 0.25).max(0.0);
+        let label = if index + 1 == samples.len() {
+            format!("{} · now", format_speed(samples[index] as f64))
+        } else {
+            format!("{} · {ago:.1}s ago", format_speed(samples[index] as f64))
+        };
+        let galley = painter.layout_no_wrap(label, FontId::proportional(9.5), text);
+        let half = galley.size() / 2.0;
+        let bubble = Rect::from_center_size(
+            egui::pos2(
+                x.clamp(
+                    graph.left() + half.x + 4.0,
+                    graph.right() - half.x - 4.0,
+                ),
+                (y - 18.0).max(graph.top() + half.y + 2.0),
+            ),
+            galley.size() + Vec2::new(10.0, 5.0),
+        );
+        painter.rect_filled(bubble, 4.0, fill.gamma_multiply(0.96));
+        painter.rect_stroke(
+            bubble,
+            4.0,
+            Stroke::new(1.0_f32, border),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(bubble.center() - galley.size() / 2.0, galley, text);
+    }
     // The rim of Prism's glass, on the card itself: a hairline and a key light.
     design::paint_glass_rim(painter, rect, 8.0, matches!(theme, Theme::Dark));
 }
@@ -13032,7 +13955,7 @@ fn paint_table_header(
     );
     let cols = columns(rect.shrink2(Vec2::new(12.0, 0.0)), vis);
     let y = rect.center().y;
-    let font = FontId::proportional(10.0);
+    let font = FontId::proportional(10.5);
     // The headers are translated with the language chosen in Preferences.
     let l_name = locale.display("file_name").to_uppercase();
     let l_status = locale.display("status").to_uppercase();
@@ -13068,13 +13991,14 @@ fn paint_table_header(
             continue;
         }
         let active = sort == key;
+        // --text-tertiary, and the accent only on the sorted column.
         let color = if active {
             accent_text_color()
         } else if theme == Theme::Dark {
-            Color32::from_rgb(0x9A, 0x9A, 0x9A)
+            Color32::from_rgb(0x88, 0x8D, 0xA1)
         } else {
-            // 5.2:1 on the header band, so a 10 px label is still readable.
-            Color32::from_rgb(0x5C, 0x6B, 0x80)
+            // 5.8:1 on the header band, so a 10 px label is still readable.
+            MUTED
         };
         let align = if key == SortKey::Size {
             Align2::RIGHT_CENTER
@@ -13308,7 +14232,7 @@ impl HoverAction {
 /// for the duration of the frame (the list writes it once in `draw_main`), so
 /// the painter stays a pure function of what it is given.
 static ROW_HEIGHT_NOW: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(f32::to_bits(58.0));
+    std::sync::atomic::AtomicU32::new(f32::to_bits(design::ROW_HEIGHT));
 
 fn row_height() -> f32 {
     f32::from_bits(ROW_HEIGHT_NOW.load(Ordering::Relaxed))
@@ -13330,7 +14254,7 @@ fn draw_download_row(
     let height = row_height();
     // The compact row says one line instead of two and has no map of pieces:
     // three hundred downloads then fit on a screen (Prism's `data-density`).
-    let compact = height <= 44.0;
+    let compact = height <= design::ROW_COMPACT + 2.0;
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -13341,22 +14265,24 @@ fn draw_download_row(
         egui::pos2(rect.left() + 6.0, rect.top() + 2.0),
         egui::pos2(rect.right() - 6.0, rect.bottom() - 2.0),
     );
-    let radius = 10.0;
+    // --radius-md on a row; the selected row is --state-selected over the sheet.
+    let radius = 8.0;
     let surface = match theme {
-        Theme::Light => WHITE,
-        Theme::Dark => Color32::from_rgb(0x1A, 0x1E, 0x27),
+        Theme::Light => WHITE,                              // --surface-base
+        Theme::Dark => Color32::from_rgb(0x0D, 0x0E, 0x13), // --surface-base
     };
     let background = if selected {
-        accent_soft_color(theme)
+        accent_soft_color(theme) // --state-selected
     } else if response.hovered() {
+        // --state-hover: white at 4.5 % on the dark sheet, ink at 4 % on light.
         match theme {
-            Theme::Light => Color32::from_rgb(0xF8, 0xFA, 0xFD),
-            Theme::Dark => Color32::from_rgb(0x20, 0x25, 0x30),
+            Theme::Light => Color32::from_rgb(0xF7, 0xF8, 0xFA),
+            Theme::Dark => Color32::from_rgb(0x14, 0x15, 0x1B),
         }
     } else if striped {
         match theme {
-            Theme::Light => Color32::from_rgb(0xFB, 0xFC, 0xFE),
-            Theme::Dark => Color32::from_rgb(0x15, 0x18, 0x20),
+            Theme::Light => Color32::from_rgb(0xFB, 0xFB, 0xFD),
+            Theme::Dark => Color32::from_rgb(0x11, 0x12, 0x17),
         }
     } else {
         surface
@@ -13377,11 +14303,34 @@ fn draw_download_row(
     let cols = columns(card.shrink2(Vec2::new(12.0, 0.0)), vis);
     let cy = card.center().y;
 
+    // The tile of the kind of file: a rounded square in the colour of the
+    // category (`--type-*` of Prism), with the initial of the kind in it. It
+    // is what lets the eye sort a list of a hundred names before reading one.
+    let tile = Rect::from_center_size(
+        egui::pos2(card.left() + 52.0, cy),
+        Vec2::splat(26.0),
+    );
+    let kind_color = design::type_color(d.category, theme == Theme::Dark);
+    painter.rect_filled(tile, 6.0, mix(background, kind_color, 0.16));
+    painter.rect_stroke(
+        tile,
+        6.0,
+        Stroke::new(1.0_f32, mix(background, kind_color, 0.35)),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        tile.center(),
+        Align2::CENTER_CENTER,
+        kind_mark(d.category),
+        FontId::proportional(11.0),
+        kind_color,
+    );
+
     // The mark of the order: a double arrow for the important files, a small
     // one for the files that can wait.
     if cols.show_priority && d.priority != Priority::Normal {
         let color = if d.priority == Priority::High {
-            RED
+            red()
         } else {
             MUTED
         };
@@ -13504,7 +14453,7 @@ fn draw_download_row(
             Align2::LEFT_CENTER,
             ellipsize(&sub, max_name_chars + 6),
             FontId::proportional(10.5),
-            if d.status == Status::Error { RED } else { card_muted(theme) },
+            if d.status == Status::Error { red() } else { card_muted(theme) },
         );
     }
 
@@ -13741,10 +14690,20 @@ fn draw_download_row(
                 .iter()
                 .filter(|s| s.len > 0 && s.done >= s.len)
                 .count();
+            // A part is not a connection: a piece that was cut in two while
+            // the download ran made a part without opening a connection. The
+            // lines that are busy are the parts that still have bytes to
+            // come (plus one for a finished map).
+            let lanes = row
+                .segments
+                .iter()
+                .filter(|s| s.len > 0 && s.done < s.len)
+                .count()
+                .max(1);
             ui.label(
                 RichText::new(format!(
                     "{} connections - {} of {} parts done",
-                    row.segments.len(),
+                    lanes,
                     done,
                     row.segments.len()
                 ))
@@ -13768,7 +14727,7 @@ fn draw_download_row(
             );
         }
         if let Some(error) = &d.error {
-            ui.colored_label(RED, error);
+            ui.colored_label(red(), error);
         }
     });
 
@@ -13976,15 +14935,7 @@ fn view_tab(ui: &mut egui::Ui, theme: Theme, label: &str, selected: bool) -> boo
 /// A distinct colour for every category, so the bars of the dashboard are read
 /// without a legend.
 fn status_color_for_category(category: Category, theme: Theme) -> Color32 {
-    let _ = theme;
-    match category {
-        Category::Video => accent(),
-        Category::Music => Color32::from_rgb(0x0E, 0x9F, 0x6E),
-        Category::Documents => Color32::from_rgb(0x25, 0x63, 0xEB),
-        Category::Programs => AMBER,
-        Category::Compressed => Color32::from_rgb(0x7C, 0x3A, 0xED),
-        Category::Other => MUTED,
-    }
+    design::category_tone(category, matches!(theme, Theme::Dark))
 }
 
 fn category_row(
@@ -14016,12 +14967,19 @@ fn category_row(
         painter.circle_filled(egui::pos2(x + 3.5, rect.center().y), 3.5, color);
         x += 14.0;
     }
+    // `.side-item` of Prism: --text-secondary (a step quieter than the text
+    // of a sheet), a medium weight, and the accent only on the icon/current
+    // item. A category is a place to go, not a headline.
     painter.text(
         egui::pos2(x, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(12.5),
-        if selected { accent() } else { card_text(theme) },
+        if selected {
+            accent()
+        } else {
+            card_muted(theme)
+        },
     );
     // The number of the items is a little badge.
     let number = count.to_string();
@@ -14036,7 +14994,8 @@ fn category_row(
         if selected {
             mix(accent_soft_color(theme), accent(), 0.18)
         } else {
-            mix(sidebar_fill(theme == Theme::Dark), card_text(theme), 0.10)
+            // `.count` has no fill of its own: it is the number, quietly.
+            Color32::TRANSPARENT
         },
     );
     painter.text(
@@ -14186,7 +15145,7 @@ fn draw_empty_state(
             RichText::new("+  Add your first download")
                 .size(12.5)
                 .strong()
-                .color(WHITE),
+                .color(design::on_accent()),
         )
         .min_size(Vec2::new(190.0, 34.0))
         .fill(accent());

@@ -13,6 +13,11 @@ use std::path::{Path, PathBuf};
 /// The payload zip written by build-setup.ps1 (binaries + extension).
 const PAYLOAD: &[u8] = include_bytes!("../payload.zip");
 
+/// The mark of the app, copied from `assets/flowget.ico` before the build
+/// (the workflow copies it; `build.rs` leaves an empty file when a checkout
+/// has no copy, and then the wizard draws its two letters instead).
+const ICON: &[u8] = include_bytes!("../icon.ico");
+
 const HOST_NAME: &str = "com.flowget.host";
 const EXTENSION_ID: &str = "lipnnafdccpiiccngcfnmcadeapcolah";
 const FIREFOX_ADDON: &str = "flowget@flowget.app";
@@ -36,6 +41,8 @@ enum Page {
 
 struct Setup {
     page: Page,
+    /// The mark, when the build carried one (`build-setup.ps1` copies it).
+    logo: Option<egui::TextureHandle>,
     dir: String,
     desktop: bool,
     start_menu: bool,
@@ -58,6 +65,7 @@ impl Setup {
         };
         Self {
             page,
+            logo: None,
             dir: default_dir,
             desktop: true,
             start_menu: true,
@@ -76,6 +84,12 @@ impl Setup {
             return Err("Choose an install folder.".to_string());
         }
         std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create folder: {e}"))?;
+
+        // 0. An install over a running copy: the two exes are in use and
+        //    Windows refuses to replace a file that is open. The app is asked
+        //    to close first (a reinstall, an update).
+        run_hidden("taskkill", &["/F", "/IM", "flowget.exe"]);
+        std::thread::sleep(std::time::Duration::from_millis(400));
 
         // 1. Extract the embedded payload.
         let cursor = std::io::Cursor::new(PAYLOAD);
@@ -151,6 +165,13 @@ impl Setup {
             &format!("\"{}\" --uninstall", uninstaller.display()),
         )?;
         reg_set(arp, "InstallLocation", &dir.to_string_lossy())?;
+        // The icon of "Apps & features": the exe, so the entry is not a blank
+        // square in that list.
+        reg_set(
+            arp,
+            "DisplayIcon",
+            &dir.join("flowget.exe").to_string_lossy(),
+        )?;
 
         // Start with Windows, hidden in the tray, so the browser bridge is
         // always reachable.
@@ -334,11 +355,21 @@ fn ps_quote(text: &str) -> String {
 }
 
 fn make_shortcut(link: &Path, exe: &str, dir: &Path) {
+    // The icon of the shortcut is the file in the install folder when the
+    // wizard shipped one (`build-setup.ps1` copies `assets/flowget.ico`);
+    // Windows falls back to the icon of the exe when it is not there.
+    let icon = dir.join("flowget.ico");
+    let icon = if icon.exists() {
+        format!("; $s.IconLocation={},0", ps_quote(&icon.to_string_lossy()))
+    } else {
+        String::new()
+    };
     let script = format!(
-        "$w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut({l}); $s.TargetPath={e}; $s.WorkingDirectory={d}; $s.Description='FlowGet Download Manager'; $s.Save()",
+        "$w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut({l}); $s.TargetPath={e}; $s.WorkingDirectory={d}{i}; $s.Description='FlowGet Download Manager'; $s.Save()",
         l = ps_quote(&link.to_string_lossy()),
         e = ps_quote(exe),
-        d = ps_quote(&dir.to_string_lossy())
+        d = ps_quote(&dir.to_string_lossy()),
+        i = icon
     );
     let _ = hidden_command("powershell", &["-NoProfile", "-Command", &script]).status();
 }
@@ -364,8 +395,394 @@ fn button(ui: &mut egui::Ui, text: &str, primary: bool) -> bool {
         .clicked()
 }
 
+/// Reads the 256×256 PNG that Windows icons of this kind carry (the `.ico`
+/// of `assets/` is a PNG in a 22-byte header; the small sizes are not needed
+/// for the 42 px of the header).
+fn icon_pixels(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    // An ICONDIR: reserved(2) type(2) count(2), then one ICONDIRENTRY (16
+    // bytes) per image: width, height, colours, reserved, planes, bits, bytes,
+    // offset. The largest entry is the one to draw.
+    if bytes.len() < 22 || bytes[0] != 0 || bytes[1] != 0 || bytes[2] != 1 || bytes[3] != 0 {
+        return None;
+    }
+    let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+    let mut best: Option<(usize, usize, usize, usize)> = None;
+    for index in 0..count {
+        let at = 6 + index * 16;
+        if at + 16 > bytes.len() {
+            break;
+        }
+        let width = if bytes[at] == 0 { 256 } else { bytes[at] as usize };
+        let height = if bytes[at + 1] == 0 { 256 } else { bytes[at + 1] as usize };
+        let size = u32::from_le_bytes([bytes[at + 8], bytes[at + 9], bytes[at + 10], bytes[at + 11]])
+            as usize;
+        let offset = u32::from_le_bytes([
+            bytes[at + 12],
+            bytes[at + 13],
+            bytes[at + 14],
+            bytes[at + 15],
+        ]) as usize;
+        if width * height > best.map(|b| b.0 * b.1).unwrap_or(0) {
+            best = Some((width, height, size, offset));
+        }
+    }
+    let (width, height, size, offset) = best?;
+    let image = bytes.get(offset..offset.checked_add(size)?)?;
+    // APNG: the signature, then IHDR, then the zlib of the scanlines.
+    if image.len() < 26 || &image[..8] != b"\x89PNG\r\n\x1a\n" || &image[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes([image[16], image[17], image[18], image[19]]) as usize;
+    let height = u32::from_be_bytes([image[20], image[21], image[22], image[23]]) as usize;
+    if width == 0 || height == 0 || width > 512 || height > 512 {
+        return None;
+    }
+    let depth = image[24];
+    let colour = image[25];
+    if depth != 8 || !(colour == 2 || colour == 6) {
+        return None;
+    }
+    let channels = if colour == 6 { 4 } else { 3 };
+    // The IDAT chunks, concatenated, then zlib: a small inflater for the case
+    // this file uses (one dynamic block, no stored blocks).
+    let mut at = 8;
+    let mut zlib: Vec<u8> = Vec::new();
+    while at + 8 <= image.len() {
+        let length =
+            u32::from_be_bytes([image[at], image[at + 1], image[at + 2], image[at + 3]]) as usize;
+        let kind = &image[at + 4..at + 8];
+        let start = at + 8;
+        let end = start.checked_add(length)?;
+        if end > image.len() {
+            return None;
+        }
+        if kind == b"IDAT" {
+            zlib.extend_from_slice(&image[start..end]);
+        }
+        at = end + 4;
+    }
+    let raw = inflate(&zlib)?;
+    // The scanlines: each row starts with its filter byte.
+    let stride = width * channels;
+    if raw.len() < (stride + 1) * height {
+        return None;
+    }
+    let mut out = Vec::with_capacity(width * height * 4);
+    let mut previous = vec![0u8; stride];
+    let mut row = vec![0u8; stride];
+    for y in 0..height {
+        let at = y * (stride + 1);
+        let filter = raw[at];
+        row.copy_from_slice(&raw[at + 1..at + 1 + stride]);
+        unfilter(filter, &mut row, &previous, channels);
+        for x in 0..width {
+            let px = &row[x * channels..];
+            out.extend_from_slice(&[px[0], px[1], px[2], if channels == 4 { px[3] } else { 255 }]);
+        }
+        std::mem::swap(&mut previous, &mut row);
+    }
+    Some((width, height, out))
+}
+
+/// The five filters of a PNG scanline (the spec, §9.2).
+fn unfilter(filter: u8, row: &mut [u8], previous: &[u8], bpp: usize) {
+    match filter {
+        0 => {}
+        1 => {
+            for x in bpp..row.len() {
+                row[x] = row[x].wrapping_add(row[x - bpp]);
+            }
+        }
+        2 => {
+            for x in 0..row.len() {
+                row[x] = row[x].wrapping_add(previous[x]);
+            }
+        }
+        3 => {
+            for x in 0..row.len() {
+                let left = if x >= bpp { row[x - bpp] as u16 } else { 0 };
+                row[x] = row[x].wrapping_add(((left + previous[x] as u16) / 2) as u8);
+            }
+        }
+        4 => {
+            for x in 0..row.len() {
+                let a = if x >= bpp { row[x - bpp] as i16 } else { 0 };
+                let b = previous[x] as i16;
+                let c = if x >= bpp { previous[x - bpp] as i16 } else { 0 };
+                let p = a + b - c;
+                let pa = (p - a).abs();
+                let pb = (p - b).abs();
+                let pc = (p - c).abs();
+                let pred = if pa <= pb && pa <= pc {
+                    a
+                } else if pb <= pc {
+                    b
+                } else {
+                    c
+                };
+                row[x] = row[x].wrapping_add(pred as u8);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A zlib stream (RFC 1950) with one deflate block: the Huffman tables are
+/// read from the stream itself, which is what every encoder writes.
+fn inflate(zlib: &[u8]) -> Option<Vec<u8>> {
+    if zlib.len() < 6 {
+        return None;
+    }
+    // The two header bytes, then the deflate stream, then the Adler-32.
+    inflate_raw(&zlib[2..zlib.len().saturating_sub(4)])
+}
+
+fn inflate_raw(data: &[u8]) -> Option<Vec<u8>> {
+    let mut bits = BitReader::new(data);
+    let mut out: Vec<u8> = Vec::with_capacity(1 << 16);
+    loop {
+        let last = bits.take(1)?;
+        let kind = bits.take(2)?;
+        match kind {
+            0 => {
+                // Stored: align to a byte, a length and its complement, then
+                // the bytes themselves.
+                bits.align();
+                let len = bits.take(16)? as usize;
+                let _nlen = bits.take(16)?;
+                for _ in 0..len {
+                    out.push(bits.take(8)? as u8);
+                }
+            }
+            1 => {
+                // The fixed Huffman code (RFC 1951, §3.2.6).
+                let mut lit = Huffman::fixed_literal();
+                let mut dist = Huffman::fixed_distance();
+                inflate_block(&mut bits, &mut out, &mut lit, &mut dist)?;
+            }
+            2 => {
+                let (mut lit, mut dist) = read_tables(&mut bits)?;
+                inflate_block(&mut bits, &mut out, &mut lit, &mut dist)?;
+            }
+            _ => return None,
+        }
+        if last == 1 {
+            break;
+        }
+    }
+    Some(out)
+}
+
+fn inflate_block(
+    bits: &mut BitReader,
+    out: &mut Vec<u8>,
+    lit: &mut Huffman,
+    dist: &mut Huffman,
+) -> Option<()> {
+    loop {
+        let symbol = lit.decode_simple(bits)?;
+        match symbol {
+            0..=255 => out.push(symbol as u8),
+            256 => return Some(()),
+            257..=285 => {
+                const LEN_BASE: [u16; 29] = [
+                    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67,
+                    83, 99, 115, 131, 163, 195, 227, 258,
+                ];
+                const LEN_EXTRA: [u8; 29] = [
+                    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5,
+                    5, 5, 0,
+                ];
+                const DIST_BASE: [u16; 30] = [
+                    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
+                    1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+                ];
+                const DIST_EXTRA: [u8; 30] = [
+                    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11,
+                    11, 12, 12, 13, 13,
+                ];
+                let index = (symbol - 257) as usize;
+                let length = LEN_BASE[index] as usize + bits.take(LEN_EXTRA[index] as u32)? as usize;
+                let dsym = dist.decode_simple(bits)? as usize;
+                if dsym >= 30 {
+                    return None;
+                }
+                let distance =
+                    DIST_BASE[dsym] as usize + bits.take(DIST_EXTRA[dsym] as u32)? as usize;
+                if distance > out.len() {
+                    return None;
+                }
+                let from = out.len() - distance;
+                for i in 0..length {
+                    let byte = out[from + i];
+                    out.push(byte);
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn read_tables(bits: &mut BitReader) -> Option<(Huffman, Huffman)> {
+    const ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+    let hlit = bits.take(5)? as usize + 257;
+    let hdist = bits.take(5)? as usize + 1;
+    let hclen = bits.take(4)? as usize + 4;
+    let mut lengths = [0u8; 19];
+    for i in 0..hclen {
+        lengths[ORDER[i]] = bits.take(3)? as u8;
+    }
+    let code = Huffman::new(&lengths)?;
+    let mut values: Vec<u8> = Vec::with_capacity(hlit + hdist);
+    while values.len() < hlit + hdist {
+        let symbol = code.decode_simple(bits)?;
+        match symbol {
+            0..=15 => values.push(symbol as u8),
+            16 => {
+                let previous = *values.last()?;
+                let repeat = 3 + bits.take(2)? as usize;
+                for _ in 0..repeat {
+                    values.push(previous);
+                }
+            }
+            17 => {
+                let repeat = 3 + bits.take(3)? as usize;
+                values.extend(std::iter::repeat(0).take(repeat));
+            }
+            18 => {
+                let repeat = 11 + bits.take(7)? as usize;
+                values.extend(std::iter::repeat(0).take(repeat));
+            }
+            _ => return None,
+        }
+    }
+    let lit = Huffman::new(&values[..hlit])?;
+    let dist = Huffman::new(&values[hlit..hlit + hdist])?;
+    Some((lit, dist))
+}
+
+/// The bits of a deflate stream, least significant first.
+struct BitReader<'a> {
+    data: &'a [u8],
+    bit: usize,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, bit: 0 }
+    }
+
+    fn take(&mut self, count: u32) -> Option<u32> {
+        let mut value = 0u32;
+        for i in 0..count {
+            let index = self.bit / 8;
+            let offset = self.bit % 8;
+            let byte = *self.data.get(index)?;
+            value |= (((byte >> offset) & 1) as u32) << i;
+            self.bit += 1;
+        }
+        Some(value)
+    }
+
+    fn align(&mut self) {
+        self.bit = (self.bit + 7) / 8 * 8;
+    }
+}
+
+/// A canonical Huffman table, decoded by its lengths (the longest code in a
+/// PNG is 15 bits, so a linear search of the bit pattern is enough).
+struct Huffman {
+    lengths: Vec<u8>,
+    /// The first code of every length, and the index of its first symbol.
+    first: [u32; 16],
+    count: [u32; 16],
+}
+
+impl Huffman {
+    fn new(lengths: &[u8]) -> Option<Self> {
+        let mut count = [0u32; 16];
+        for &len in lengths {
+            if len as usize >= 16 {
+                return None;
+            }
+            if len > 0 {
+                count[len as usize] += 1;
+            }
+        }
+        let mut first = [0u32; 16];
+        let mut code = 0u32;
+        for len in 1..16 {
+            code = (code + count[len - 1]) << 1;
+            first[len] = code;
+        }
+        Some(Self {
+            lengths: lengths.to_vec(),
+            first,
+            count,
+        })
+    }
+
+    fn fixed_literal() -> Self {
+        let mut lengths = vec![0u8; 288];
+        for (symbol, len) in lengths.iter_mut().enumerate() {
+            *len = match symbol {
+                0..=143 => 8,
+                144..=255 => 9,
+                256..=279 => 7,
+                _ => 8,
+            };
+        }
+        Self::new(&lengths).expect("the fixed table")
+    }
+
+    fn fixed_distance() -> Self {
+        Self::new(&[5u8; 32]).expect("the fixed distance table")
+    }
+
+    fn decode_simple(&self, bits: &mut BitReader) -> Option<u32> {
+        let mut code = 0u32;
+        for len in 1..16 {
+            code = (code << 1) | bits.take(1)?;
+            if code >= self.first[len] && self.count[len] > 0 {
+                let index = (code - self.first[len]) as usize;
+                if index < self.count[len] as usize {
+                    let mut seen = 0usize;
+                    for (symbol, &symbol_len) in self.lengths.iter().enumerate() {
+                        if symbol_len as usize == len {
+                            if seen == index {
+                                return Some(symbol as u32);
+                            }
+                            seen += 1;
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
 impl eframe::App for Setup {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The mark, once: the first frame has no texture yet.
+        if self.logo.is_none() {
+            if let Some((width, height, pixels)) = icon_pixels(ICON) {
+                let image = egui::ColorImage::from_rgba_unmultiplied([width, height], &pixels);
+                let texture = ctx.load_texture(
+                    "flowget-logo",
+                    image,
+                    egui::TextureOptions::LINEAR,
+                );
+                ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(
+                    egui::IconData {
+                        rgba: pixels.clone(),
+                        width: width as u32,
+                        height: height as u32,
+                    },
+                ))));
+                self.logo = Some(texture);
+            }
+        }
         let title = if self.uninstall_mode {
             "FlowGet - Uninstall"
         } else {
@@ -375,14 +792,25 @@ impl eframe::App for Setup {
             ui.add_space(22.0);
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(42.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 9.0, BLUE);
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    "FG",
-                    FontId::proportional(17.0),
-                    Color32::WHITE,
-                );
+                if let Some(tex) = &self.logo {
+                    // The mark, drawn at the size of the header: the same
+                    // picture as the icon of the installed app.
+                    ui.painter().add(egui::Shape::image(
+                        tex.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    ));
+                } else {
+                    ui.painter().rect_filled(rect, 9.0, BLUE);
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        "FG",
+                        FontId::proportional(17.0),
+                        Color32::WHITE,
+                    );
+                }
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
                     label(ui, title, 20.0, INK);

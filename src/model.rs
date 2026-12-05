@@ -248,10 +248,15 @@ impl Density {
     }
 
     /// The height of one row of the list, in pixels.
+    ///
+    /// 44 and 30 are the two numbers Prism uses (`--row-h-comfortable`,
+    /// `--row-h-compact`); FlowGet's comfortable row used to be 58, which put
+    /// four rows in the space of six. A two-line row still fits: the name, the
+    /// bar and the numbers share 44 px, and the compact 30 px is one line.
     pub fn row_height(self) -> f32 {
         match self {
-            Density::Comfortable => 58.0,
-            Density::Compact => 40.0,
+            Density::Comfortable => 44.0,
+            Density::Compact => 30.0,
         }
     }
 
@@ -526,6 +531,23 @@ pub struct Download {
     /// settings".
     #[serde(default)]
     pub proxy: String,
+    /// The other track of the DASH pair this download is half of, and the name
+    /// of the file the two make. The pair survives a restart, so the merge is
+    /// not lost when the app is closed between the two downloads.
+    #[serde(default)]
+    pub dash_pair: Option<DashHalf>,
+}
+
+/// One half of a DASH pair: which track this is, the URL of the other one, and
+/// the name of the joined file (`video.mp4`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DashHalf {
+    /// "video" or "audio".
+    pub track: String,
+    /// The URL of the other track.
+    pub other_url: String,
+    /// The name of the joined file, in the folder of this download.
+    pub output: String,
 }
 
 impl Download {
@@ -695,6 +717,65 @@ impl SpeedSchedule {
             "{}:{:02} - {}:{:02}",
             self.start_hour, self.start_minute, self.stop_hour, self.stop_minute
         )
+    }
+}
+
+/// The "a file is finished" chime, from the eleven Prism ships. `Classic` is
+/// `complete.wav` (the one FlowGet's old `MessageBeep` had a cousin of); every
+/// other choice is `complete-<id>.wav`.
+///
+/// The values are written to `state.json` by name (serde), so a choice added
+/// later does not move the meaning of an old file; the `#[default]` is the
+/// classic chime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SoundChoice {
+    #[default]
+    Classic,
+    Prism,
+    Pop,
+    Kalimba,
+    Snap,
+    Cascade,
+    Glide,
+    Harp,
+    Droplet,
+    MusicBox,
+    Sparkle,
+}
+
+impl SoundChoice {
+    /// The eleven choices in the order of the picker (the order of Prism's
+    /// Settings › Sounds).
+    pub const ALL: [SoundChoice; 11] = [
+        SoundChoice::Classic,
+        SoundChoice::Prism,
+        SoundChoice::Pop,
+        SoundChoice::Kalimba,
+        SoundChoice::Snap,
+        SoundChoice::Cascade,
+        SoundChoice::Glide,
+        SoundChoice::Harp,
+        SoundChoice::Droplet,
+        SoundChoice::MusicBox,
+        SoundChoice::Sparkle,
+    ];
+
+    /// The name shown in the picker.
+    pub fn label(self) -> &'static str {
+        match self {
+            SoundChoice::Classic => "Classic",
+            SoundChoice::Prism => "Prism",
+            SoundChoice::Pop => "Pop",
+            SoundChoice::Kalimba => "Kalimba",
+            SoundChoice::Snap => "Snap",
+            SoundChoice::Cascade => "Cascade",
+            SoundChoice::Glide => "Glide",
+            SoundChoice::Harp => "Harp",
+            SoundChoice::Droplet => "Droplet",
+            SoundChoice::MusicBox => "Music box",
+            SoundChoice::Sparkle => "Sparkle",
+        }
     }
 }
 
@@ -890,6 +971,10 @@ pub struct Prefs {
     pub duplicate_action: DuplicateAction,
     /// A sound when a download is finished.
     pub sound_on_complete: bool,
+    /// Which chime plays when it is finished.
+    pub complete_sound: SoundChoice,
+    /// A sound when a download fails for good (after its retries).
+    pub sound_on_failed: bool,
     /// A notification of Windows when a download is finished.
     pub notify_on_complete: bool,
     /// The toast of Windows (the little window of the notification) when a
@@ -908,6 +993,9 @@ pub struct Prefs {
     /// The path of ffmpeg, used to join DASH video + audio tracks. Empty means
     /// "ffmpeg" from PATH.
     pub ffmpeg_path: String,
+    /// The path of yt-dlp, used by "Download with yt-dlp". Empty means the
+    /// search of `crate::tools` (next to the app, the app's tool folder, PATH).
+    pub ytdlp_path: String,
     /// Join the separate video and audio tracks of a stream automatically.
     pub merge_dash: bool,
     /// The program that opens magnet/.torrent links. Empty means the default
@@ -923,6 +1011,9 @@ pub struct Prefs {
     pub history_days: u32,
     /// The settings of the "check for updates" feature.
     pub updates: UpdateSettings,
+    /// The last version whose "what's new" sheet was shown. Empty on a first
+    /// run, and the sheet does not appear then (the welcome does that job).
+    pub whats_new_seen: String,
 }
 
 impl Default for Prefs {
@@ -965,7 +1056,9 @@ impl Default for Prefs {
             queues: vec![Queue::new("Downloads")],
             watch_folders: Vec::new(),
             duplicate_action: DuplicateAction::Ask,
-            sound_on_complete: false,
+            sound_on_complete: true,
+            complete_sound: SoundChoice::default(),
+            sound_on_failed: true,
             notify_on_complete: true,
             windows_toast: true,
             auto_retry: true,
@@ -974,6 +1067,7 @@ impl Default for Prefs {
             user_agent: String::new(),
             proxy: String::new(),
             ffmpeg_path: String::new(),
+            ytdlp_path: String::new(),
             merge_dash: true,
             torrent_handler: String::new(),
             shortcuts: true,
@@ -981,6 +1075,7 @@ impl Default for Prefs {
             keep_history: true,
             history_days: 30,
             updates: UpdateSettings::default(),
+            whats_new_seen: String::new(),
         }
     }
 }
@@ -1916,6 +2011,41 @@ mod tests {
         assert_eq!(stats.files, 0);
         assert_eq!(stats.total_bytes, 100);
         assert_eq!(stats.total_files, 1);
+    }
+
+    #[test]
+    fn the_halves_of_a_pair_meet_on_the_output_name() {
+        // The video row and the audio row of one capture share the name of the
+        // joined file and differ by their track: that is what the merge looks
+        // for, and it survives a save and a load (an old state has no field).
+        let video = Download {
+            filename: "film.video.mp4".to_string(),
+            dash_pair: Some(DashHalf {
+                track: "video".to_string(),
+                other_url: "https://cdn.test/audio.m4a".to_string(),
+                output: "film.mp4".to_string(),
+            }),
+            ..Default::default()
+        };
+        let audio = Download {
+            filename: "film.audio.m4a".to_string(),
+            dash_pair: Some(DashHalf {
+                track: "audio".to_string(),
+                other_url: "https://cdn.test/video.mp4".to_string(),
+                output: "film.mp4".to_string(),
+            }),
+            ..Default::default()
+        };
+        let half = video.dash_pair.as_ref().unwrap();
+        let other = audio.dash_pair.as_ref().unwrap();
+        assert_eq!(half.output, other.output);
+        assert_ne!(half.track, other.track);
+        let text = serde_json::to_string(&audio).unwrap();
+        let back: Download = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.dash_pair, audio.dash_pair);
+        // A state file written before the field keeps loading.
+        let old = serde_json::from_str::<Download>(r#"{"url":"https://x/y.zip"}"#).unwrap();
+        assert!(old.dash_pair.is_none());
     }
 
     #[test]

@@ -41,13 +41,41 @@ use std::sync::atomic::{AtomicU8, Ordering};
 /// The first one is FlowGet's own indigo; the other five are the ones Prism
 /// offers in Settings → Appearance.
 pub const ACCENTS: [Color32; 6] = [
-    Color32::from_rgb(0x4F, 0x46, 0xE5), // indigo (FlowGet's)
-    Color32::from_rgb(0x8B, 0x7B, 0xFF), // violet
-    Color32::from_rgb(0x46, 0xA8, 0xFF), // blue
-    Color32::from_rgb(0x2F, 0xCB, 0xE6), // cyan
-    Color32::from_rgb(0x2E, 0xD3, 0xA9), // teal
-    Color32::from_rgb(0xFF, 0x7F, 0x8F), // rose
+    Color32::from_rgb(0x8E, 0x8C, 0xFF), // prism: the signature violet-blue
+    Color32::from_rgb(0x4F, 0xD3, 0xEE), // cyan
+    Color32::from_rgb(0x46, 0xD9, 0x9C), // emerald
+    Color32::from_rgb(0xF5, 0xBD, 0x55), // amber
+    Color32::from_rgb(0xFF, 0x8A, 0xA5), // rose
+    Color32::from_rgb(0xD6, 0xD9, 0xE2), // graphite: no colour in the chrome
 ];
+
+/// The light-theme value of each accent, from the same table of Prism
+/// (`tokens.css` §4 — the light value is darker, so it stays readable on a
+/// sheet of near-white). A pair, not a formula: the two are picked by eye, and
+/// a formula that guessed one from the other would not pass a contrast check.
+pub const ACCENTS_LIGHT: [Color32; 6] = [
+    Color32::from_rgb(0x4F, 0x4B, 0xE0), // prism
+    Color32::from_rgb(0x0A, 0x78, 0x99), // cyan
+    Color32::from_rgb(0x08, 0x7F, 0x53), // emerald
+    Color32::from_rgb(0xA3, 0x5F, 0x00), // amber
+    Color32::from_rgb(0xC4, 0x2D, 0x58), // rose
+    Color32::from_rgb(0x2B, 0x2F, 0x38), // graphite
+];
+
+/// The ink that sits on a filled accent button. The dark accents are light
+/// enough that white would be a 2:1 smudge: Prism gives each one its own
+/// contrast colour, and this is the same table.
+pub const ACCENT_INK: [Color32; 6] = [
+    Color32::from_rgb(0x11, 0x11, 0x18), // prism (dark theme: a light violet)
+    Color32::from_rgb(0x03, 0x14, 0x1B), // cyan
+    Color32::from_rgb(0x04, 0x15, 0x0E), // emerald
+    Color32::from_rgb(0x1A, 0x12, 0x03), // amber
+    Color32::from_rgb(0x1A, 0x06, 0x0C), // rose
+    Color32::from_rgb(0x11, 0x13, 0x18), // graphite
+];
+
+/// The same six inks for the light theme, where every accent is dark.
+pub const ACCENT_INK_LIGHT: [Color32; 6] = [Color32::WHITE; 6];
 
 static ACCENT_INDEX: AtomicU8 = AtomicU8::new(0);
 
@@ -55,7 +83,43 @@ static ACCENT_INDEX: AtomicU8 = AtomicU8::new(0);
 /// the chosen row, the primary button). The status colours never come from
 /// here — a finished file stays green whatever the accent is.
 pub fn accent() -> Color32 {
-    ACCENTS[(ACCENT_INDEX.load(Ordering::Relaxed) as usize) % ACCENTS.len()]
+    let table = if dark() { &ACCENTS } else { &ACCENTS_LIGHT };
+    table[(ACCENT_INDEX.load(Ordering::Relaxed) as usize) % table.len()]
+}
+
+/// The soft shadow under a raised card (`--shadow-2` of Prism, approximated):
+/// egui has no blur, so a stack of rounded rectangles, each a little larger
+/// and a little fainter, is the pen. Four passes is enough to read as a
+/// shadow at the sizes of the window and cheap enough to run per frame.
+pub fn paint_shadow(painter: &egui::Painter, rect: Rect, radius: f32, dark: bool) {
+    // The farthest pass is the faintest: the outermost rect is drawn first,
+    // then each smaller (and stronger) one covers the middle of it, which
+    // leaves a gradient of four steps around the card.
+    let alpha = if dark { 6 } else { 5 };
+    let layers = 5;
+    for step in (1..=layers).rev() {
+        let grow = step as f32 * 1.8;
+        let faded = Rect::from_min_max(
+            egui::pos2(rect.left() - grow, rect.top() - grow + 3.0),
+            egui::pos2(rect.right() + grow, rect.bottom() + grow + 3.0),
+        );
+        painter.rect_filled(
+            faded,
+            radius + grow,
+            Color32::from_rgba_unmultiplied(8, 10, 18, alpha),
+        );
+    }
+}
+
+/// The ink of a filled accent surface (a primary button, a filled chip). Both
+/// themes have one: white on the dark accents, near-black on the light ones.
+pub fn on_accent() -> Color32 {
+    let table = if dark() {
+        &ACCENT_INK
+    } else {
+        &ACCENT_INK_LIGHT
+    };
+    table[(ACCENT_INDEX.load(Ordering::Relaxed) as usize) % table.len()]
 }
 
 /// Registers the accent picked in Preferences. Called once per frame by the
@@ -205,29 +269,68 @@ pub fn looped(time: f32, period: f32, ease: Ease) -> f32 {
 /// The brand spectrum of Prism, dark theme (`--spectrum-1…8`). The connections
 /// of a download take these colours in order.
 pub const SPECTRUM_DARK: [Color32; 8] = [
-    Color32::from_rgb(0x8B, 0x7B, 0xFF),
-    Color32::from_rgb(0x6A, 0x8C, 0xFF),
-    Color32::from_rgb(0x46, 0xA8, 0xFF),
-    Color32::from_rgb(0x2F, 0xCB, 0xE6),
-    Color32::from_rgb(0x2E, 0xD3, 0xA9),
-    Color32::from_rgb(0x7A, 0xD6, 0x6A),
-    Color32::from_rgb(0xF2, 0xC1, 0x4E),
-    Color32::from_rgb(0xFF, 0x7F, 0x8F),
+    Color32::from_rgb(0x8B, 0x7B, 0xFF), // violet
+    Color32::from_rgb(0x6A, 0x8C, 0xFF), // indigo
+    Color32::from_rgb(0x46, 0xA8, 0xFF), // blue
+    Color32::from_rgb(0x2F, 0xCB, 0xE6), // cyan
+    Color32::from_rgb(0x2E, 0xD3, 0xA9), // teal
+    Color32::from_rgb(0x7A, 0xD6, 0x6A), // green
+    Color32::from_rgb(0xF2, 0xC1, 0x4E), // amber
+    Color32::from_rgb(0xFF, 0x7F, 0x8F), // rose
 ];
 
-/// The colour of the connection `index` (0-based). Prism keeps a second,
-/// hand-picked set for the light theme in `tokens.css`; FlowGet starts from the
-/// same eight hues and deepens them so they still read on a white card.
+/// The light-theme spectrum: the same eight, darkened to hold their contrast
+/// on a near-white sheet.
+pub const SPECTRUM_LIGHT: [Color32; 8] = [
+    Color32::from_rgb(0x7A, 0x68, 0xF5),
+    Color32::from_rgb(0x52, 0x77, 0xF5),
+    Color32::from_rgb(0x2A, 0x8F, 0xF0),
+    Color32::from_rgb(0x12, 0xAC, 0xD0),
+    Color32::from_rgb(0x10, 0xB4, 0x8D),
+    Color32::from_rgb(0x4C, 0xB4, 0x3C),
+    Color32::from_rgb(0xE0, 0xA2, 0x1C),
+    Color32::from_rgb(0xF0, 0x5D, 0x72),
+];
+
+/// The colour of connection `index`: the beam, split. The argument is the
+/// number of the connection, and the table loops, so a download with sixteen
+/// connections still gets a colour for each.
 pub fn spectrum(index: usize, dark: bool) -> Color32 {
-    let base = SPECTRUM_DARK[index % SPECTRUM_DARK.len()];
-    if dark {
-        base
+    let table = if dark {
+        &SPECTRUM_DARK
     } else {
-        mix(base, Color32::BLACK, 0.28)
+        &SPECTRUM_LIGHT
+    };
+    table[index % table.len()]
+}
+
+/// The colour of a file type, from the same table (`--type-*` in Prism): the
+/// tile of an icon in the list, and the tint of its thumbnail.
+pub fn type_color(category: crate::model::Category, dark: bool) -> Color32 {
+    use crate::model::Category;
+    let dark_values = |c: Category| match c {
+        Category::Video => Color32::from_rgb(0x8B, 0x7B, 0xFF),
+        Category::Music => Color32::from_rgb(0xFF, 0x7F, 0x8F),
+        Category::Other => Color32::from_rgb(0x2E, 0xD3, 0xA9),
+        Category::Compressed => Color32::from_rgb(0xF2, 0xC1, 0x4E),
+        Category::Documents => Color32::from_rgb(0x46, 0xA8, 0xFF),
+        Category::Programs => Color32::from_rgb(0xA3, 0xA7, 0xB5),
+    };
+    let light_values = |c: Category| match c {
+        Category::Video => Color32::from_rgb(0x6B, 0x5B, 0xF0),
+        Category::Music => Color32::from_rgb(0xE0, 0x48, 0x66),
+        Category::Other => Color32::from_rgb(0x0D, 0x9A, 0x78),
+        Category::Compressed => Color32::from_rgb(0xB7, 0x77, 0x00),
+        Category::Documents => Color32::from_rgb(0x1F, 0x7F, 0xE0),
+        Category::Programs => Color32::from_rgb(0x5B, 0x60, 0x70),
+    };
+    if dark {
+        dark_values(category)
+    } else {
+        light_values(category)
     }
 }
 
-/// Blends two colours: `t = 0` is `a`, `t = 1` is `b`.
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     Color32::from_rgb(
@@ -389,35 +492,60 @@ pub fn paint_sparkline(
 // ---------------------------------------------------------------------------
 
 /// The rim of a "glass" card: egui has no backdrop blur, so the material of
-/// Prism (`.glass::before` — a 1 px gradient border, bright at the top left) is
-/// approximated by a hairline plus a lighter top edge. On a solid window this
-/// is what still reads as depth.
+/// Prism's `.glass` is told with its edge — the 1 px gradient border that goes
+/// from a bright top-left corner to a quiet bottom-right one.
+///
+/// egui cannot paint a gradient stroke, so the rim is a few segments: the top
+/// edge is the key light (brightest at the left, fading right), the sides are
+/// quiet, and the bottom edge is the shadow of the pane rather than a
+/// highlight. That is what a light coming from above leaves on a sheet of glass.
 pub fn paint_glass_rim(painter: &egui::Painter, rect: Rect, radius: f32, dark: bool) {
-    let outer = if dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+    let white = |alpha: u8| Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
+    let quiet = if dark {
+        white(8)
     } else {
-        Color32::from_rgba_unmultiplied(15, 23, 42, 22)
+        Color32::from_rgba_unmultiplied(16, 20, 40, 12)
     };
-    let highlight = if dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 34)
-    } else {
-        Color32::WHITE
-    };
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0_f32, outer),
-        egui::StrokeKind::Inside,
-    );
-    // The key light: a short line on the top edge, inset from both corners so
-    // it follows the round corner instead of crossing it.
-    let inset = radius.min(rect.width() / 2.0);
+    let inset = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let top = rect.top() + 0.5;
+    let bottom = rect.bottom() - 0.5;
     painter.line_segment(
         [
-            egui::pos2(rect.left() + inset, rect.top() + 0.5),
-            egui::pos2(rect.right() - inset, rect.top() + 0.5),
+            egui::pos2(rect.left() + 0.5, rect.top() + inset),
+            egui::pos2(rect.left() + 0.5, rect.bottom() - inset),
         ],
-        Stroke::new(1.0_f32, fade(highlight, if dark { 0.30 } else { 0.75 })),
+        Stroke::new(1.0_f32, quiet),
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.right() - 0.5, rect.top() + inset),
+            egui::pos2(rect.right() - 0.5, rect.bottom() - inset),
+        ],
+        Stroke::new(1.0_f32, quiet),
+    );
+    let width = (rect.width() - 2.0 * inset).max(0.0);
+    if width > 0.0 {
+        let steps = 3u32;
+        for step in 0..steps {
+            let from = rect.left() + inset + width * step as f32 / steps as f32;
+            let to = rect.left() + inset + width * (step + 1) as f32 / steps as f32;
+            let alpha = match step {
+                0 => 40,
+                1 => 24,
+                _ => 12,
+            };
+            painter.line_segment(
+                [egui::pos2(from, top), egui::pos2(to, top)],
+                Stroke::new(1.0_f32, white(alpha)),
+            );
+        }
+    }
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + inset, bottom),
+            egui::pos2(rect.right() - inset, bottom),
+        ],
+        Stroke::new(1.0_f32, quiet),
     );
 }
 
@@ -477,9 +605,8 @@ pub const SLIDER_THUMB: f32 = 14.0;
 ///
 /// egui's own `Slider` paints its track with the widget visuals, which are the
 /// same grey for every accent; Prism's `.slider` fills the left part with the
-/// accent and leaves a 4 px track under it. This is the painting, not the
-/// widget: the caller keeps using `egui::Slider` for the drag and calls this
-/// only to replace the look (see `mix` for the gradient).
+/// accent and leaves a 4 px track under it. `slider()` below is the widget
+/// built on this painting.
 pub fn paint_slider_track(painter: &egui::Painter, rect: Rect, fraction: f32, dark: bool) {
     let fraction = fraction.clamp(0.0, 1.0);
     let track = Rect::from_center_size(
@@ -516,17 +643,212 @@ pub fn paint_slider_track(painter: &egui::Painter, rect: Rect, fraction: f32, da
     painter.circle_stroke(center, SLIDER_THUMB / 2.0, Stroke::new(2.0_f32, accent()));
 }
 
+/// The value a slider takes when its thumb sits at `fraction` of the track:
+/// rounded to the step of the range (1), then clamped into it.
+///
+/// The rounding is why a slider of 1…=8 can never show 3.6: every range of the
+/// window is a count of files, connections or seconds.
+pub fn slider_value(lo: f64, hi: f64, fraction: f32) -> f64 {
+    let fraction = f64::from(fraction.clamp(0.0, 1.0));
+    let raw = lo + (hi - lo) * fraction;
+    raw.round().clamp(lo.min(hi), lo.max(hi))
+}
+
+/// Prism's slider: the 4 px track with the accent on the filled part, a white
+/// thumb with an accent ring, the value to its right.
+///
+/// egui's own `Slider` is not used because it cannot paint a gradient rail and
+/// its thumb is as tall as the row (24 px here, 14 in `tokens.css`). The
+/// interactions are the ones expected of a slider: click a point of the track
+/// to jump there, drag the thumb, and the arrow keys when the slider has the
+/// focus (with Shift for five steps at a time).
+/// The value of a slider, moved by `steps` whole steps and kept inside the
+/// range. A negative `steps` moves the thumb left.
+pub fn stepped(lo: f64, hi: f64, value: f64, steps: f64) -> f64 {
+    (value + steps).clamp(lo.min(hi), lo.max(hi))
+}
+
+/// Prism's slider: the 4 px track with the accent on the filled part, a white
+/// thumb with an accent ring, the value to its right.
+///
+/// egui's own `Slider` is not used because its thumb is as tall as the row and
+/// its rail is a flat grey of the widget visuals. The interactions here are
+/// the ones expected of a slider: click a point of the track to jump there,
+/// drag the thumb, and the arrows when the slider has the focus (Shift moves
+/// five steps at a time).
+pub fn slider<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    range: std::ops::RangeInclusive<T>,
+    suffix: &str,
+) -> egui::Response {
+    let lo = range.start().to_f64();
+    let hi = range.end().to_f64();
+    let span = (hi - lo).abs().max(f64::MIN_POSITIVE);
+    let (track_wide, value_wide, gap) = (132.0_f32, 34.0_f32, 8.0_f32);
+    let height = SLIDER_THUMB + 8.0;
+    let (rect, mut response) = ui.allocate_exact_size(
+        Vec2::new(track_wide + gap + value_wide, height),
+        egui::Sense::click_and_drag(),
+    );
+    let track = Rect::from_min_size(rect.min, Vec2::new(track_wide, height));
+
+    // A click or a drag jumps the thumb to the pointer; the keyboard moves it
+    // one step (five with Shift) and only while the slider has the focus.
+    let mut wanted: Option<f64> = None;
+    let pointer = if response.clicked() || response.dragged() {
+        // Only the track moves the thumb: a click on the number to the right is
+        // not a request to jump to the end of the range.
+        response
+            .interact_pointer_pos()
+            .filter(|pos| pos.x <= track.right() + 6.0)
+    } else {
+        None
+    };
+    if let Some(pos) = pointer {
+        let at = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        wanted = Some(slider_value(lo, hi, at));
+    } else if response.has_focus() {
+        let step = if ui.input(|input| input.modifiers.shift) {
+            5.0
+        } else {
+            1.0
+        };
+        let mut moves = 0.0_f64;
+        ui.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
+            {
+                moves += step;
+            }
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+            {
+                moves -= step;
+            }
+        });
+        if moves != 0.0 {
+            wanted = Some(stepped(lo, hi, value.to_f64(), moves));
+        }
+    }
+    if let Some(next) = wanted {
+        if next != value.to_f64() {
+            *value = T::from_f64(next);
+            response.mark_changed();
+        }
+    }
+
+    if ui.is_rect_visible(rect) {
+        let dark = dark();
+        let shown = (((value.to_f64() - lo) / span) as f32).clamp(0.0, 1.0);
+        paint_slider_track(ui.painter(), track, shown, dark);
+        if response.has_focus() {
+            // The ring of the keyboard focus: the accent, at 18 %.
+            ui.painter().rect_stroke(
+                track.expand(3.0),
+                SLIDER_TRACK,
+                Stroke::new(2.0_f32, accent().gamma_multiply(0.18)),
+                egui::StrokeKind::Outside,
+            );
+        }
+        let label = if T::INTEGRAL {
+            format!("{}{suffix}", value.to_f64().round() as i64)
+        } else {
+            format!("{:.1}{suffix}", value.to_f64())
+        };
+        let ink = if dark {
+            Color32::from_rgb(0xC9, 0xCD, 0xD8)
+        } else {
+            Color32::from_rgb(0x3A, 0x3F, 0x4B)
+        };
+        ui.painter().text(
+            egui::pos2(rect.right(), rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            label,
+            egui::FontId::proportional(11.5),
+            ink,
+        );
+    }
+    response
+}
+
 // ---------------------------------------------------------------------------
 // 6. Size helpers — `tokens.css` §layout
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 5b. Status — `tokens.css` §status (dark "Obsidian" / light "Porcelain")
+// ---------------------------------------------------------------------------
+
+/// The colours of the five states of a download, as Prism's status tokens.
+///
+/// Dark: `#3dd68c` done, `#f5b544` waiting, `#ff6b6b` failed, `#5cc8f0` a
+/// transfer that runs, `#8a8fa0` a row that is not started. Light: `#0a7d50`,
+/// `#9a5800`, `#c42f35`, `#0a70a0`, and the muted ink of the theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusTone {
+    Done,
+    Waiting,
+    Failed,
+    Running,
+    Idle,
+}
+
+/// The colour of a state, for the theme in `dark`.
+pub fn status_tone(tone: StatusTone, dark: bool) -> Color32 {
+    if dark {
+        return match tone {
+            StatusTone::Done => Color32::from_rgb(0x3D, 0xD6, 0x8C),
+            StatusTone::Waiting => Color32::from_rgb(0xF5, 0xB5, 0x44),
+            StatusTone::Failed => Color32::from_rgb(0xFF, 0x6B, 0x6B),
+            StatusTone::Running => Color32::from_rgb(0x5C, 0xC8, 0xF0),
+            StatusTone::Idle => Color32::from_rgb(0x8A, 0x8F, 0xA0),
+        };
+    }
+    match tone {
+        StatusTone::Done => Color32::from_rgb(0x0A, 0x7D, 0x50),
+        StatusTone::Waiting => Color32::from_rgb(0x9A, 0x58, 0x00),
+        StatusTone::Failed => Color32::from_rgb(0xC4, 0x2F, 0x35),
+        StatusTone::Running => Color32::from_rgb(0x0A, 0x70, 0xA0),
+        StatusTone::Idle => Color32::from_rgb(0x55, 0x5A, 0x68),
+    }
+}
+
+/// The colour of the dot of the category of a download (Prism's sidebar uses
+/// the accent for the first one and a token for each of the others).
+pub fn category_tone(category: crate::model::Category, dark: bool) -> Color32 {
+    use crate::model::Category;
+    match category {
+        // The accent follows the settings, so the first category does too.
+        Category::Video => accent(),
+        Category::Music => status_tone(StatusTone::Done, dark),
+        Category::Documents => {
+            if dark {
+                Color32::from_rgb(0x6C, 0x9B, 0xFF)
+            } else {
+                Color32::from_rgb(0x25, 0x5F, 0xD6)
+            }
+        }
+        Category::Programs => status_tone(StatusTone::Waiting, dark),
+        Category::Compressed => {
+            if dark {
+                Color32::from_rgb(0xA9, 0x8A, 0xF0)
+            } else {
+                Color32::from_rgb(0x6D, 0x3C, 0xC7)
+            }
+        }
+        Category::Other => status_tone(StatusTone::Idle, dark),
+    }
+}
 
 /// The row height of the list. Prism: 44 px "comfortable", 30 px "compact".
 pub const ROW_COMFORTABLE: f32 = 44.0;
 pub const ROW_COMPACT: f32 = 30.0;
 
-/// The height of the list of FlowGet today. A density setting would switch it
-/// to [`ROW_COMPACT`] (`docs/PRISM-IDEAS.md`, idea 3).
-pub const ROW_HEIGHT: f32 = 58.0;
+/// The height of a row when nothing chose one: the comfortable one. The window
+/// reads the density of the settings every frame (`Prefs::density`), so this
+/// constant is only the fallback of the painters and the tests.
+pub const ROW_HEIGHT: f32 = ROW_COMFORTABLE;
 
 /// The width of one of the eight pieces of a bar when `count` connections share
 /// `width`, with a 2 px gap between them.
@@ -590,6 +912,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_slider_lands_on_a_whole_step() {
+        // 1…=8: the middle of the track is 4.5 and rounds to 5, never 3.6.
+        assert_eq!(slider_value(1.0, 8.0, 0.0), 1.0);
+        assert_eq!(slider_value(1.0, 8.0, 0.5), 5.0);
+        assert_eq!(slider_value(1.0, 8.0, 1.0), 8.0);
+        // A fraction outside the track stays on the range.
+        assert_eq!(slider_value(1.0, 8.0, -3.0), 1.0);
+        assert_eq!(slider_value(0.0, 300.0, 4.0), 300.0);
+        assert_eq!(stepped(1.0, 8.0, 8.0, 5.0), 8.0);
+        assert_eq!(stepped(1.0, 8.0, 2.0, -5.0), 1.0);
+    }
+
+    #[test]
     fn the_easings_start_at_zero_and_land_at_one() {
         for ease in [Ease::Standard, Ease::Out, Ease::Spring, Ease::InOut] {
             assert!(ease.at(0.0).abs() < 0.001, "{ease:?} starts at 0");
@@ -611,6 +946,53 @@ mod tests {
         assert_eq!(nice_max(0.0), 256.0 * 1024.0);
         assert_eq!(nice_max(3.0 * 1024.0 * 1024.0), 1024.0 * 1024.0 * 4.0);
         assert!(nice_max(900.0 * 1024.0 * 1024.0) >= 900.0 * 1024.0 * 1024.0);
+    }
+
+    /// The colours of the palette are picked by eye; the two things that can be
+    /// checked without a screen are that every ink has a contrast on its accent
+    /// (WCAG 4.5:1 for text, so the label of a primary button is readable), and
+    /// that no two accents are the same colour.
+    fn luminance(color: Color32) -> f32 {
+        let channel = |value: u8| {
+            let v = value as f32 / 255.0;
+            if v <= 0.039_28 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let (la, lb) = (luminance(a), luminance(b));
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn the_ink_of_every_accent_button_is_readable() {
+        for index in 0..ACCENTS.len() {
+            let dark_ink = contrast(ACCENTS[index], ACCENT_INK[index]);
+            let light_ink = contrast(ACCENTS_LIGHT[index], ACCENT_INK_LIGHT[index]);
+            assert!(
+                dark_ink >= 4.5,
+                "accent {index} on the dark theme: {dark_ink:.2}:1"
+            );
+            assert!(
+                light_ink >= 4.5,
+                "accent {index} on the light theme: {light_ink:.2}:1"
+            );
+        }
+    }
+
+    #[test]
+    fn no_two_accents_are_the_same_colour() {
+        for (index, accent) in ACCENTS.iter().enumerate() {
+            for (other, second) in ACCENTS.iter().enumerate().skip(index + 1) {
+                assert_ne!(accent, second, "the accents {index} and {other} match");
+            }
+        }
     }
 
     #[test]
@@ -671,12 +1053,93 @@ mod tests {
     }
 
     #[test]
+    fn every_status_tone_is_readable_on_its_sheet() {
+        // Prism's status tokens are chosen to sit on the sheet of their theme:
+        // the dark ones are light (l > 0.45), the light ones are dark, and the
+        // two sets never share a colour.
+        for tone in [
+            StatusTone::Done,
+            StatusTone::Waiting,
+            StatusTone::Failed,
+            StatusTone::Running,
+            StatusTone::Idle,
+        ] {
+            let dark = status_tone(tone, true);
+            let light = status_tone(tone, false);
+            let luma = |c: Color32| {
+                (0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32)
+                    / 255.0
+            };
+            let dark_luma = luma(dark);
+            let light_luma = luma(light);
+            assert!(
+                dark_luma > 0.40,
+                "{tone:?} in dark is too dark: {dark_luma}"
+            );
+            assert!(
+                light_luma < 0.55,
+                "{tone:?} in light is too light: {light_luma}"
+            );
+            assert_ne!(dark, light, "{tone:?} must follow the theme");
+        }
+        // The six categories each have a mark. The first one is the accent of
+        // the settings (so it is the same in both themes, by definition); the
+        // others are tokens and follow the theme.
+        use crate::model::Category;
+        assert_eq!(category_tone(Category::Video, true), accent());
+        assert_eq!(category_tone(Category::Video, false), accent());
+        for category in [
+            Category::Music,
+            Category::Documents,
+            Category::Programs,
+            Category::Compressed,
+            Category::Other,
+        ] {
+            let dark = category_tone(category, true);
+            let light = category_tone(category, false);
+            assert_ne!(dark, light, "{category:?} must follow the theme");
+            assert_ne!(dark, Color32::TRANSPARENT);
+        }
+    }
+
+    #[test]
+    fn a_row_is_tall_enough_for_two_lines() {
+        // The comfortable row (Prism 44) holds the title and the meta line; the
+        // compact one (30) holds a single line.
+        assert!(ROW_COMFORTABLE >= 40.0);
+        assert!(ROW_COMPACT <= 32.0);
+        assert_eq!(ROW_HEIGHT, ROW_COMFORTABLE);
+    }
+
+    #[test]
     fn the_accent_is_one_of_the_six_presets() {
+        // Both themes have a value for every preset: the painter asks for the
+        // accent of the theme in force, and neither table may be short.
+        assert_eq!(ACCENTS.len(), ACCENTS_LIGHT.len());
+        assert_eq!(ACCENTS.len(), ACCENT_INK.len());
+        set_dark(true);
         for index in 0..12u8 {
             set_accent(index);
-            assert!(ACCENTS.contains(&accent()), "index {index} wraps into the list");
+            assert!(
+                ACCENTS.contains(&accent()),
+                "index {index} wraps into the dark table"
+            );
+            assert!(
+                ACCENT_INK.contains(&on_accent()),
+                "the ink of index {index} is one of the six"
+            );
+        }
+        set_dark(false);
+        for index in 0..12u8 {
+            set_accent(index);
+            assert!(
+                ACCENTS_LIGHT.contains(&accent()),
+                "index {index} wraps into the light table"
+            );
+            assert_eq!(on_accent(), Color32::WHITE, "the light theme writes in white");
         }
         set_accent(0);
+        set_dark(true);
     }
 
     #[test]

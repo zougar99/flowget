@@ -5,22 +5,32 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FlowGet</title>
   <style>
+    /* Prism's tokens (design/tokens.css, the "Obsidian" sheet): the popup is a
+       small window of the app, so it carries the same ink, the same radii and
+       the same six-colour spectrum as the lanes of a transfer. */
     :root {
-      --bg: #10141a;
-      --card: #171d25;
-      --line: #232c37;
-      --text: #e8edf3;
-      --muted: #8b98a8;
-      --accent: #3aa76d;
-      --danger: #d2564a;
+      --canvas: #07080b;
+      --surface: #0d0e13;
+      --card: #13141b;
+      --line: #23252f;
+      --text: #eceef4;
+      --muted: #a3a7b5;
+      --faint: #6f7484;
+      --accent: #8c7bff;
+      --done: #3dd68c;
+      --wait: #f5b544;
+      --fail: #ff6b6b;
+      --run: #5cc8f0;
+      --radius: 10px;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      width: 340px;
-      background: var(--bg);
+      width: 348px;
+      background: var(--canvas);
       color: var(--text);
       font: 13px/1.45 system-ui, "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
     }
     header {
       display: flex;
@@ -28,51 +38,93 @@
       justify-content: space-between;
       gap: 8px;
       padding: 12px 14px;
-      border-bottom: 1px solid var(--line);
+      /* The glass rim of a Prism card: a hairline that is lighter at the top. */
+      border-bottom: 1px solid rgba(255,255,255,.06);
+      background: linear-gradient(180deg, #12131a 0%, #0b0c11 100%);
     }
-    .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; letter-spacing: .1px; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-    .dot.on { background: var(--accent); box-shadow: 0 0 0 3px rgba(58,167,109,.16); }
-    .dot.err { background: var(--danger); }
+    .brand {
+      display: flex; align-items: center; gap: 8px;
+      font-weight: 650; letter-spacing: .2px;
+    }
+    .brand .mark {
+      width: 16px; height: 16px; border-radius: 5px;
+      background: conic-gradient(from 210deg, #ff6b6b, #f5b544, #3dd68c, #5cc8f0, #8c7bff, #ff6b6b);
+      box-shadow: 0 0 0 1px rgba(255,255,255,.14) inset;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+    .dot.on { background: var(--done); box-shadow: 0 0 0 3px rgba(61,214,140,.16); }
+    .dot.err { background: var(--fail); }
     .state { color: var(--muted); font-size: 11.5px; }
-    main { padding: 12px 14px 14px; display: grid; gap: 10px; }
+    main { padding: 12px 14px 14px; display: grid; gap: 12px; }
     .row { display: flex; gap: 8px; }
     input[type=text] {
       flex: 1; min-width: 0;
-      padding: 8px 10px;
-      border-radius: 8px;
+      padding: 9px 11px;
+      border-radius: var(--radius);
       border: 1px solid var(--line);
-      background: #0c1015;
+      background: var(--surface);
       color: var(--text);
       font: inherit;
+      transition: border-color .12s ease, box-shadow .12s ease;
     }
-    input[type=text]:focus { outline: 2px solid rgba(58,167,109,.35); outline-offset: 0; }
+    input[type=text]:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(140,123,255,.18);
+    }
     button {
       border: 1px solid var(--line);
       background: var(--card);
       color: var(--text);
       font: inherit;
-      padding: 8px 11px;
-      border-radius: 8px;
+      padding: 9px 12px;
+      border-radius: var(--radius);
       cursor: pointer;
+      transition: border-color .12s ease, background .12s ease, transform .08s ease;
     }
-    button:hover { border-color: #35414f; }
-    button.primary { background: var(--accent); border-color: transparent; color: #08130d; font-weight: 650; }
-    section { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; }
-    .title { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .6px; }
-    .empty { color: var(--muted); font-size: 12px; }
+    button:hover { border-color: #343643; background: #191a23; }
+    button:active { transform: translateY(1px); }
+    button.primary {
+      background: linear-gradient(180deg, #9a8bff 0%, #7a68f0 100%);
+      border-color: transparent;
+      color: #0a0716;
+      font-weight: 650;
+    }
+    section {
+      border-top: 1px solid rgba(255,255,255,.06);
+      padding-top: 10px;
+      display: grid;
+      gap: 8px;
+    }
+    .title {
+      color: var(--muted); font-size: 10.5px; font-weight: 600;
+      text-transform: uppercase; letter-spacing: .7px;
+    }
+    .empty { color: var(--faint); font-size: 12px; }
     ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-    li { display: flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
+    li {
+      display: flex; align-items: center; gap: 8px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 7px 9px;
+    }
     li .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-    li .kind { color: var(--muted); font-size: 10.5px; text-transform: uppercase; }
+    li .kind { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .5px; }
+    li .kind.run { color: var(--run); }
+    li .kind.done { color: var(--done); }
+    li .kind.wait { color: var(--wait); }
     .note { color: var(--muted); font-size: 11.5px; min-height: 15px; }
     footer { display: flex; gap: 8px; }
     footer button { flex: 1; }
-  </style>
+    /* The bar of a running download in the popup (Prism's spectrum block). */
+    .bar { height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+    .bar > i { display: block; height: 100%; border-radius: 2px; background: linear-gradient(90deg, var(--run), var(--accent)); }
+  </style>  </style>
 </head>
 <body>
   <header>
-    <div class="brand"><span class="dot" id="dot"></span> FlowGet</div>
+    <div class="brand"><span class="mark"></span><span class="dot" id="dot"></span> FlowGet</div>
     <div class="state" id="state">checking…</div>
   </header>
   <main>

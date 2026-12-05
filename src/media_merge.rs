@@ -12,17 +12,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Where the ffmpeg program is found: an explicit path, or `PATH`.
+/// Where the ffmpeg program is found: the path of the settings, the one the
+/// tool search of `crate::tools` found (next to the app, its tool folder,
+/// `PATH`), or the bare name for `PATH` to resolve.
 pub fn ffmpeg_program(configured: &str) -> String {
-    let configured = configured.trim();
-    if configured.is_empty() {
-        "ffmpeg".to_string()
-    } else {
-        configured.to_string()
-    }
+    crate::tools::ffmpeg_for_merge(configured)
 }
 
-/// True when ffmpeg can be started (a configured path or one on `PATH`).
+/// True when ffmpeg can be started (a configured path, a found one, or one on
+/// `PATH`).
 pub fn ffmpeg_available(configured: &str) -> bool {
     Command::new(ffmpeg_program(configured))
         .arg("-version")
@@ -113,6 +111,21 @@ impl DashPair {
     }
 }
 
+/// Which half of a pair a name belongs to, from the extension of the file:
+/// `mp4`/`webm` is the video, `m4a`/`mp3`/`opus` the audio. It is what tells
+/// the two rows of a pair apart when both are in the list.
+pub fn track_of(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("m4a" | "mp3" | "opus" | "aac" | "ogg") => "audio",
+        _ => "video",
+    }
+}
+
 /// True when the two names look like the video and the audio of one item.
 pub fn looks_like_dash_pair(video: &Path, audio: &Path) -> bool {
     let a = video.to_string_lossy().to_ascii_lowercase();
@@ -148,6 +161,14 @@ mod tests {
     fn the_ffmpeg_program_uses_path_when_unset() {
         assert_eq!(ffmpeg_program(""), "ffmpeg");
         assert_eq!(ffmpeg_program("  C:\\ffmpeg\\ffmpeg.exe  "), "C:\\ffmpeg\\ffmpeg.exe");
+    }
+
+    #[test]
+    fn a_track_is_told_by_its_extension() {
+        assert_eq!(track_of(Path::new("film.video.mp4")), "video");
+        assert_eq!(track_of(Path::new("film.audio.m4a")), "audio");
+        assert_eq!(track_of(Path::new("song.MP3")), "audio");
+        assert_eq!(track_of(Path::new("no-extension")), "video");
     }
 
     #[test]
