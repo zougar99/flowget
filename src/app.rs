@@ -1518,6 +1518,11 @@ impl FlowGetApp {
         let wanted_transfer = wanted == "transfer";
         // The jobs of the background (the fingerprint, the archives) give
         // their result back through this channel.
+        // Read before `prefs` is moved into the app: the sheet of the changes
+        // asks whether this version was already seen.
+        let show_whats_new =
+            crate::whats_new::notes_for(env!("CARGO_PKG_VERSION"), &prefs.whats_new_seen)
+                .is_some();
         let (jobs_tx, jobs_rx) = std::sync::mpsc::channel::<Job>();
         let frames = Arc::new(AtomicU64::new(0));
         let mut app = Self {
@@ -1544,11 +1549,7 @@ impl FlowGetApp {
             show_grabber: false,
             show_media_sniffer,
             show_about: false,
-            show_whats_new: crate::whats_new::notes_for(
-                env!("CARGO_PKG_VERSION"),
-                &prefs.whats_new_seen,
-            )
-            .is_some(),
+            show_whats_new,
             confirm_remove: None,
             confirm_remove_many: Vec::new(),
             duplicate_dialog: None,
