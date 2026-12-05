@@ -101,7 +101,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         run: |
-          $previous = git describe --tags --abbrev=0 HEAD^ 2>$null
+          # `HEAD^`, not `HEAD`: the tag being built sits on HEAD, so asking
+          # for the closest tag there would answer with the tag itself and the
+          # range would be empty.
+          $previous = git describe --tags --abbrev=0 --match "v[0-9]*" HEAD^ 2>$null
           if ($LASTEXITCODE -eq 0 -and $previous) {
             $range = "$previous..HEAD"
             $title = "Changes since $previous"
@@ -109,9 +112,14 @@ jobs:
             $range = "HEAD~40..HEAD"
             $title = "The first release"
           }
-          $lines = git log $range --no-merges --pretty=format:"- %s"
-          $body = "FlowGet ${{ steps.version.outputs.version }} - download manager + browser companion.`n`n$title`n`n$lines"
-          $body | Out-File -FilePath notes.md -Encoding utf8
+          # `git log` writes an array of lines; an array interpolated in a
+          # string is joined by spaces, which turned the whole history into
+          # one paragraph on the v0.5.0 page. The join is explicit, and the
+          # file is written as UTF-8 without a BOM (the BOM was shown as a
+          # stray character at the top of the page).
+          $lines = @(git log $range --no-merges --pretty=format:"- %s")
+          $text = "FlowGet ${{ steps.version.outputs.version }} - download manager + browser companion.`n`n$title`n`n" + (($lines -join "`n") + "`n")
+          [System.IO.File]::WriteAllText("notes.md", $text, (New-Object System.Text.UTF8Encoding($false)))
           Get-Content notes.md | Select-Object -First 20
 
       - name: Publish the release
