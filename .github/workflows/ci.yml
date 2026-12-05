@@ -65,8 +65,23 @@ jobs:
               grep -E "^(error|test .* FAILED|---- .* stdout)" test.log | head -60
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
+            # A failed test is also an annotation and a comment on the pull
+            # request: the job log lives in a blob store that some sandboxes
+            # cannot open.
+            grep -E "^(error|test .* FAILED|---- .* stdout|assertion|left:|right:)" test.log | head -10 | while IFS= read -r line; do
+              echo "::error title=cargo test::${line//$'\n'/ }"
+            done
+            if [ -n "$PR" ]; then
+              body=$(printf 'cargo test on `%s` failed:\n\n```\n%s\n```\n' \
+                "${GITHUB_SHA:0:7}" "$(grep -E -B2 -A12 'FAILED|panicked' test.log | head -c 50000)")
+              gh api "repos/$REPO/issues/$PR/comments" -f body="$body" >/dev/null 2>&1 || true
+            fi
           fi
           exit "$code"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
       - name: Build installer
         run: cargo build --release --manifest-path installer/Cargo.toml
 
