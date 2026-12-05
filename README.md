@@ -252,6 +252,29 @@ The app exposes control surfaces for local scripts and remote desktop/VPS-style 
 | `extension-v2/tests/core.test.mjs` | unit tests of the capture core (`node --test`) |
 | `RELEASE-CHECKLIST.md` | manual validation and release/roadmap checklist |
 
+## Known limits
+
+These are the things the app does **not** do today, written down so nothing
+promises more than the code delivers:
+
+- **DASH manifests** (`.mpd`) are refused with a clear sentence — the manifest
+  is XML, not the video, and saving it would be a broken file that looks
+  complete. The Page Grabber and the Media Sniffer list a manifest (a page links
+  it) but they mark it in amber, do not select it, and leave it out of a batch.
+  The workaround: play the video in the browser and capture the stream (HLS), or
+  download the separate tracks and join them in *Preferences → Downloads →
+  Streams* (ffmpeg).
+- **Arabic script** is translated but egui draws left-to-right and does not join
+  the Arabic letters, so the Arabic locale is readable but not beautiful; Darija
+  in Latin characters is the comfortable choice.
+- **Chrome/Edge installation** is one click, not zero: Google does not allow an
+  extension to install itself outside the Web Store or an enterprise policy.
+  Firefox is fully automatic (`extension-v2/install-v2.ps1 -Browser firefox`).
+- **The engine's sentences** (the errors of a download) stay in English: the
+  window, its menus and its dialogs are translated, the log lines are not.
+- **A DASH/HLS stream with separate audio** is not merged automatically; the
+  Streams tool joins two files the user already has.
+
 ## Other notes
 
 - `RELEASE-CHECKLIST.md` — user-side validation steps, packaging checks, and prioritized roadmap.

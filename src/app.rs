@@ -9014,8 +9014,17 @@ impl FlowGetApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for item in &mut grabber.items {
+                                let dashed = engine::is_dash_manifest(&item.url);
                                 ui.horizontal(|ui| {
-                                    ui.checkbox(&mut item.selected, "");
+                                    if dashed {
+                                        item.selected = false;
+                                        ui.add_enabled(
+                                            false,
+                                            egui::Checkbox::new(&mut item.selected, ""),
+                                        );
+                                    } else {
+                                        ui.checkbox(&mut item.selected, "");
+                                    }
                                     let (rect, _) = ui.allocate_exact_size(
                                         Vec2::splat(22.0),
                                         Sense::hover(),
@@ -9038,6 +9047,15 @@ impl FlowGetApp {
                                                 .size(9.5)
                                                 .color(muted_color()),
                                         );
+                                        if dashed {
+                                            ui.label(
+                                                RichText::new(
+                                                    "DASH manifest - not downloaded yet; play the video in the browser and capture its stream",
+                                                )
+                                                .size(9.0)
+                                                .color(AMBER),
+                                            );
+                                        }
                                     });
                                 });
                                 ui.add_space(2.0);
@@ -9217,7 +9235,15 @@ impl FlowGetApp {
                                             RichText::new(detail).size(9.5).color(muted_color()),
                                         );
                                     });
-                                    if ui.small_button("Add").clicked() {
+                                    if stream.stream_type() == engine::MediaStreamType::Mpd {
+                                        ui.add_enabled(
+                                            false,
+                                            egui::Button::new(RichText::new("Add").size(10.0)),
+                                        )
+                                        .on_disabled_hover_text(
+                                            "DASH manifests are not downloaded yet: play the video in the browser and capture its stream.",
+                                        );
+                                    } else if ui.small_button("Add").clicked() {
                                         found_to_add.push(stream.clone());
                                     }
                                 });
@@ -9307,12 +9333,27 @@ impl FlowGetApp {
                 ui.separator();
                 ui.add_space(4.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // A DASH manifest cannot be downloaded yet: it is filtered
+                    // out of the batch, so the button never promises it.
                     let selected: Vec<engine::MediaStream> = sniffer
                         .streams
                         .iter()
-                        .filter(|s| s.selected)
+                        .filter(|s| {
+                            s.selected
+                                && engine::direct_media_type(&s.url)
+                                    != Some(engine::MediaStreamType::Mpd)
+                        })
                         .cloned()
                         .collect();
+                    let skipped = sniffer
+                        .streams
+                        .iter()
+                        .filter(|s| {
+                            s.selected
+                                && engine::direct_media_type(&s.url)
+                                    == Some(engine::MediaStreamType::Mpd)
+                        })
+                        .count();
                     let can_add = !selected.is_empty();
                     let label = if can_add {
                         format!("Add {} selected", selected.len())
@@ -9321,6 +9362,15 @@ impl FlowGetApp {
                     };
                     if action_button(ui, &label, true, 130.0) && can_add {
                         outcome = Some(selected);
+                    }
+                    if skipped > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{skipped} DASH manifest(s) skipped"
+                            ))
+                            .size(9.5)
+                            .color(AMBER),
+                        );
                     }
                     if action_button(ui, "Close", false, 80.0) {
                         close = true;

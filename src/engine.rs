@@ -458,6 +458,17 @@ fn build_agent_manual(read_timeout: u64, profile: &RequestProfile) -> ureq::Agen
     builder.build()
 }
 
+/// True when the address is a DASH manifest (`.mpd`). The app refuses it with a
+/// sentence: saving the XML as if it were the video was a bug of the first
+/// versions.
+pub fn is_dash_manifest(url: &str) -> bool {
+    url.split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase()
+        .ends_with(".mpd")
+}
+
 /// Why a download request failed.
 ///
 /// `ureq` cannot be asked to build one of these (its fields are private), and
@@ -880,11 +891,11 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
     }
     // A DASH manifest is not the video either: saving the XML as if it were the
     // file would be a broken download that looks complete.
-    if task.url.split(['?', '#']).next().unwrap_or(&task.url).to_ascii_lowercase().ends_with(".mpd") {
+    if is_dash_manifest(&task.url) {
         update_live(rt, |p| {
             p.status = LiveStatus::Error;
             p.error = Some(
-                "DASH (.mpd) manifests are not supported yet: play the video and capture the stream from the browser."
+                "A DASH manifest (.mpd) is XML, not the video: play it in the browser and capture the stream, or join its separate tracks in Preferences > Downloads > Streams."
                     .to_string(),
             );
             p.speed = 0.0;
@@ -2879,11 +2890,15 @@ pub fn scan_links(page_url: &str, filter: GrabFilter) -> Result<Vec<GrabLink>, S
             if !seen.insert(absolute.clone()) {
                 continue;
             }
+            // A DASH manifest is listed (the page links it) but it is not
+            // selected: the engine refuses it, and a selected row that cannot
+            // be added would be a trap.
+            let dashed = is_dash_manifest(&absolute);
             found.push(GrabLink {
                 url: absolute,
                 name,
                 category,
-                selected: true,
+                selected: !dashed,
             });
         }
     }
@@ -3561,6 +3576,15 @@ mod tests {
             "the request reached the proxy: {requests:?}"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dash_manifest_is_recognised() {
+        assert!(is_dash_manifest("https://cdn.test/movie/manifest.mpd?token=1"));
+        assert!(is_dash_manifest("https://cdn.test/MOVIE.MPD"));
+        assert!(!is_dash_manifest("https://cdn.test/movie/index.m3u8"));
+        assert!(!is_dash_manifest("https://cdn.test/movie/video.mp4"));
+        assert!(!is_dash_manifest("https://cdn.test/page?file=manifest.mpd"));
     }
 
     #[test]
