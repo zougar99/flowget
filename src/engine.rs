@@ -1010,13 +1010,12 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
 
     // A stream that cannot be joined would be saved as a file that no player
     // opens: refusing it with a sentence is better than a broken download.
-    if playlist.encrypted {
+    if let Some(method) = playlist.unsupported_encryption() {
         update_live(rt, |p| {
             p.status = LiveStatus::Error;
-            p.error = Some(
-                "This HLS stream is encrypted (EXT-X-KEY): this build cannot decrypt it yet."
-                    .to_string(),
-            );
+            p.error = Some(format!(
+                "This HLS stream is protected with {method}: this build cannot open it."
+            ));
             p.speed = 0.0;
         });
         return;
@@ -1046,7 +1045,14 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
     // file: it is fetched like a segment and joined before all the others.
     let mut segments = playlist.segments.clone();
     if let Some(map) = playlist.map_url.clone() {
-        segments.insert(0, map);
+        segments.insert(
+            0,
+            crate::hls::Segment {
+                url: map,
+                key: None,
+                sequence: 0,
+            },
+        );
     }
     let total_segments = segments.len();
     let target = path.clone();
@@ -1055,6 +1061,9 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
     let next = AtomicUsize::new(0);
     let downloaded = AtomicU64::new(0);
     let failure: Mutex<Option<String>> = Mutex::new(None);
+    // The AES-128 key of a stream is read once and shared by the workers.
+    let keys: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>> =
+        Arc::new(Mutex::new(std::collections::HashMap::new()));
 
     // The segments are fetched by a few workers at the same time; every
     // segment lands in its own piece, so a broken segment does not destroy
@@ -1098,6 +1107,7 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
             let next = &next;
             let downloaded = &downloaded;
             let failure = &failure;
+            let keys = keys.clone();
             // Every worker owns a copy: the request profile is small and the
             // closure is `move`.
             let profile = options.profile.clone();
@@ -1118,6 +1128,7 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
                         rt,
                         referrer,
                         &profile,
+                        &keys,
                     ) {
                         Ok(size) => {
                             downloaded.fetch_add(size, Ordering::Relaxed);
@@ -1208,23 +1219,21 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
 /// Fetches one segment into its piece file and returns its size.
 fn download_hls_segment(
     agent: &ureq::Agent,
-    url: &str,
+    segment: &crate::hls::Segment,
     part: &Path,
     rt: &Arc<TaskRuntime>,
     referrer: &str,
     profile: &RequestProfile,
+    keys: &Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
 ) -> Result<u64, String> {
-    let response = fetch_following(agent, url, referrer, profile, None)
+    let response = fetch_following(agent, &segment.url, referrer, profile, None)
         .map_err(|error| fetch_message(error, "A segment could not be fetched"))?;
-    let size = response
-        .header("Content-Length")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(0);
 
-    let mut file = File::create(part).map_err(|e| format!("Cannot store the segment: {e}"))?;
+    // The segment is read in memory: an encrypted one has to be decrypted
+    // before it can be stored (a segment is small, a few megabytes at most).
+    let mut body = Vec::new();
     let mut reader = response.into_reader();
     let mut buffer = [0u8; 64 * 1024];
-    let mut written: u64 = 0;
     loop {
         if rt.cancel.load(Ordering::Relaxed) {
             return Err("The download was stopped.".to_string());
@@ -1237,15 +1246,83 @@ fn download_hls_segment(
             Ok(n) => n,
             Err(err) => return Err(format!("A segment could not be read: {err}")),
         };
-        if let Err(err) = file.write_all(&buffer[..read]) {
-            return Err(format!("A segment could not be stored: {err}"));
+        if body.len() + read > 64 * 1024 * 1024 {
+            return Err("A segment is larger than 64 MB: the playlist is not a stream.".to_string());
         }
-        written += read as u64;
+        body.extend_from_slice(&buffer[..read]);
         // The speed limit of the app applies to the stream as well.
         rt.account(read as u64);
     }
+
+    let body = match &segment.key {
+        Some(crate::hls::SegmentKey::Aes128 { key_uri, iv }) => {
+            let key = aes128_key(agent, key_uri, referrer, profile, keys)?;
+            // The IV of a tag wins; without one it is the media sequence
+            // number (RFC 8216), 16 bytes big-endian.
+            let iv = iv.unwrap_or_else(|| {
+                let mut iv = [0u8; 16];
+                iv[8..].copy_from_slice(&segment.sequence.to_be_bytes());
+                iv
+            });
+            decrypt_segment(&body, &key, &iv)?
+        }
+        Some(crate::hls::SegmentKey::Unsupported(method)) => {
+            return Err(format!("The stream is protected with {method}."));
+        }
+        None => body,
+    };
+
+    let mut file = File::create(part).map_err(|e| format!("Cannot store the segment: {e}"))?;
+    file.write_all(&body)
+        .map_err(|e| format!("Cannot store the segment: {e}"))?;
     let _ = file.flush();
-    Ok(if size > 0 { size } else { written })
+    Ok(body.len() as u64)
+}
+
+/// Reads the AES-128 key of a stream once (the segments share it).
+fn aes128_key(
+    agent: &ureq::Agent,
+    key_uri: &str,
+    referrer: &str,
+    profile: &RequestProfile,
+    keys: &Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+) -> Result<[u8; 16], String> {
+    if let Some(key) = keys
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(key_uri).cloned())
+    {
+        if let Ok(bytes) = <[u8; 16]>::try_from(key.as_slice()) {
+            return Ok(bytes);
+        }
+    }
+    let response = fetch_following(agent, key_uri, referrer, profile, None)
+        .map_err(|error| fetch_message(error, "The AES-128 key could not be fetched"))?;
+    let mut body = Vec::new();
+    response
+        .into_reader()
+        .take(1024)
+        .read_to_end(&mut body)
+        .map_err(|e| format!("The AES-128 key could not be read: {e}"))?;
+    let key = <[u8; 16]>::try_from(body.as_slice())
+        .map_err(|_| "The AES-128 key is not 16 bytes long.".to_string())?;
+    if let Ok(mut cache) = keys.lock() {
+        cache.insert(key_uri.to_string(), key.to_vec());
+    }
+    Ok(key)
+}
+
+/// Decrypts one AES-128-CBC segment (the padding of the last block is removed).
+fn decrypt_segment(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Result<Vec<u8>, String> {
+    use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, KeyIvInit};
+    if data.is_empty() || data.len() % 16 != 0 {
+        return Err("The encrypted segment is not a whole number of blocks.".to_string());
+    }
+    let key_bytes = *key;
+    let iv_bytes = *iv;
+    cbc::Decryptor::<aes::Aes128>::new(&key_bytes.into(), &iv_bytes.into())
+        .decrypt_padded_vec::<Pkcs7>(data)
+        .map_err(|_| "The segment could not be decrypted with its AES-128 key.".to_string())
 }
 
 fn probe_ranges(
@@ -3182,6 +3259,85 @@ mod tests {
         assert!(
             planned.load(Ordering::SeqCst) >= 2,
             "the workers shared the pieces"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Encrypts one segment the way an AES-128 HLS packager does (PKCS7).
+    fn encrypt_segment(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Vec<u8> {
+        use aes::cipher::{block_padding::Pkcs7, BlockModeEncrypt, KeyIvInit};
+        let key_bytes = *key;
+        let iv_bytes = *iv;
+        cbc::Encryptor::<aes::Aes128>::new(&key_bytes.into(), &iv_bytes.into())
+            .encrypt_padded_vec::<Pkcs7>(data)
+    }
+
+    fn hex_of(bytes: &[u8; 16]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[test]
+    fn an_aes128_stream_is_decrypted_and_joined() {
+        let key = [0x42u8; 16];
+        let iv = [0x24u8; 16];
+        // Three segments of different lengths, so the padding of each one
+        // matters (a segment is decrypted on its own).
+        let plain: Vec<Vec<u8>> = (0..3usize)
+            .map(|index| {
+                let mut data = format!("segment {index} of the encrypted stream").into_bytes();
+                data.extend(std::iter::repeat_n(b'.', index * 11));
+                data
+            })
+            .collect();
+        let encrypted: Vec<Vec<u8>> = plain
+            .iter()
+            .map(|segment| encrypt_segment(segment, &key, &iv))
+            .collect();
+        let playlist = format!(
+            "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x{}\n{}\n#EXT-X-ENDLIST\n",
+            hex_of(&iv),
+            (0..3usize)
+                .map(|index| format!("#EXTINF:4,\nseg{index}.ts"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let served_playlist = playlist.clone();
+        let served_key = key;
+        let served_segments = encrypted.clone();
+        let server = TestServer::start(move |path, _headers, stream| match path {
+            "/playlist.m3u8" => respond(stream, "200 OK", &[], served_playlist.as_bytes()),
+            "/key.bin" => respond(stream, "200 OK", &[], &served_key),
+            other => {
+                let index = other
+                    .trim_start_matches("/seg")
+                    .trim_end_matches(".ts")
+                    .parse::<usize>()
+                    .unwrap_or(usize::MAX);
+                match served_segments.get(index) {
+                    Some(body) => respond(stream, "200 OK", &[], body),
+                    None => respond(stream, "404 Not Found", &[], b""),
+                }
+            }
+        });
+        let dir = test_dir("aes128");
+        let mut task = task_in(&dir, server.url("/playlist.m3u8"));
+        // The output keeps this name (only a `.m3u8` name becomes `.ts`).
+        task.filename = "stream.ts".to_string();
+        let (rt, handle) = spawn(
+            task.clone(),
+            EngineOptions {
+                connections: 2,
+                ..Default::default()
+            },
+        );
+        let live = wait_done(&rt, 30);
+        let _ = handle.join();
+        assert_eq!(live.status, LiveStatus::Complete, "{:?}", live.error);
+        let joined: Vec<u8> = plain.concat();
+        assert_eq!(
+            fs::read(task.path()).expect("the joined file"),
+            joined,
+            "the decrypted segments are joined in order"
         );
         let _ = fs::remove_dir_all(&dir);
     }

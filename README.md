@@ -20,7 +20,7 @@ at the top of the window with a **Download update** button. You can also press
   back on): the companion of v2 does not need it and an open loopback port is an
   attack surface. Supports Alt+click takeover, YouTube MP4/audio flow, media
   sniffing/HLS, and a page panel including **Download all images** and **Import Browser Downloads**.
-- **HLS streams** — a captured `.m3u8` playlist is downloaded segment by segment and joined into one `.ts` file. The initialization segment of an fMP4 stream (`EXT-X-MAP`) is joined first; encrypted streams (`EXT-X-KEY`) and byte-range playlists are refused with a clear message instead of being saved as a file no player opens. Pause and cancel work on a stream too.
+- **HLS streams** — a captured `.m3u8` playlist is downloaded segment by segment and joined into one `.ts` file. The initialization segment of an fMP4 stream (`EXT-X-MAP`) is joined first, and an **AES-128** stream (the usual `EXT-X-KEY`) is decrypted with its key before the join, IV of the tag or media sequence. `SAMPLE-AES` and byte-range playlists are refused with a clear message instead of being saved as a file no player opens. Pause and cancel work on a stream too.
 - **Mirrors and resilience** — downloads can store mirror URLs and the engine falls back across main/mirror URLs on failure. Direct `http://`/`https://` URLs (including direct IP URLs) are supported; proxy can be configured in preferences.
 - **Remote/control interfaces** — local HTTP API on `127.0.0.1:1004` (JSON, one
   token per installation) and CLI commands for script/VPS/RDP workflows.
