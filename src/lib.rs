@@ -20,6 +20,7 @@ pub mod native_host;
 pub mod power;
 pub mod sound;
 pub mod thumbs;
+pub mod tools;
 pub mod toast;
 pub mod torrent;
 pub mod transfer;

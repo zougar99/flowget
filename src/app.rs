@@ -891,6 +891,9 @@ struct GrabberState {
     items: Vec<GrabLink>,
     error: Option<String>,
     scanning: bool,
+    /// The scan is a yt-dlp job, not the page scanner: the dialog shows what
+    /// the tool says, and its lines become the files.
+    ytdlp: bool,
     rx: Option<Receiver<Result<Vec<GrabLink>, String>>>,
 }
 
@@ -1003,6 +1006,15 @@ struct MiniSnapshot {
     running: usize,
     theme: Theme,
     reduce_motion: bool,
+}
+
+/// An install of an external tool that runs in the background: the window
+/// keeps drawing while a build of ffmpeg comes down.
+struct ToolJob {
+    tool: crate::tools::Tool,
+    progress: std::sync::Arc<std::sync::Mutex<(u64, u64)>>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>,
 }
 
 /// The button a toast offers: the one thing the user is likely to want next.
@@ -1172,6 +1184,10 @@ pub struct FlowGetApp {
     merge_video: String,
     merge_audio: String,
     merge_status: String,
+    /// What the tools page says about yt-dlp and ffmpeg (found, version, or
+    /// the error of an install), and the install that is running.
+    tool_note: [String; 2],
+    tool_job: Option<ToolJob>,
     /// The result of the update check, received from the background thread.
     update_rx: Option<std::sync::mpsc::Receiver<Result<crate::update::Release, String>>>,
     update_note: String,
@@ -1550,6 +1566,8 @@ impl FlowGetApp {
             merge_video: String::new(),
             merge_audio: String::new(),
             merge_status: String::new(),
+            tool_note: [String::new(), String::new()],
+            tool_job: None,
             update_rx: None,
             update_note: String::new(),
             update_url: String::new(),
@@ -1807,6 +1825,173 @@ impl FlowGetApp {
     /// egui's own `copy_text` does under the hood.
     fn clipboard_set(&mut self, text: String) {
         self.pending_clipboard = Some(text);
+    }
+
+    /// One tool of the Preferences page: what was found, and the two buttons
+    /// (download the official build, or forget the path of the settings).
+    ///
+    /// The install runs in a thread of its own (`ToolJob`), so the window keeps
+    /// drawing while a 100 MB ffmpeg comes down: the card shows the same bar as
+    /// a download row.
+    fn tool_row(&mut self, ui: &mut egui::Ui, prefs: &mut crate::model::Prefs, tool: crate::tools::Tool, slot: usize) {
+        use crate::tools;
+        ui.add_space(6.0);
+        let configured = match tool {
+            tools::Tool::YtDlp => &mut prefs.ytdlp_path,
+            tools::Tool::Ffmpeg => &mut prefs.ffmpeg_path,
+        };
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tool.label())
+                    .size(11.5)
+                    .strong()
+                    .color(text_color()),
+            );
+            // What the search found: a path and a version, or "not found".
+            let found = tools::locate(tool, configured);
+            let (text, colour) = match &found {
+                Some(path) => (
+                    format!(
+                        "{}  ·  {}",
+                        path.display(),
+                        tools::version(tool, configured).unwrap_or_else(|| "version unknown".to_string())
+                    ),
+                    design::status_tone(design::StatusTone::Done, dark_mode()),
+                ),
+                None => (
+                    "not found".to_string(),
+                    design::status_tone(design::StatusTone::Idle, dark_mode()),
+                ),
+            };
+            ui.label(RichText::new(text).size(10.0).color(colour));
+        });
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(configured)
+                    .desired_width(250.0)
+                    .hint_text(if tool.is_single_file() { "yt-dlp (from PATH)" } else { "ffmpeg (from PATH)" }),
+            );
+            let busy = self
+                .tool_job
+                .as_ref()
+                .map(|job| job.tool == tool)
+                .unwrap_or(false);
+            if ui
+                .add_enabled(!busy, egui::Button::new("Download the official build"))
+                .clicked()
+            {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let progress = std::sync::Arc::new(std::sync::Mutex::new((0u64, 0u64)));
+                let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let worker_progress = progress.clone();
+                let worker_cancel = cancel.clone();
+                let options = crate::engine::EngineOptions::default();
+                std::thread::spawn(move || {
+                    let result = tools::install(
+                        tool,
+                        &|done, total| {
+                            if let Ok(mut slot) = worker_progress.lock() {
+                                *slot = (done, total);
+                            }
+                        },
+                        &worker_cancel,
+                        &options,
+                    );
+                    let _ = tx.send(result);
+                });
+                self.tool_job = Some(ToolJob {
+                    tool,
+                    progress,
+                    cancel,
+                    rx,
+                });
+            }
+            if busy {
+                if ui.button("Stop").clicked() {
+                    if let Some(job) = self.tool_job.as_ref() {
+                        job.cancel.store(true, Ordering::SeqCst);
+                    }
+                }
+                // The bar of the install, on the same rules as a download.
+                if let Some(job) = self.tool_job.as_ref() {
+                    if let Ok(state) = job.progress.lock() {
+                        let (done, total) = *state;
+                        let fraction = if total > 0 {
+                            (done as f32 / total as f32).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let (bar, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width().min(180.0), 6.0),
+                            Sense::hover(),
+                        );
+                        paint_progress(
+                            ui.painter(),
+                            bar,
+                            fraction,
+                            Status::Downloading,
+                            6.0,
+                            self.prefs.theme,
+                            ui.input(|input| input.time) as f32,
+                        );
+                    }
+                }
+            }
+            if !self.tool_note[slot].is_empty() {
+                ui.label(
+                    RichText::new(&self.tool_note[slot])
+                        .size(10.0)
+                        .color(muted_color()),
+                );
+            }
+        });
+    }
+
+    /// Takes the answer of a finished tool install (once per frame, before the
+    /// window is drawn).
+    fn poll_tool_job(&mut self) {
+        // The answer is taken first, so the borrow of `self.tool_job` ends
+        // before anything else on `self` changes.
+        let Some(job) = self.tool_job.as_ref() else {
+            return;
+        };
+        let tool = job.tool;
+        let answer = job.rx.try_recv();
+        if matches!(&answer, Err(std::sync::mpsc::TryRecvError::Empty)) {
+            return;
+        }
+        let slot = match tool {
+            crate::tools::Tool::YtDlp => 0,
+            crate::tools::Tool::Ffmpeg => 1,
+        };
+        match answer {
+            Ok(Ok(path)) => {
+                self.tool_note[slot] = format!("Installed: {}", path.display());
+                self.set_note(format!("{} installed", tool.label()));
+                self.tool_job = None;
+                // The path of the settings follows the program that was just
+                // installed, so the next merge uses it without a search.
+                match tool {
+                    crate::tools::Tool::YtDlp => {
+                        self.prefs.ytdlp_path = path.to_string_lossy().to_string()
+                    }
+                    crate::tools::Tool::Ffmpeg => {
+                        self.prefs.ffmpeg_path = path.to_string_lossy().to_string()
+                    }
+                }
+                self.dirty = true;
+            }
+            Ok(Err(message)) => {
+                self.tool_note[slot] = message.clone();
+                self.set_note(format!("{}: {message}", tool.label()));
+                self.tool_job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.tool_note[slot] = "The install stopped.".to_string();
+                self.tool_job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
     }
 
     fn set_note(&mut self, text: impl Into<String>) {
@@ -3458,6 +3643,9 @@ impl FlowGetApp {
             Ok(result) => {
                 self.grabber.scanning = false;
                 self.grabber.rx = None;
+                // The dialog is back to the page scanner (the next scan is a
+                // normal one unless the tool button is pressed again).
+                self.grabber.ytdlp = false;
                 match result {
                     Ok(links) => {
                         if links.is_empty() {
@@ -9956,6 +10144,25 @@ impl FlowGetApp {
                                     .color(muted_color()),
                             );
                         }
+
+                        ui.add_space(14.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("External tools")
+                                .size(13.0)
+                                .strong()
+                                .color(text_color()),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "yt-dlp hands a video page to FlowGet as a file (it picks the best video + audio and asks ffmpeg to join them). Both are found next to the app, in its tool folder, or on PATH — and the official build can be downloaded here.",
+                            )
+                            .size(10.5)
+                            .color(muted_color()),
+                        );
+                        self.tool_row(ui, prefs, crate::tools::Tool::YtDlp, 0);
+                        self.tool_row(ui, prefs, crate::tools::Tool::Ffmpeg, 1);
                     }
 
                     PrefTab::Categories => {
@@ -10816,6 +11023,35 @@ impl FlowGetApp {
                         let filter = grabber.filter();
                         std::thread::spawn(move || {
                             let _ = tx.send(engine::scan_links(&url, filter));
+                        });
+                        grabber.rx = Some(rx);
+                    }
+                    // A page a scanner cannot read (a player that is a script)
+                    // is a job for yt-dlp: it is the one tool that reads the
+                    // page the way a browser does and hands back one file.
+                    if crate::tools::available(crate::tools::Tool::YtDlp, &self.prefs.ytdlp_path)
+                        && ui
+                            .add_enabled(
+                                !grabber.scanning && is_web_url(&grabber.url),
+                                egui::Button::new("Download with yt-dlp"),
+                            )
+                            .on_hover_text(
+                                "yt-dlp reads the page itself and saves the best video + audio as one file",
+                            )
+                            .clicked()
+                    {
+                        use crate::tools;
+                        grabber.items.clear();
+                        grabber.error = None;
+                        grabber.scanning = true;
+                        grabber.ytdlp = true;
+                        let (tx, rx) = mpsc::channel();
+                        let url = grabber.url.clone();
+                        let ytdlp = self.prefs.ytdlp_path.clone();
+                        let ffmpeg = self.prefs.ffmpeg_path.clone();
+                        std::thread::spawn(move || {
+                            let result = tools::read_media(&url, &ytdlp, &ffmpeg);
+                            let _ = tx.send(result);
                         });
                         grabber.rx = Some(rx);
                     }
@@ -11802,6 +12038,7 @@ impl FlowGetApp {
         self.poll_grabber();
         self.poll_sniffer();
         self.poll_update();
+        self.poll_tool_job();
         self.poll_jobs();
         self.sample_speed();
         self.handle_ipc(ctx);

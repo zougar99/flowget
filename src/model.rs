@@ -976,6 +976,9 @@ pub struct Prefs {
     /// The path of ffmpeg, used to join DASH video + audio tracks. Empty means
     /// "ffmpeg" from PATH.
     pub ffmpeg_path: String,
+    /// The path of yt-dlp, used by "Download with yt-dlp". Empty means the
+    /// search of `crate::tools` (next to the app, the app's tool folder, PATH).
+    pub ytdlp_path: String,
     /// Join the separate video and audio tracks of a stream automatically.
     pub merge_dash: bool,
     /// The program that opens magnet/.torrent links. Empty means the default
@@ -1044,6 +1047,7 @@ impl Default for Prefs {
             user_agent: String::new(),
             proxy: String::new(),
             ffmpeg_path: String::new(),
+            ytdlp_path: String::new(),
             merge_dash: true,
             torrent_handler: String::new(),
             shortcuts: true,

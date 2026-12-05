@@ -12,17 +12,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Where the ffmpeg program is found: an explicit path, or `PATH`.
+/// Where the ffmpeg program is found: the path of the settings, the one the
+/// tool search of `crate::tools` found (next to the app, its tool folder,
+/// `PATH`), or the bare name for `PATH` to resolve.
 pub fn ffmpeg_program(configured: &str) -> String {
-    let configured = configured.trim();
-    if configured.is_empty() {
-        "ffmpeg".to_string()
-    } else {
-        configured.to_string()
-    }
+    crate::tools::ffmpeg_for_merge(configured)
 }
 
-/// True when ffmpeg can be started (a configured path or one on `PATH`).
+/// True when ffmpeg can be started (a configured path, a found one, or one on
+/// `PATH`).
 pub fn ffmpeg_available(configured: &str) -> bool {
     Command::new(ffmpeg_program(configured))
         .arg("-version")
