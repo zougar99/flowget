@@ -271,4 +271,4 @@ Write-Host "   when it is closed, and starts them on the next launch)." -Foregro
 Write-Host ""
 Write-Host "4. TEST THE BRIDGE" -ForegroundColor Cyan
 Write-Host "   flowget status" -ForegroundColor Gray
-Write-Host "   (the extension popup says \"connected\" when the bridge answers)" -ForegroundColor Gray
+Write-Host "   (the extension popup says `"connected`" when the bridge answers)" -ForegroundColor Gray

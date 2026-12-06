@@ -300,3 +300,11 @@ jobs:
           node --check extension-v2/firefox/background.js
       - name: Unit tests
         run: node --test extension-v2/tests/core.test.mjs
+      # The scripts that install and package the app are PowerShell, and no
+      # step here ever read one: a backslash-escaped quote in a string - not
+      # an escape in PowerShell - shipped in install.ps1 of v0.7.0 and
+      # nothing failed. This reads every .ps1 with
+      # `tools/check-powershell.mjs`, and the file next to it is the
+      # checker's own test.
+      - name: PowerShell scripts read the way PowerShell reads them
+        run: node --test extension-v2/tests/powershell.test.mjs
