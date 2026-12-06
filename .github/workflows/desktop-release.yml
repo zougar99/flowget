@@ -184,14 +184,32 @@ jobs:
             echo "A capture from the browser always lands in **Pending approval** and does not start until you say so."
           } > notes.md
           cat notes.md
+      - name: What was downloaded
+        shell: bash
+        run: |
+          echo "--- tree"
+          find artifacts -type f -printf "%s\t%p\n" 2>/dev/null | sort -k2 | head -40
+          echo "--- count"
+          find artifacts -type f | wc -l
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
+          set -o xtrace
+          set -euo pipefail
+          # The globs are expanded by the shell, not by gh: an empty one has to
+          # be a message and not a release with no files.
+          mapfile -t files < <(find artifacts -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.AppImage" -o -name "*linux-x86_64" \) | sort)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::no installer was found in the artifacts"
+            exit 1
+          fi
+          printf 'uploading %s\n' "${files[@]}"
           gh release create "$GITHUB_REF_NAME" \
             --title "FlowGet ${{ needs.version.outputs.version }}" \
             --notes-file notes.md \
-            artifacts/windows/* artifacts/linux/*
+            "${files[@]}"
       - name: Keep the files as artifacts too
         uses: actions/upload-artifact@v4
         with:
