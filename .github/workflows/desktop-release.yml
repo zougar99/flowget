@@ -1,0 +1,200 @@
+name: Desktop app — installers
+
+# Builds the Tauri application (React front end + Rust shell) for the three
+# platforms people install it on, and attaches the installers to a GitHub
+# release. Windows is the primary target (NSIS setup + MSI); Linux ships a
+# .deb and an AppImage.
+#
+# A tag shaped like v1.2.3 starts it. The version comes from app/package.json
+# and must agree with the tag, so a release page cannot advertise a version the
+# program does not have. `workflow_dispatch` builds the same files and keeps
+# them as artifacts without publishing.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Everything a bundle needs, proven on the platform it ships for before a
+  # single byte is published.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        shell: bash
+        run: |
+          version=$(node -p "require('./app/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            tag="${GITHUB_REF_NAME#v}"
+            if [ "$tag" != "$version" ]; then
+              echo "::error::the tag $GITHUB_REF_NAME does not match app/package.json ($version)"
+              exit 1
+            fi
+          fi
+          echo "FlowGet $version"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri -> target
+      - name: Install the front end
+        working-directory: app
+        run: npm ci
+      - name: The rules, before the bundle
+        working-directory: app/rules
+        shell: bash
+        run: cargo test
+      - name: Build the installers
+        working-directory: app
+        shell: bash
+        run: npx tauri build --bundles nsis,msi
+      - name: Collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="artifacts/windows"
+          mkdir -p "$out"
+          version="${{ needs.version.outputs.version }}"
+          exe="app/src-tauri/target/release/flowget-desktop.exe"
+          test -f "$exe"
+          # The portable copy: one exe, no installer, for a machine where an
+          # admin is not available. Renamed to what it is.
+          cp "$exe" "$out/FlowGet-$version-portable.exe"
+          find app/src-tauri/target/release/bundle/nsis -name "*.exe" -exec cp {} "$out/" \;
+          find app/src-tauri/target/release/bundle/msi -name "*.msi" -exec cp {} "$out/" \;
+          ls -la "$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flowget-windows
+          path: artifacts/windows/*
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri -> target
+      # Tauri 2 on Linux: WebKitGTK 4.1, the SVG loader, and libsoup 3.
+      - name: The platform libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev \
+            libayatana-appindicator3-dev patchelf file
+      - name: Install the front end
+        working-directory: app
+        run: npm ci
+      # AppImage packaging needs a running FUSE; the runner has none, so the
+      # image is assembled without it.
+      - name: Build the packages
+        working-directory: app
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "1"
+        shell: bash
+        run: |
+          npx tauri build --bundles deb,appimage
+      - name: Collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="artifacts/linux"
+          mkdir -p "$out"
+          version="${{ needs.version.outputs.version }}"
+          find app/src-tauri/target/release/bundle/deb -name "*.deb" -exec cp {} "$out/" \;
+          find app/src-tauri/target/release/bundle/appimage -name "*.AppImage" -exec cp {} "$out/" \;
+          # The bare binary too: a distribution that has no package manager
+          # still gets something that runs after a chmod.
+          cp app/src-tauri/target/release/flowget-desktop "$out/FlowGet-$version-linux-x86_64"
+          chmod +x "$out"/*
+          ls -la "$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flowget-linux
+          path: artifacts/linux/*
+          if-no-files-found: error
+
+  release:
+    needs: [version, windows, linux]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Notes from the commits since the last tag
+        id: notes
+        shell: bash
+        run: |
+          set +e
+          prev=$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null || true)
+          if [ -n "$prev" ]; then range="$prev..$GITHUB_SHA"; else range="$GITHUB_SHA"; fi
+          {
+            echo "## FlowGet ${{ needs.version.outputs.version }}"
+            echo
+            echo "Desktop app — React front end on a Tauri 2 shell."
+            echo
+            echo "### What changed"
+            echo
+            git log --no-merges --pretty=format:"- %s" "$range" | head -40
+            echo
+            echo
+            echo "### Install"
+            echo
+            echo "**Windows** — run \`FlowGet-setup.exe\` (NSIS) or \`FlowGet_*.msi\`. The portable exe needs no installer."
+            echo
+            echo "**Linux** — \`sudo apt install ./FlowGet*.deb\`, or \`chmod +x FlowGet*.AppImage && ./FlowGet*.AppImage\`."
+            echo
+            echo "A capture from the browser always lands in **Pending approval** and does not start until you say so."
+          } > notes.md
+          cat notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "FlowGet ${{ needs.version.outputs.version }}" \
+            --notes-file notes.md \
+            artifacts/windows/* artifacts/linux/*
+      - name: Keep the files as artifacts too
+        uses: actions/upload-artifact@v4
+        with:
+          name: flowget-${{ needs.version.outputs.version }}-all
+          path: artifacts/**/*
+          if-no-files-found: error
