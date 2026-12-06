@@ -150,6 +150,16 @@ jobs:
             done
           fi
           exit "$code"
+      - name: Keep the warnings as an artifact
+        # The job log is a blob some networks cannot reach; the text itself is
+        # small, and the artifact download works everywhere.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clippy-warnings
+          path: clippy.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   extension:
     runs-on: ubuntu-latest
