@@ -182,6 +182,53 @@ jobs:
           fi
           echo "the engine has no window"
 
+  # The desktop app: two languages, two proofs. The TypeScript side is
+  # type-checked and tested against the demo backend (the same state machine
+  # as Rust, so a rule that disagrees shows up here), and the Rust side is
+  # compiled and tested with **no webview** — that is what makes it possible to
+  # run this job on ubuntu without GTK.
+  desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install
+        working-directory: app
+        run: npm ci
+      - name: Type-check
+        working-directory: app
+        run: npm run typecheck
+      - name: Unit tests (UI + the demo state machine)
+        working-directory: app
+        run: npm test
+      - name: Build the front end
+        working-directory: app
+        run: npm run build
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: The shell's rules, with no window
+        working-directory: app/src-tauri
+        shell: bash
+        run: |
+          set +e
+          cargo test 2>&1 | tee test.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            {
+              echo "## the desktop shell's tests"
+              echo '```'
+              grep -E "FAILED|panicked|^---- |assertion|left:|right:|: error" test.log | head -40
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$code"
+          fi
+          echo "the shell's rules pass with no webview" >> "$GITHUB_STEP_SUMMARY"
+
   # The style of the code is not a matter of taste once more than one person
   # touches it: a line over the width of `rustfmt.toml` is a diff nobody can
   # read. `cargo fmt --check` holds the tree to the file it was formatted with.
