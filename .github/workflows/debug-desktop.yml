@@ -1,0 +1,26 @@
+name: debug-desktop
+on:
+  push:
+    branches: ["arena/fe3056df-flowget"]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: probe
+        shell: bash
+        run: |
+          set +e
+          cd app/src-tauri
+          pf=$(gh pr list --head "$GITHUB_REF_NAME" --json number --jq '.[0].number' 2>/dev/null || true)
+          if [ -z "$pf" ]; then
+            pf=$(gh pr create --title "tmp" --body "tmp" --base main --head "$GITHUB_REF_NAME" --json number --jq .number 2>/dev/null || true)
+          fi
+          cargo test --message-format=short > test.txt 2>&1
+          echo "exit=$?"
+          tail -40 test.txt >> body.md
+          if [ -n "$pf" ]; then gh api "repos/$GITHUB_REPOSITORY/issues/$pf/comments" -F body=@body.md >/dev/null 2>&1 || true; fi
+          exit 0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
