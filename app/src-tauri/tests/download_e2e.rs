@@ -195,7 +195,7 @@ fn start_download_writes_a_file() {
         .expect("the download must finish");
 
     // 1. the outcome says it completed, and it is the engine saying so
-    assert_eq!(outcome, Outcome::Completed, "the service must report Completed");
+    assert!(outcome.is_completed(), "the service must report Completed, got {outcome:?}");
 
     // 2. the file exists
     let file = dir.path().join("payload.bin");
@@ -292,7 +292,7 @@ fn an_existing_file_is_not_overwritten() {
         )
         .expect("the download must finish");
 
-    assert_eq!(outcome, Outcome::Completed);
+    assert!(outcome.is_completed(), "{outcome:?}");
     assert_eq!(
         std::fs::read(&existing).expect("original"),
         b"the user's own file",

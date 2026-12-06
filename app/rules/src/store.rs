@@ -17,10 +17,38 @@ struct Inner {
 const MB: u64 = 1024 * 1024;
 
 impl Store {
-    pub fn new() -> Self {
+    /// The shipped build starts here: no downloads, no invented history.
+    ///
+    /// `Store::new()` seeded six rows and the audit called it what it is — the
+    /// user's exact complaint (downloads that never happened) reproduced in
+    /// the app meant to fix it. Anything that wants the seed asks for it by
+    /// name now.
+    pub fn empty() -> Self {
         Self {
-            inner: Mutex::new(Inner { downloads: seed_downloads(), settings: Settings::default(), categories: seed_categories() }),
+            inner: Mutex::new(Inner {
+                downloads: Vec::new(),
+                settings: Settings::default(),
+                categories: seed_categories(),
+            }),
         }
+    }
+
+    /// The demo rows, for the preview and for tests that need a populated
+    /// list. Never the shipped default.
+    pub fn seeded() -> Self {
+        Self {
+            inner: Mutex::new(Inner {
+                downloads: seed_downloads(),
+                settings: Settings::default(),
+                categories: seed_categories(),
+            }),
+        }
+    }
+
+    /// Kept so the many tests written against `Store::new()` keep meaning what
+    /// they meant: a populated store. See `empty()` for the shipped one.
+    pub fn new() -> Self {
+        Self::seeded()
     }
 
     pub fn bootstrap(&self) -> Bootstrap {
@@ -87,7 +115,7 @@ impl Store {
             id: format!("c{}", g.downloads.len() + 1),
             name: name.to_string(),
             url: url.to_string(),
-            save_dir: "C:\\Users\\you\\Downloads".into(),
+            save_dir: g.settings.save_dir.clone(),
             size: 0,
             downloaded: 0,
             speed: 0,
@@ -133,7 +161,7 @@ fn stats_of(downloads: &[Download]) -> Stats {
 }
 
 fn seed_categories() -> Vec<Category> {
-    let dir = "C:\\Users\\you\\Downloads";
+    let dir = crate::model::default_save_dir();
     vec![
         Category { id: "video".into(), name: "Video".into(), save_dir: format!("{dir}\\Video"), count: 0 },
         Category { id: "audio".into(), name: "Audio".into(), save_dir: format!("{dir}\\Audio"), count: 0 },
