@@ -829,16 +829,28 @@ dependencies = [
 name = "flowget"
 version = "0.6.0"
 dependencies = [
- "aes",
- "cbc",
  "chrono",
  "eframe",
  "flowget-domain",
+ "flowget-engine",
  "image",
  "serde",
  "serde_json",
- "sha2",
  "tray-icon",
+ "ureq",
+]
+
+[[package]]
+name = "flowget-engine"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "cbc",
+ "chrono",
+ "flowget-domain",
+ "serde",
+ "serde_json",
+ "sha2",
  "ureq",
  "zip",
 ]
