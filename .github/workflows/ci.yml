@@ -136,7 +136,9 @@ jobs:
         shell: bash
         run: |
           set +e
-          cargo clippy --all-targets -- -D warnings 2>&1 | tee clippy.log
+          # `--color never`: with the escape codes in the file, `grep ^error`
+          # matches nothing, and the annotations and the comment stayed empty.
+          cargo clippy --all-targets --color never -- -D warnings 2>&1 | tee clippy.log
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
             {
