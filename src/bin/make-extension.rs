@@ -206,10 +206,11 @@ mod tests {
         assert!(WORKER.contains("importScripts(\"core.js\", \"background.js\")"));
         assert!(WORKER.contains("use strict"));
         for name in REQUIRED {
-            // `name` is a `&str` and `COPIED::contains` wants a `&str`:
-            // `.contains(name)`, not `.contains(&name)`.
+            // `REQUIRED` is `[&str; 6]`, so `for name in REQUIRED` yields a
+            // `&str`. `<[&str]>::contains` takes `&&str`. The compiler said
+            // exactly this the first time the order was the other way round.
             assert!(
-                COPIED.contains(name) || name == "manifest.json",
+                COPIED.contains(&name) || name == "manifest.json",
                 "{name} is required but nothing writes it"
             );
         }

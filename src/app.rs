@@ -466,10 +466,9 @@ enum Action {
     About,
     Quit,
     SetFilter(Filter),
-    /// A capture was approved from its row.
-    Approve(u64),
-    /// A capture was rejected from its row.
-    Reject(u64),
+    // A single row is approved from the row itself (`approve`/`reject` at the
+    // list call `approve_row`/`reject_row`); only the two "all" actions travel
+    // through this enum, because the toolbar sends them.
     ApproveAll,
     RejectAll,
 }
@@ -5236,8 +5235,6 @@ impl FlowGetApp {
                     }
                 }
             }
-            Action::Approve(id) => self.approve_row(id),
-            Action::Reject(id) => self.reject_row(id),
             Action::ApproveAll => {
                 for id in self.pending_approvals() {
                     self.approve_row(id);
