@@ -130,11 +130,46 @@ jobs:
         with:
           workspaces: . -> target
       - name: The backend builds with no window
+        # Same rule as the `app` job: the log lives in a blob store some
+        # sandboxes cannot open, so the reason a test failed goes to the run
+        # summary and to an annotation as well.
         shell: bash
         run: |
-          set -e
-          cargo build -p flowget-domain -p flowget-engine
-          cargo test -p flowget-domain -p flowget-engine
+          set +e
+          cargo build -p flowget-domain -p flowget-engine 2>&1 | tee backend-build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            {
+              echo "## the backend does not build"
+              echo '```'
+              grep -E ": error" backend-build.log | head -30
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -E ": error" backend-build.log | head -10 | while IFS= read -r line; do
+              echo "::error title=backend::${line//$'\n'/ }"
+            done
+            exit "$code"
+          fi
+          cargo test -p flowget-domain -p flowget-engine 2>&1 | tee backend-test.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            {
+              echo "## the backend tests fail"
+              echo '```'
+              grep -E "FAILED|panicked|assertion|^---- |left:|right:|^(error|warning)" \
+                backend-test.log | head -60
+              echo '```'
+              echo 'The tests that failed:'
+              echo '```'
+              grep -E "^test .* FAILED" backend-test.log | head -30
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -E "^test .* FAILED" backend-test.log | head -10 | while IFS= read -r line; do
+              echo "::error title=backend test::${line//$'\n'/ }"
+            done
+            exit "$code"
+          fi
+          echo "the backend builds and its tests pass on Linux, with no window" >> "$GITHUB_STEP_SUMMARY" 
       - name: No window crate is under the engine
         shell: bash
         run: |
