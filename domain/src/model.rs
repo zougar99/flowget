@@ -1748,15 +1748,21 @@ mod tests {
 
     #[test]
     fn the_data_folder_is_the_real_one() {
+        // On Windows the folder comes from the shell, not from the
+        // environment: the browser starts the host with a small environment.
+        // On the Linux CI it is the `APPDATA` fallback (`temp_dir` when that
+        // is unset): the test asks for a real folder, not for a Windows one.
         let folder = app_data_dir();
         println!("the data folder is: {}", folder.display());
         assert!(folder.exists(), "the data folder must exist");
+        #[cfg(target_os = "windows")]
         assert!(
             folder.to_string_lossy().to_lowercase().contains("appdata")
                 || folder.to_string_lossy().to_lowercase().contains("roaming"),
             "the data folder must be the roaming application data: {}",
             folder.display()
         );
+        assert!(folder.is_absolute(), "a relative data folder would move with the working directory");
     }
 
     #[test]
