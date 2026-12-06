@@ -1,10 +1,12 @@
+# Temporary: reads the two things a red job hides (the log is behind a blob
+# store this sandbox cannot open) and writes them on the pull request.
 name: debug-build
 on:
   push:
     branches: ["arena/fe3056df-flowget"]
 jobs:
   errors:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
@@ -18,31 +20,24 @@ jobs:
         shell: bash
         run: |
           set +e
+          # The CI `extension` job runs this, on this system: the same command.
+          cargo run --bin make-extension -- --check > check.txt 2>&1
+          echo "make-extension exit=$?"
+          cat check.txt | head -30
+          # And the compiler, for the whole tree.
           cargo check --all-targets --keep-going --message-format=short > errors.txt 2>&1
-          echo "exit=$?"
-          grep -E ": error" errors.txt | head -40
-          {
-            echo "## cargo check"
-            echo '```'
-            grep -E ": error" errors.txt | head -40
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          # The generator, run the way CI runs it, and its list of files that
-          # differ: `make-extension --check` compares bytes, so the answer is
-          # exact and the reason is one line per file.
-          cargo run -q --bin make-extension -- --check > check.txt 2>&1
-          echo "=== make-extension --check (exit $?)"
-          cat check.txt | head -20
+          echo "cargo check exit=$?"
+          grep -E ": error" errors.txt | head -30
           pr=$(gh pr list --head "$GITHUB_REF_NAME" --json number --jq '.[0].number' 2>/dev/null || true)
           if [ -n "$pr" ]; then
             {
-              echo "the compiler and the generator, on \`${GITHUB_SHA:0:7}\`:"
+              echo "the generator and the compiler, on \`${GITHUB_SHA:0:7}\`:"
               echo
               echo '```'
-              echo "--- cargo check (errors) ---"
-              grep -E ': error' errors.txt | head -40 || true
               echo "--- make-extension --check ---"
-              cat check.txt | head -20
+              cat check.txt | head -25
+              echo "--- cargo check ---"
+              grep -E ": error" errors.txt | head -40
               echo '```'
             } > body.md
             gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" -F body=@body.md >/dev/null 2>&1 || true
@@ -56,5 +51,5 @@ jobs:
         with:
           name: errors
           path: |
-            errors.txt
             check.txt
+            errors.txt
