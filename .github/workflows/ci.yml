@@ -260,6 +260,24 @@ jobs:
           fi
           echo "the shell compiles" >> "$GITHUB_STEP_SUMMARY"
 
+      # The end-to-end download test. `cargo check` above does not compile
+      # `tests/`, so a test that never ran used to look like a test that
+      # passed. This step runs it, and the run is the evidence.
+      - name: The download reaches the disk (B2)
+        working-directory: app/src-tauri
+        shell: bash
+        run: |
+          set +e
+          cargo test --test download_e2e -- --nocapture 2>&1 | tee e2e.log
+          code=${PIPESTATUS[0]}
+          {
+            echo "## download_e2e"
+            echo '```'
+            grep -E "^(test |running |test result|error)" e2e.log | head -40
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+
   # The style of the code is not a matter of taste once more than one person
   # touches it: a line over the width of `rustfmt.toml` is a diff nobody can
   # read. `cargo fmt --check` holds the tree to the file it was formatted with.
