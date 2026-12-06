@@ -204,8 +204,10 @@ mod tests {
         assert!(WORKER.contains("importScripts(\"core.js\", \"background.js\")"));
         assert!(WORKER.contains("use strict"));
         for name in REQUIRED {
+            // `name` is a `&str` and `COPIED::contains` wants a `&str`:
+            // `.contains(name)`, not `.contains(&name)`.
             assert!(
-                COPIED.contains(&name) || name == "manifest.json",
+                COPIED.contains(name) || name == "manifest.json",
                 "{name} is required but nothing writes it"
             );
         }

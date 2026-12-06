@@ -37,12 +37,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let assets = root.join("assets");
     fs::create_dir_all(&assets)?;
     write_svg(&assets)?;
-    social_preview(root, &assets)?;
+    social_preview(&assets)?;
     Ok(())
 }
 
 fn write_svg(assets: &Path) -> Result<(), String> {
-    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1" width="1024" height="1024">
+    // `r#"…"#` is not enough here: the SVG has `fill="#6366F1"`, and `"#` is
+    // the terminator of a level-1 raw string. A level-2 raw string ends at
+    // `"##`, which the file never writes.
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1" width="1024" height="1024">
   <defs>
     <linearGradient id="flowget" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#6366F1"/>
@@ -55,7 +58,7 @@ fn write_svg(assets: &Path) -> Result<(), String> {
   <circle cx="0.5" cy="0.507" r="0.052" fill="#FFFFFF"/>
   <path d="M0.235 0.640 L0.765 0.640 L0.5 0.935 Z" fill="#FFFFFF"/>
 </svg>
-"#;
+"##;
     let path = assets.join("logo.svg");
     fs::write(&path, svg).map_err(|e| format!("{}: {e}", path.display()))?;
     println!("{}", path.display());
@@ -205,7 +208,7 @@ fn blend(pixels: &mut [u8], at: usize, color: [u8; 4]) {
     }
 }
 
-fn social_preview(root: &Path, assets: &Path) -> Result<(), String> {
+fn social_preview(assets: &Path) -> Result<(), String> {
     let width = 1280i64;
     let height = 640i64;
     let mut card = Canvas::new(width as usize, height as usize, BACKGROUND);
