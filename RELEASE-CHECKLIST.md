@@ -26,7 +26,8 @@ Automated checks in this repo: `cargo fmt --check`, `cargo clippy`, `cargo build
 
 ## 2. Bridge and capture validation
 
-- [ ] `powershell -File test-bridge.ps1 -Action ping` returns app running.
+- [ ] `flowget status` (the app running) answers on the native port; the extension popup
+      shows connected. The standalone `test-bridge.ps1` is gone: the popup is the check now.
 - [ ] Extension popup shows connected/running state; "Open FlowGet" focuses app.
 - [ ] Normal file download is captured (per settings/file types) and appears in app.
 - [ ] YouTube: MP4/audio options/icon/panel appear as expected; chosen download starts and completes visibly.
