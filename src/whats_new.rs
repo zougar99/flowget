@@ -17,6 +17,12 @@ pub struct Release {
 
 pub const RELEASES: &[Release] = &[
     Release {
+        version: "0.7.2",
+        notes: &[
+            "The README that comes with the portable copy points at a command that exists instead of a folder that never did.",
+        ],
+    },
+    Release {
         version: "0.7.1",
         notes: &[
             "The message the installer prints at the end no longer carries a quote PowerShell cannot read: the install script is syntax-checked before a release is built.",
