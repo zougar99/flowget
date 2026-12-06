@@ -292,22 +292,24 @@ jobs:
           echo "four e2e tests ran, four passed" >> "$GITHUB_STEP_SUMMARY"
 
       # The job log lives in a blob store this sandbox cannot read. A pull
-      # request comment is the readable channel, so the failure is posted
-      # there before the step is allowed to fail the job.
-      - name: Say why, on the pull request
-        if: failure()
+      # request comment is the readable channel: the test's own output, on a
+      # green run and on a red one alike.
+      - name: Post the test evidence
+        if: always()
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
           {
-            echo "### download_e2e — the B2 test"
+            echo "### download_e2e — the B2 test evidence"
             echo
             echo '```'
             grep -E "^(test |running |test result)|^error|^  -->|^   =|^note:|unresolved|cannot find|no function" \
               app/src-tauri/e2e.log 2>/dev/null | head -80 || true
             echo '```'
+            echo
+            echo "Run: \`${{ github.run_id }}\`"
           } > comment.md
           cat comment.md
           gh pr comment "${{ github.event.pull_request.number }}" --body-file comment.md || true
