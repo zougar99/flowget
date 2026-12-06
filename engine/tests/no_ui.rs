@@ -15,7 +15,13 @@ fn the_engine_does_not_depend_on_a_window() {
         .next()
         .unwrap_or("");
     for forbidden in [
-        "eframe", "egui", "egui_extras", "tray-icon", "winit", "glutin", "wgpu",
+        "eframe",
+        "egui",
+        "egui_extras",
+        "tray-icon",
+        "winit",
+        "glutin",
+        "wgpu",
     ] {
         assert!(
             !deps.contains(forbidden),
