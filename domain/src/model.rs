@@ -787,6 +787,29 @@ impl SoundChoice {
         SoundChoice::Sparkle,
     ];
 
+    /// The file of this choice, without its extension.
+    ///
+    /// It was an `impl SoundChoice` in `src/sound.rs` before the split: an
+    /// inherent impl is only legal in the crate that defines the type, and
+    /// `sound.rs` now belongs to the binary. The name of the file is data
+    /// about the choice, so it belongs beside the choice; `sound.rs` keeps
+    /// the bytes and the player.
+    pub fn slug(self) -> &'static str {
+        match self {
+            SoundChoice::Classic => "complete",
+            SoundChoice::Prism => "complete-prism",
+            SoundChoice::Pop => "complete-pop",
+            SoundChoice::Kalimba => "complete-kalimba",
+            SoundChoice::Snap => "complete-snap",
+            SoundChoice::Cascade => "complete-cascade",
+            SoundChoice::Glide => "complete-glide",
+            SoundChoice::Harp => "complete-harp",
+            SoundChoice::Droplet => "complete-droplet",
+            SoundChoice::MusicBox => "complete-music-box",
+            SoundChoice::Sparkle => "complete-sparkle",
+        }
+    }
+
     /// The name shown in the picker.
     pub fn label(self) -> &'static str {
         match self {
