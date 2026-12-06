@@ -78,7 +78,11 @@ impl Canvas {
         for _ in 0..width * height {
             pixels.extend_from_slice(&[color[0], color[1], color[2], 0xFF]);
         }
-        Self { width, height, pixels }
+        Self {
+            width,
+            height,
+            pixels,
+        }
     }
 
     /// A soft circle of one colour, `alpha` at the centre and nothing at the
@@ -105,7 +109,16 @@ impl Canvas {
 
     /// A filled/outlined rounded rectangle, drawn into this canvas with alpha
     /// over what is already there.
-    fn rounded_rect(&mut self, x0: i64, y0: i64, x1: i64, y1: i64, radius: i64, fill: [u8; 4], edge: Option<[u8; 4]>) {
+    fn rounded_rect(
+        &mut self,
+        x0: i64,
+        y0: i64,
+        x1: i64,
+        y1: i64,
+        radius: i64,
+        fill: [u8; 4],
+        edge: Option<[u8; 4]>,
+    ) {
         for y in y0..y1 {
             for x in x0..x1 {
                 // Distance from the corner centres, so the four corners are
@@ -141,16 +154,24 @@ impl Canvas {
                 let at = (y * source.width + x) * 4;
                 let dst_x = x0 + x as i64;
                 let dst_y = y0 + y as i64;
-                if dst_x < 0 || dst_y < 0 || dst_x >= self.width as i64 || dst_y >= self.height as i64 {
+                if dst_x < 0
+                    || dst_y < 0
+                    || dst_x >= self.width as i64
+                    || dst_y >= self.height as i64
+                {
                     continue;
                 }
                 let to = (dst_y as usize * self.width + dst_x as usize) * 4;
-                blend(&mut self.pixels, to, [
-                    source.pixels[at],
-                    source.pixels[at + 1],
-                    source.pixels[at + 2],
-                    source.pixels[at + 3],
-                ]);
+                blend(
+                    &mut self.pixels,
+                    to,
+                    [
+                        source.pixels[at],
+                        source.pixels[at + 1],
+                        source.pixels[at + 2],
+                        source.pixels[at + 3],
+                    ],
+                );
             }
         }
     }
@@ -188,7 +209,9 @@ impl Canvas {
     fn write_png(&self, path: &Path) -> Result<(), String> {
         // The encoder of the `image` crate: `RgbaImage` and the PNG format are
         // both already in the dependency list of the app (the icons use them).
-        let Some(image) = image::RgbaImage::from_raw(self.width as u32, self.height as u32, self.pixels.clone()) else {
+        let Some(image) =
+            image::RgbaImage::from_raw(self.width as u32, self.height as u32, self.pixels.clone())
+        else {
             return Err("the canvas is not the size it says".to_string());
         };
         image
@@ -225,7 +248,11 @@ fn social_preview(assets: &Path) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", logo_path.display()))?
         .to_rgba8();
     let (lw, lh) = logo.dimensions();
-    let mut mark = Canvas { width: lw as usize, height: lh as usize, pixels: Vec::new() };
+    let mut mark = Canvas {
+        width: lw as usize,
+        height: lh as usize,
+        pixels: Vec::new(),
+    };
     // Copy the pixels as they are: the card places it without scaling (the
     // 1024 picture is put at 300 by a coarse step of 3.4 - it is placed at
     // its own size and the card's text does not depend on it).
@@ -235,9 +262,20 @@ fn social_preview(assets: &Path) -> Result<(), String> {
     card.place(&scaled, 92, 170);
 
     card.text(448, 196, "FLOWGET", 9, INK);
-    card.text(452, 340, "A DOWNLOAD MANAGER FOR WINDOWS, BUILT IN RUST", 3, MUTED);
+    card.text(
+        452,
+        340,
+        "A DOWNLOAD MANAGER FOR WINDOWS, BUILT IN RUST",
+        3,
+        MUTED,
+    );
 
-    let pills = ["IDM-STYLE UI", "HLS + AES-128", "BROWSER CAPTURE", "170 TESTS"];
+    let pills = [
+        "IDM-STYLE UI",
+        "HLS + AES-128",
+        "BROWSER CAPTURE",
+        "170 TESTS",
+    ];
     let mut x = 452i64;
     let font_scale = 3i64;
     for text in pills {
@@ -251,7 +289,13 @@ fn social_preview(assets: &Path) -> Result<(), String> {
             PILL_FILL,
             Some(PILL_EDGE),
         );
-        card.text(x + 17, 430 + (34 - 7 * font_scale) / 2, text, font_scale, PILL_INK);
+        card.text(
+            x + 17,
+            430 + (34 - 7 * font_scale) / 2,
+            text,
+            font_scale,
+            PILL_INK,
+        );
         x += text_width + 50;
     }
 
@@ -268,7 +312,11 @@ fn social_preview(assets: &Path) -> Result<(), String> {
 fn scale_picture(source: &Canvas, scale: f32) -> Canvas {
     let width = (source.width as f32 * scale).round() as usize;
     let height = (source.height as f32 * scale).round() as usize;
-    let mut out = Canvas { width, height, pixels: vec![0; width * height * 4] };
+    let mut out = Canvas {
+        width,
+        height,
+        pixels: vec![0; width * height * 4],
+    };
     for y in 0..height {
         for x in 0..width {
             let sx = (x as f32 / scale) as usize;
@@ -294,43 +342,117 @@ fn glyph(ch: char) -> [u8; 7] {
         '/' => [0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0, 0],
         '.' => [0, 0, 0, 0, 0, 0b01100, 0b01100],
         ':' => [0, 0b01100, 0b01100, 0, 0b01100, 0b01100, 0],
-        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
-        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
-        'D' => [0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110],
-        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
-        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
-        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111],
-        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100],
-        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
-        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
-        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
-        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
-        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
-        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
-        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
-        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
-        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
-        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
-        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010],
-        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
-        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
-        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
-        '3' => [0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        '6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
-        _ => [0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111],
+        'A' => [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'B' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+        ],
+        'C' => [
+            0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110,
+        ],
+        'D' => [
+            0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110,
+        ],
+        'E' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+        ],
+        'F' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'G' => [
+            0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111,
+        ],
+        'H' => [
+            0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'I' => [
+            0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        'J' => [
+            0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100,
+        ],
+        'K' => [
+            0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+        ],
+        'L' => [
+            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+        ],
+        'M' => [
+            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
+        ],
+        'N' => [
+            0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
+        ],
+        'O' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'Q' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
+        ],
+        'R' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+        ],
+        'S' => [
+            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        'T' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'U' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'V' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+        ],
+        'W' => [
+            0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010,
+        ],
+        'X' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
+        ],
+        'Y' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'Z' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
+        ],
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
+        ],
+        '3' => [
+            0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        '6' => [
+            0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+        ],
+        _ => [
+            0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111,
+        ],
     }
 }
 

@@ -81,7 +81,8 @@ fn run(root: &Path, version: &str, package: bool, setup: bool) -> Result<(), Str
 
     if package || setup {
         if package_dir.exists() {
-            fs::remove_dir_all(&package_dir).map_err(|e| format!("{}: {e}", package_dir.display()))?;
+            fs::remove_dir_all(&package_dir)
+                .map_err(|e| format!("{}: {e}", package_dir.display()))?;
         }
         fs::create_dir_all(&package_dir).map_err(|e| format!("{}: {e}", package_dir.display()))?;
 
@@ -103,7 +104,8 @@ fn run(root: &Path, version: &str, package: bool, setup: bool) -> Result<(), Str
         // 3b. The browser companion, built from shared/ above.
         let extension = root.join("extension-v2");
         let extension_out = package_dir.join("extension");
-        fs::create_dir_all(&extension_out).map_err(|e| format!("{}: {e}", extension_out.display()))?;
+        fs::create_dir_all(&extension_out)
+            .map_err(|e| format!("{}: {e}", extension_out.display()))?;
         for browser in ["chrome", "firefox"] {
             copy_dir(&extension.join(browser), &extension_out.join(browser))?;
             println!("  extension/{browser}");
@@ -188,7 +190,10 @@ fn build_setup(root: &Path, package_dir: &Path, version: &str) -> Result<(), Str
         fs::copy(&icon, installer.join("icon.ico")).ok();
     }
     make_zip(&payload, &zip)?;
-    println!("Embedded payload: {} bytes", fs::metadata(&zip).map_err(|e| e.to_string())?.len());
+    println!(
+        "Embedded payload: {} bytes",
+        fs::metadata(&zip).map_err(|e| e.to_string())?.len()
+    );
 
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     run_command(
@@ -197,7 +202,10 @@ fn build_setup(root: &Path, package_dir: &Path, version: &str) -> Result<(), Str
             .args(["build", "--release"]),
         "cargo build (installer)",
     )?;
-    let setup = installer.join("target").join("release").join("flowget-setup.exe");
+    let setup = installer
+        .join("target")
+        .join("release")
+        .join("flowget-setup.exe");
     let out = root.join("FlowGet-Setup.exe");
     if !setup.is_file() {
         return Err(format!(
@@ -206,7 +214,11 @@ fn build_setup(root: &Path, package_dir: &Path, version: &str) -> Result<(), Str
         ));
     }
     fs::copy(&setup, &out).map_err(|e| format!("{}: {e}", out.display()))?;
-    println!("Setup ready: {} ({} bytes, version {version})", out.display(), fs::metadata(&out).map(|m| m.len()).unwrap_or(0));
+    println!(
+        "Setup ready: {} ({} bytes, version {version})",
+        out.display(),
+        fs::metadata(&out).map(|m| m.len()).unwrap_or(0)
+    );
     Ok(())
 }
 
@@ -265,8 +277,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
         if path.is_dir() {
             copy_dir(&path, &destination)?;
         } else {
-            fs::copy(&path, &destination)
-                .map_err(|e| format!("{}: {e}", destination.display()))?;
+            fs::copy(&path, &destination).map_err(|e| format!("{}: {e}", destination.display()))?;
         }
     }
     Ok(())

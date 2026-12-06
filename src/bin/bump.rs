@@ -42,12 +42,16 @@ fn run(root: &Path, version: &str, check: bool) -> Result<ExitCode, String> {
     // Cargo.toml: the first `version = "..."` is the package's.
     let cargo = root.join("Cargo.toml");
     let text = fs::read_to_string(&cargo).map_err(|e| format!("{}: {e}", cargo.display()))?;
-    let current = package_version(&text)
-        .ok_or_else(|| format!("{}: no package version", cargo.display()))?;
+    let current =
+        package_version(&text).ok_or_else(|| format!("{}: no package version", cargo.display()))?;
     if current == version {
         println!("already {version}");
     } else {
-        let replaced = replace_first(&text, &format!("version = \"{current}\""), &format!("version = \"{version}\""))?;
+        let replaced = replace_first(
+            &text,
+            &format!("version = \"{current}\""),
+            &format!("version = \"{version}\""),
+        )?;
         changes.push(format!("Cargo.toml: {current} -> {version}"));
         if !check {
             fs::write(&cargo, replaced).map_err(|e| e.to_string())?;
@@ -81,7 +85,10 @@ fn run(root: &Path, version: &str, check: bool) -> Result<ExitCode, String> {
     let note_version = note_version(&text);
     if let Some(found) = note_version {
         if found != version {
-            let replaced = text.replace(&format!("FlowGet portable {found}"), &format!("FlowGet portable {version}"));
+            let replaced = text.replace(
+                &format!("FlowGet portable {found}"),
+                &format!("FlowGet portable {version}"),
+            );
             changes.push(format!("src/bin/release.rs: the note {found} -> {version}"));
             if !check {
                 fs::write(&release, replaced).map_err(|e| e.to_string())?;
@@ -92,7 +99,8 @@ fn run(root: &Path, version: &str, check: bool) -> Result<ExitCode, String> {
     // The sheet: the test refuses a version without notes, so this says it
     // here instead of in CI.
     let whats_new = root.join("src").join("whats_new.rs");
-    let text = fs::read_to_string(&whats_new).map_err(|e| format!("{}: {e}", whats_new.display()))?;
+    let text =
+        fs::read_to_string(&whats_new).map_err(|e| format!("{}: {e}", whats_new.display()))?;
     if !text.contains(&format!("version: \"{version}\"")) {
         changes.push(format!(
             "src/whats_new.rs: NO NOTES for {version} (add a Release before tagging)"

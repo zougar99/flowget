@@ -82,7 +82,10 @@ pub fn install(folder: Option<PathBuf>, autostart: bool) -> Result<(), String> {
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let host = own_dir().join("flowget-host.exe");
     if !host.is_file() {
-        return Err(format!("{} is not there: run this from the folder of the program", host.display()));
+        return Err(format!(
+            "{} is not there: run this from the folder of the program",
+            host.display()
+        ));
     }
 
     // The manifests next to the host, then the browsers are told where they are.
@@ -112,7 +115,11 @@ pub fn install(folder: Option<PathBuf>, autostart: bool) -> Result<(), String> {
     // Start with Windows, in the tray.
     if autostart {
         let exe = dir.join("flowget.exe");
-        reg_set(RUN_KEY, "FlowGet", &format!("\"{}\" --minimized", exe.display()))?;
+        reg_set(
+            RUN_KEY,
+            "FlowGet",
+            &format!("\"{}\" --minimized", exe.display()),
+        )?;
         println!("start with Windows: on");
     } else {
         reg_delete_value(RUN_KEY, "FlowGet");
@@ -120,14 +127,14 @@ pub fn install(folder: Option<PathBuf>, autostart: bool) -> Result<(), String> {
 
     // The version, read by the app and by the installer.
     let version = env!("CARGO_PKG_VERSION");
-    fs::write(dir.join("version.txt"), version)
-        .map_err(|e| format!("version.txt: {e}"))?;
+    fs::write(dir.join("version.txt"), version).map_err(|e| format!("version.txt: {e}"))?;
     println!("version: {version}");
 
     // Shortcuts (best effort: a machine can refuse a link and install anyway).
     let exe = dir.join("flowget.exe").to_string_lossy().to_string();
     if let Ok(appdata) = std::env::var("APPDATA") {
-        let link = Path::new(&appdata).join("Microsoft\\Windows\\Start Menu\\Programs\\FlowGet.lnk");
+        let link =
+            Path::new(&appdata).join("Microsoft\\Windows\\Start Menu\\Programs\\FlowGet.lnk");
         make_shortcut(&link, &exe, &dir);
     }
     if let Ok(profile) = std::env::var("USERPROFILE") {
@@ -196,7 +203,9 @@ pub fn update(tag: Option<String>) -> Result<(), String> {
         let mut file = archive
             .by_index(i)
             .map_err(|e| format!("the release zip: {e}"))?;
-        let Some(relative) = file.enclosed_name() else { continue };
+        let Some(relative) = file.enclosed_name() else {
+            continue;
+        };
         let out = temp.join(&relative);
         if file.is_dir() {
             fs::create_dir_all(&out).ok();
@@ -238,7 +247,10 @@ pub fn update(tag: Option<String>) -> Result<(), String> {
     let extension = base.join("extension");
     if extension.is_dir() {
         for browser in ["chrome", "firefox"] {
-            copy_dir(&extension.join(browser), &dir.join("extension").join(browser))?;
+            copy_dir(
+                &extension.join(browser),
+                &dir.join("extension").join(browser),
+            )?;
         }
         println!("replaced: extension/");
     }
@@ -277,9 +289,15 @@ fn fetch(token: &str, tag: Option<&str>) -> Result<(String, String), String> {
         .and_then(|v| v.as_array())
         .and_then(|assets| {
             assets.iter().find_map(|asset| {
-                let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+                let name = asset
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
                 if name.starts_with("flowget-portable-") && name.ends_with(".zip") {
-                    asset.get("browser_download_url").and_then(|v| v.as_str()).map(str::to_string)
+                    asset
+                        .get("browser_download_url")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
                 } else {
                     None
                 }
@@ -295,11 +313,8 @@ fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
         .call()
         .map_err(|e| format!("download: {e}"))?;
     let mut buffer = Vec::new();
-    std::io::Read::read_to_end(
-        &mut response.into_reader(),
-        &mut buffer,
-    )
-    .map_err(|e| e.to_string())?;
+    std::io::Read::read_to_end(&mut response.into_reader(), &mut buffer)
+        .map_err(|e| e.to_string())?;
     Ok(buffer)
 }
 
@@ -315,8 +330,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
         if path.is_dir() {
             copy_dir(&path, &destination)?;
         } else {
-            fs::copy(&path, &destination)
-                .map_err(|e| format!("{}: {e}", destination.display()))?;
+            fs::copy(&path, &destination).map_err(|e| format!("{}: {e}", destination.display()))?;
         }
     }
     Ok(())
@@ -348,9 +362,7 @@ fn reg_set(key: &str, name: &str, value: &str) -> Result<(), String> {
 }
 
 fn reg_delete(key: &str) {
-    let _ = Command::new("reg")
-        .args(["delete", key, "/f"])
-        .status();
+    let _ = Command::new("reg").args(["delete", key, "/f"]).status();
 }
 
 fn reg_delete_value(key: &str, name: &str) {
