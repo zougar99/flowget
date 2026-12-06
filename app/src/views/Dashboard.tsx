@@ -7,59 +7,61 @@ export function Dashboard() {
   const { state } = useStore();
   const stats = state.stats;
   const rows = rowsFor(state).filter((d) => d.status !== "completed").slice(0, 7);
-  const speedLimit = state.settings?.globalSpeedLimit ?? 0;
+  const limit = state.settings?.globalSpeedLimit ?? 0;
+  const pending = stats?.pendingCount ?? 0;
 
   return (
     <div className="content">
-      <div className="cards">
-        <div className="card">
-          <div className="card__label">Download speed</div>
-          <div className="card__value">{formatSpeed(stats?.activeSpeed ?? 0)}</div>
-          <div className="card__hint">
-            {stats?.activeCount ?? 0} active · limit{" "}
-            {speedLimit > 0 ? formatSpeed(speedLimit) : "none"}
+      <div className="content__inner">
+        <div className="cards">
+          <div className="card stat">
+            <span className="stat__label t-caption-3">Download speed</span>
+            <span className="stat__value t-heading-6">{formatSpeed(stats?.activeSpeed ?? 0)}</span>
+            <span className="stat__hint t-caption-5">
+              {stats?.activeCount ?? 0} active, limit {limit > 0 ? formatSpeed(limit) : "none"}
+            </span>
+          </div>
+          <div className={pending > 0 ? "card stat stat--attention" : "card stat"}>
+            <span className="stat__label t-caption-3">Waiting for you</span>
+            <span className="stat__value t-heading-6">{pending}</span>
+            <span className="stat__hint t-caption-5">captured, not started</span>
+          </div>
+          <div className="card stat">
+            <span className="stat__label t-caption-3">Queued</span>
+            <span className="stat__value t-heading-6">{stats?.queuedCount ?? 0}</span>
+            <span className="stat__hint t-caption-5">waiting for a slot</span>
+          </div>
+          <div className="card stat">
+            <span className="stat__label t-caption-3">Free on disk</span>
+            <span className="stat__value t-heading-6">{formatBytes(stats?.freeDisk ?? 0)}</span>
+            <span className="stat__hint t-caption-5">in the download folder</span>
           </div>
         </div>
-        <div className="card">
-          <div className="card__label">Waiting for you</div>
-          <div className="card__value" style={{ color: (stats?.pendingCount ?? 0) > 0 ? "var(--warn)" : undefined }}>
-            {stats?.pendingCount ?? 0}
+
+        <div className="section-head">
+          <Icon name="zap" size={15} />
+          <span className="t-title-3">In progress</span>
+          <span className="section-head__count t-caption-4">
+            {rows.length} {rows.length === 1 ? "item" : "items"}
+          </span>
+        </div>
+
+        {rows.length === 0 ? (
+          <div className="empty">
+            <Icon name="check" size={28} />
+            <h2 className="t-title-2">Nothing running</h2>
+            <p className="t-body-6">
+              Add a link with Add URL, or let the browser capture send something here for approval.
+            </p>
           </div>
-          <div className="card__hint">captured by the browser, not started</div>
-        </div>
-        <div className="card">
-          <div className="card__label">Queued</div>
-          <div className="card__value">{stats?.queuedCount ?? 0}</div>
-          <div className="card__hint">waiting for a slot</div>
-        </div>
-        <div className="card">
-          <div className="card__label">Free on disk</div>
-          <div className="card__value">{formatBytes(stats?.freeDisk ?? 0)}</div>
-          <div className="card__hint">download folder</div>
-        </div>
+        ) : (
+          <div className="list" role="grid" aria-label="In progress">
+            {rows.map((d) => (
+              <DownloadRow key={d.id} d={d} />
+            ))}
+          </div>
+        )}
       </div>
-
-      <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "4px 0 10px" }}>
-        <Icon name="zap" size={14} />
-        <span style={{ fontWeight: "var(--weight-semibold)" }}>In progress</span>
-        <span style={{ color: "var(--text-tertiary)", fontSize: "var(--text-sm)" }}>
-          {rows.length} item{rows.length === 1 ? "" : "s"}
-        </span>
-      </div>
-
-      {rows.length === 0 ? (
-        <div className="empty">
-          <Icon name="check" size={28} />
-          <h2>Nothing running</h2>
-          <p>Add a link with <strong>Add URL</strong>, or let the browser capture send something here for approval.</p>
-        </div>
-      ) : (
-        <div className="list">
-          {rows.map((d) => (
-            <DownloadRow key={d.id} d={d} />
-          ))}
-        </div>
-      )}
     </div>
   );
 }
