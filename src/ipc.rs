@@ -25,8 +25,10 @@ const IO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest command line the app accepts (a command is a small JSON object).
 const MAX_COMMAND_BYTES: u64 = 64 * 1024;
 /// The port the app listens on for the native messaging host (the original
-/// browser integration module uses 1001; 1001 belongs to FlowGet itself when it is installed, and
-/// 1002 is the WebSocket of the extension).
+/// browser integration module uses 1001; 1001 belongs to FlowGet itself when
+/// it is installed). The WebSocket on 1002 went with `ws.rs`: the v2 companion
+/// talks through this port, and nothing listens on the loopback interface that
+/// does not have to.
 pub const IPC_PORT: u16 = 1003;
 
 /// How many host processes may talk to the app at the same time.

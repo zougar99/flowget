@@ -34,7 +34,7 @@ without asking. It is a *default*, not a bug in the engine — §5 gives the exa
 | **UI** (egui window, design system, i18n) | `app.rs` + `app/theme.rs`, `design.rs`, `i18n.rs` | **17 476** | **58 %** |
 | **Engine** | `engine.rs`, `hls.rs`, `transfer.rs` | 5 778 | 19 % |
 | **Infrastructure** | `model.rs`, `cli.rs`, `update.rs`, `inbox.rs`, `power.rs`, `sound.rs`, `toast.rs`, `thumbs.rs`, `logo.rs` | 3 847 | 13 % |
-| **Integration** | `ws.rs`, `api.rs`, `ipc.rs`, `native_host.rs`, `tools.rs`, `torrent.rs`, `media_merge.rs` | 2 800 | 9 % |
+| **Integration** | `api.rs`, `ipc.rs`, `native_host.rs`, `tools.rs`, `torrent.rs`, `media_merge.rs` | 2 350 | 8 % |
 | Binary entry points | `main.rs`, `bin/make-icons.rs`, `installer/` | ~1 600 | 4 % |
 
 The single fact that decides everything: **`app.rs` is 15 458 lines and it calls the engine
@@ -51,7 +51,7 @@ cannot be tested without the window's types.
 | `media_merge.rs` | 189 | DASH pair → ffmpeg, 5 tests |
 | `native_host.rs` | 425 | stdio native messaging, 8 MiB cap, 1 test |
 | `api.rs` | 446 | token + CORS‑scoped HTTP API, 6 tests |
-| `ws.rs` / `ipc.rs` | 1 002 | loopback, origin gate, single‑instance, 8 tests |
+| `ipc.rs` | 553 | loopback, single‑instance, 8 tests |
 | `design.rs` | 1 150 | design tokens, 14 tests |
 | `i18n.rs` | 674 | 4 locales, 3 tests + coverage test |
 
@@ -62,7 +62,7 @@ None of this needs replacing. It needs **moving into crates** with the same code
 ```
 main.rs ─┬─> app.rs ──> engine.rs ──> model.rs
          │      │  └──> hls.rs, media_merge.rs, tools.rs, torrent.rs
-         │      └──> design.rs, i18n.rs, ws.rs, api.rs, ipc.rs, native_host.rs
+         │      └──> design.rs, i18n.rs, api.rs, ipc.rs, native_host.rs
          └─> cli.rs ──> api.rs, model.rs
 ```
 
@@ -143,7 +143,7 @@ Legend: ✅ present and tested · ⚠️ present, weak/partial · ❌ absent · 
 | Browser capture (MV3+MV2) | ✅ shared source | ✅ TS shared | KEEP FlowGet |
 | Native messaging | ✅ 8 MiB cap | ✅ token | KEEP FlowGet, adopt Prism's **bearer token on loopback** |
 | Local HTTP API | ✅ token + CORS | ✅ axum + bearer | KEEP FlowGet |
-| WebSocket | ✅ opt‑in `--ws` + origin gate | ❌ (HTTP only) | KEEP FlowGet |
+| WebSocket | removed (it was opt-in and nothing used it) | ❌ (HTTP only) | — |
 | Installer (Windows, silent, uninstall) | ✅ 1 020 lines | packaging scripts | KEEP FlowGet |
 | Tray, sounds, toasts, i18n | ✅ 4 locales | ✅ (React) | KEEP FlowGet |
 | CLI | ✅ | ❌ | KEEP FlowGet |
@@ -282,7 +282,7 @@ for your call.
 | `design.rs` | 1 150 | **MOVE** | `app-ui-design` (no logic) |
 | `i18n.rs` | 674 | **KEEP** | `app/i18n` |
 | `api.rs` | 446 | **KEEP** | `flowget-api` (server) + `flowget-api` (contract) |
-| `ws.rs` | 449 | **KEEP** | `flowget-integrations/bridge` |
+| ~~`ws.rs`~~ | ~~449~~ | **removed** (opt-in, no user) | — |
 | `ipc.rs` | 553 | **REFACTOR** | `flowget-integrations/bridge` (one transport) |
 | `native_host.rs` | 425 | **KEEP** | `flowget-integrations/host` |
 | `tools.rs` | 616 | **KEEP** | `flowget-integrations/tools` |
@@ -304,7 +304,7 @@ No **REMOVE** without your approval, and nothing is deleted in this phase.
 | Finding | Where | Severity | Plan |
 |---|---|---|---|
 | **Downloads start without approval** | §5 | **High (your complaint)** | `PendingApproval` + `auto_start=false` for captures |
-| ~~WS has no auth~~ | `ws.rs` is opt‑in and origin‑gated | ok | — (verified) |
+| ~~WS has no auth~~ | the WebSocket is gone: nothing listens on 1002 | ok | — (verified) |
 | HTTP API token constant‑time? | `api.rs:300` compares `==` | low | crypto compare in `flowget-security` |
 | Token file permissions | `bridge.token` written with default ACL | medium | user‑only ACL on Windows |
 | Redirects may carry `Authorization` cross‑origin | `engine.rs` strips Cookie on redirect, not Auth | **medium** | policy in `flowget-security` (same‑host only) |

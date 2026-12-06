@@ -226,7 +226,6 @@ a script / the app --- CLI ---------------> flowget add <url>
 |---|---|---|
 | Native messaging host | `127.0.0.1:1003` | fixed local port; the app answers the extension |
 | Local HTTP API | `127.0.0.1:1004` | JSON, **token required** (`X-FlowGet-Token`) |
-| Optional WebSocket | `127.0.0.1:1002` | only with `--ws`; Origin allowlist, 16 connections |
 
 The app is the only writer of the download list (`state.json`, atomic saves). The engine is
 split per connection (threads, no async runtime), and the UI thread owns the state: a finished
@@ -277,7 +276,7 @@ and the app takes it on its next start.
 | `src/design.rs` | the design layer: Prism's palette (six accents and their ink), the motion scale, the spectrum of the pieces, the glass rim, the sparkline |
 | `src/sound.rs` | the thirteen chimes of Prism, embedded and played by Windows (`assets/sounds/`) |
 | `src/power.rs` | sleep, shutdown and lock, the three calls of the post-action |
-| `src/native_host.rs`, `src/inbox.rs`, `src/ws.rs` | the browser bridge (host, inbox, optional WebSocket) |
+| `src/native_host.rs`, `src/inbox.rs` | the browser bridge (host, inbox) |
 | `src/api.rs`, `src/cli.rs` | the local HTTP API and the command line |
 | `src/media_merge.rs`, `src/torrent.rs` | ffmpeg merge and torrent handoff |
 | `src/tools.rs` | the external tools: where yt-dlp/ffmpeg are found, their version, the install of the official build, `yt-dlp -J` for the grabber |

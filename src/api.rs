@@ -1,9 +1,10 @@
 //! A small HTTP API on the loopback interface.
 //!
-//! The desktop app already listens for the browser (a WebSocket on 1002 and a
-//! local socket on 1003). This API is a third door: it lets anything on the
-//! same machine — a script, a VPS with a tunnel, another program — drive the
-//! app without a browser and without the window being open.
+//! The desktop app already listens for the browser (a local socket on 1003,
+//! where the native messaging host forwards the commands). This API is a
+//! second door: it lets anything on the same machine — a script, a VPS with a
+//! tunnel, another program — drive the app without a browser and without the
+//! window being open.
 //!
 //! It is the way to add a download from a command line on a server:
 //!
@@ -21,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-/// The port of the API (the extension uses 1002, the native host 1003).
+/// The port of the API (the native host uses 1003).
 pub const API_PORT: u16 = 1004;
 
 /// The longest request the API accepts.

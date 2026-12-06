@@ -52,7 +52,7 @@ Automated checks in this repo: `cargo fmt --check`, `cargo clippy`, `cargo build
 
 ## 4. CLI and local HTTP API (app running)
 
-Ports: native IPC `1003`, HTTP API `1004` (`127.0.0.1`); the WebSocket `1002` only with `--ws`.
+Ports: native IPC `1003`, HTTP API `1004` (both `127.0.0.1`).
 
 - [ ] CLI:
   ```powershell

@@ -1167,14 +1167,6 @@ pub struct FlowGetApp {
     ipc_rx: Receiver<crate::ipc::IpcRequest>,
     /// The requests of the local API (the command line and the scripts).
     api_rx: Receiver<crate::api::ApiRequest>,
-    /// The WebSocket connections of the extension (the way the browser integration
-    /// module talks to its app).
-    ws_hub: Option<crate::ws::Hub>,
-    /// When the status was pushed to the extension the last time.
-    last_status_push: Instant,
-    /// The downloads (by id) that were already announced to the extension.
-    /// Bounded by the list size: ids are dropped when rows are removed.
-    announced: std::collections::HashSet<u64>,
     /// The mark of the app, drawn once and used in the window.
     logo: egui::TextureHandle,
     /// The small pictures of the image files.
@@ -1304,7 +1296,6 @@ impl FlowGetApp {
         sniff_media_url: Option<String>,
         ipc_rx: Receiver<crate::ipc::IpcRequest>,
         api_rx: Receiver<crate::api::ApiRequest>,
-        ws_hub: Option<crate::ws::Hub>,
         // A theme asked for on the command line (`--theme dark`), used by the
         // screenshots. It wins over the stored preference for this run.
         theme_override: Option<Theme>,
@@ -1536,9 +1527,6 @@ impl FlowGetApp {
             hidden_to_tray: false,
             ipc_rx,
             api_rx,
-            ws_hub,
-            last_status_push: Instant::now() - Duration::from_secs(2),
-            announced: std::collections::HashSet::new(),
             logo: cc.egui_ctx.load_texture(
                 "flowget-logo",
                 logo_image(64),
@@ -2328,7 +2316,6 @@ impl FlowGetApp {
         let cutoff = now_seconds() - (self.prefs.history_days as i64) * 86400;
         let keep = self.prefs.keep_history;
         let mut changed = false;
-        let mut removed: Vec<u64> = Vec::new();
         self.rows.retain(|row| {
             let old_finished =
                 row.d.status == Status::Complete && !row.d.archived && row.d.added_at <= cutoff;
@@ -2341,7 +2328,6 @@ impl FlowGetApp {
                 // (archived flag is set in a second pass to keep this closure simple)
                 true
             } else {
-                removed.push(row.d.id);
                 false
             }
         });
@@ -2351,9 +2337,6 @@ impl FlowGetApp {
                     row.d.archived = true;
                 }
             }
-        }
-        for id in removed {
-            self.announced.remove(&id);
         }
         if changed {
             self.dirty = true;
@@ -2852,17 +2835,7 @@ impl FlowGetApp {
 
     fn remove_finished(&mut self) {
         let before = self.rows.len();
-        // Forget announcement bookkeeping for the removed ids.
-        let removed: Vec<u64> = self
-            .rows
-            .iter()
-            .filter(|r| r.d.status == Status::Complete)
-            .map(|r| r.d.id)
-            .collect();
         self.rows.retain(|r| r.d.status != Status::Complete);
-        for id in removed {
-            self.announced.remove(&id);
-        }
         let first = self.rows.first().map(|r| r.d.id);
         // The survivors are computed before anything is written: `retain` gives
         // a `&self` borrow that a `&mut self` call inside it would break.
@@ -8482,49 +8455,6 @@ impl FlowGetApp {
         }
     }
 
-    /// Tells the extension what the app is doing: how many downloads are
-    /// running and which one has just finished.
-    fn push_status_to_extension(&mut self) {
-        let Some(hub) = self.ws_hub.clone() else {
-            return;
-        };
-        if self.last_status_push.elapsed() < Duration::from_secs(1) {
-            return;
-        }
-        self.last_status_push = Instant::now();
-
-        let active = self
-            .rows
-            .iter()
-            .filter(|r| r.d.status == Status::Downloading)
-            .count();
-        let queued = self
-            .rows
-            .iter()
-            .filter(|r| r.d.status == Status::Queued)
-            .count();
-        // The last download that finished since the last push (keyed by id).
-        let completed = self
-            .rows
-            .iter()
-            .filter(|r| r.d.status == Status::Complete)
-            .max_by_key(|r| r.d.id)
-            .filter(|row| !self.announced.contains(&row.d.id));
-
-        let mut message = serde_json::json!({
-            "type": "status",
-            "active": active,
-            "queued": queued,
-            "total": self.rows.len(),
-        });
-        if let Some(row) = completed {
-            message["completed"] = serde_json::json!(row.d.filename);
-            self.announced.insert(row.d.id);
-        }
-        debug_assert!(self.announced.len() <= self.rows.len());
-        hub.broadcast(&message);
-    }
-
     /// The browser bridge settings. They live here in the app; the extension
     /// reads them from the app, so there is only one place to change them.
     fn draw_browser_dialog(&mut self, ctx: &egui::Context) {
@@ -12438,16 +12368,15 @@ impl FlowGetApp {
     }
 
     /// Asks the browser for the files it downloaded.
+    ///
+    /// It cannot: the v2 companion has no browser-history message (it was the
+    /// WebSocket of v1 that carried it), so the row says so instead of
+    /// pretending a request went out. `browser_history` is still understood
+    /// when it arrives through the native host (`handle_command`), which is
+    /// the door a future companion would use.
     fn ask_browser_for_history(&mut self) {
-        // The app asks the extension over the WebSocket: the browser is the
-        // only one that knows its own history.
-        let Some(hub) = self.ws_hub.clone() else {
-            self.transfer.note =
-                "The browser is not connected. Reload the extension and try again.".to_string();
-            return;
-        };
-        hub.broadcast(&serde_json::json!({ "type": "browser_history" }));
-        self.transfer.note = "The browser was asked for its downloads.".to_string();
+        self.transfer.note =
+            "The browser companion of this version cannot list its history.".to_string();
     }
 
     /// Brings the downloads of the browser back into the list.
@@ -12821,7 +12750,6 @@ impl FlowGetApp {
         self.apply_speed_limits();
         self.poll_refresh_probe();
         // The extension gets the state of the downloads pushed to it.
-        self.push_status_to_extension();
         // The three choices of the look (accent, motion, dark) are read by the
         // pure painters of `design`, so they are registered once a frame.
         self.sync_design();
