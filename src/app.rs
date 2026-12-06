@@ -13593,7 +13593,10 @@ fn capture_log_tail(count: usize) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Vec::new();
     };
-    let all: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+    let all: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
     let start = all.len().saturating_sub(count);
     all[start..].iter().map(|line| line.to_string()).collect()
 }

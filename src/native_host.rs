@@ -467,8 +467,14 @@ mod tests {
         });
         let waiting = json!({ "status": "ok", "pending": true, "filename": "movie.mkv" });
         let line = describe_command("download", &msg, &waiting);
-        assert!(line.contains("cdn.site.test"), "the site is in the line: {line}");
-        assert!(line.contains("movie.mkv"), "the file is in the line: {line}");
+        assert!(
+            line.contains("cdn.site.test"),
+            "the site is in the line: {line}"
+        );
+        assert!(
+            line.contains("movie.mkv"),
+            "the file is in the line: {line}"
+        );
         assert!(
             line.contains("waiting for approval"),
             "the decision is in the line: {line}"
