@@ -14,10 +14,13 @@ jobs:
       - name: check
         shell: bash
         run: |
+          set +e
           cargo check --all-targets --keep-going --message-format=short > errors.txt 2>&1
           echo "exit=$?"
           grep -E ": error" errors.txt | head -40
+          exit 0
       - name: upload
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: errors
