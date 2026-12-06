@@ -2,9 +2,9 @@ use crate::inbox;
 use crate::ipc;
 use crate::model;
 use serde_json::{json, Value};
-use std::io::{self, BufReader, BufWriter, Read, Write};
 #[cfg(test)]
 use std::io::Cursor;
+use std::io::{self, BufReader, BufWriter, Read, Write};
 
 /// Largest message the host accepts (Chrome allows 64 MiB, a request is tiny).
 const MAX_MESSAGE_BYTES: u32 = 8 * 1024 * 1024;
@@ -388,7 +388,7 @@ pub fn run_native_host() -> io::Result<()> {
                 "message": format!("the app did not answer: {error}"),
                 "action": action
             }),
-        }
+        },
     };
     log_command(&format!(
         "{action} -> {}",

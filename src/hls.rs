@@ -60,7 +60,11 @@ impl Playlist {
 
 /// True when the URL points at a playlist.
 pub fn is_playlist_url(url: &str) -> bool {
-    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
     path.ends_with(".m3u8") || path.ends_with(".m3u")
 }
 
@@ -216,7 +220,10 @@ mod tests {
                 "https://cdn.example.com/video/seg1.ts"
             ]
         );
-        assert!(playlist.segments.iter().all(|segment| segment.key.is_none()));
+        assert!(playlist
+            .segments
+            .iter()
+            .all(|segment| segment.key.is_none()));
         assert!((playlist.duration - 18.018).abs() < 0.001);
     }
 
@@ -243,8 +250,8 @@ mod tests {
             Some(SegmentKey::Aes128 {
                 key_uri: "https://cdn.example.com/v/key.bin".to_string(),
                 iv: Some([
-                    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
-                    0x0e, 0x0f
+                    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+                    0x0d, 0x0e, 0x0f
                 ]),
             })
         );
@@ -265,7 +272,8 @@ mod tests {
 
     #[test]
     fn byte_ranges_and_the_init_segment_are_seen() {
-        let text = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-BYTERANGE:1000@0\n#EXTINF:4,\nmain.mp4\n";
+        let text =
+            "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-BYTERANGE:1000@0\n#EXTINF:4,\nmain.mp4\n";
         let playlist = parse(text, "https://cdn.example.com/f/index.m3u8");
         assert!(playlist.byte_ranges);
         assert_eq!(

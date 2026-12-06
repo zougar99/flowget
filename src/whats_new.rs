@@ -64,9 +64,15 @@ mod tests {
 
     #[test]
     fn a_new_version_has_a_sheet_and_an_old_one_does_not() {
-        assert_eq!(notes_for("0.6.0", "0.5.0").map(|r| r.version), Some("0.6.0"));
+        assert_eq!(
+            notes_for("0.6.0", "0.5.0").map(|r| r.version),
+            Some("0.6.0")
+        );
         assert!(notes_for("0.6.0", "0.6.0").is_none());
-        assert!(notes_for("0.5.0", "0.6.0").is_none(), "a downgrade is quiet");
+        assert!(
+            notes_for("0.5.0", "0.6.0").is_none(),
+            "a downgrade is quiet"
+        );
     }
 
     #[test]
@@ -95,7 +101,11 @@ mod tests {
     #[test]
     fn every_release_has_notes_and_a_readable_version() {
         for release in RELEASES {
-            assert!(Version::parse(release.version).is_some(), "{}", release.version);
+            assert!(
+                Version::parse(release.version).is_some(),
+                "{}",
+                release.version
+            );
             assert!(!release.notes.is_empty(), "{}", release.version);
             assert!(
                 release.notes.iter().all(|note| note.len() > 12),

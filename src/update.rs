@@ -17,8 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The endpoint used by default (the latest release of this project).
-pub const DEFAULT_CHECK_URL: &str =
-    "https://api.github.com/repos/zougar99/flowget/releases/latest";
+pub const DEFAULT_CHECK_URL: &str = "https://api.github.com/repos/zougar99/flowget/releases/latest";
 
 /// The settings of the update check, stored in `Prefs`.
 #[derive(Clone, Serialize, Deserialize)]

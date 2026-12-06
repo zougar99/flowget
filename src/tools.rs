@@ -201,7 +201,10 @@ pub fn ytdlp_args(url: &str, folder: &Path, ffmpeg: Option<&Path>) -> Vec<String
         "-f".to_string(),
         "bv*+ba/b".to_string(),
         "-o".to_string(),
-        folder.join("%(title).180B [%(id)s].%(ext)s").to_string_lossy().to_string(),
+        folder
+            .join("%(title).180B [%(id)s].%(ext)s")
+            .to_string_lossy()
+            .to_string(),
     ];
     if let Some(ffmpeg) = ffmpeg {
         // yt-dlp calls `ffmpeg` from `PATH` unless told otherwise.
@@ -276,8 +279,7 @@ pub fn install(
     let target_dir = tool_dir();
     let staging = download_staging(tool);
     let _ = fs::remove_dir_all(&staging);
-    fs::create_dir_all(&staging)
-        .map_err(|e| format!("The tool folder cannot be created: {e}"))?;
+    fs::create_dir_all(&staging).map_err(|e| format!("The tool folder cannot be created: {e}"))?;
     let url = download_url(tool);
     let name = if tool.is_single_file() {
         tool.program().to_string()
@@ -374,11 +376,7 @@ fn headers_of(format: &serde_json::Value) -> Vec<(String, String)> {
     const WANTED: [&str; 4] = ["User-Agent", "Referer", "Origin", "Accept-Language"];
     map.iter()
         .filter(|(name, _)| WANTED.iter().any(|w| w.eq_ignore_ascii_case(name)))
-        .filter_map(|(name, value)| {
-            value
-                .as_str()
-                .map(|text| (name.clone(), text.to_string()))
-        })
+        .filter_map(|(name, value)| value.as_str().map(|text| (name.clone(), text.to_string())))
         .collect()
 }
 
@@ -397,14 +395,12 @@ pub fn read_media(
         .arg("--no-warnings")
         .arg(url);
     if let Some(ffmpeg) = &ffmpeg {
-        command
-            .arg("--ffmpeg-location")
-            .arg(
-                ffmpeg
-                    .parent()
-                    .map(|dir| dir.to_string_lossy().to_string())
-                    .unwrap_or_else(|| ffmpeg.to_string_lossy().to_string()),
-            );
+        command.arg("--ffmpeg-location").arg(
+            ffmpeg
+                .parent()
+                .map(|dir| dir.to_string_lossy().to_string())
+                .unwrap_or_else(|| ffmpeg.to_string_lossy().to_string()),
+        );
     }
     let output = command
         .output()
@@ -471,7 +467,10 @@ pub fn read_media(
         }
         // One row per resolution: the best URL of that height wins (the list
         // is walked from the best format down).
-        if items.iter().any(|item| item.name.starts_with(&format!("{title} {label}"))) {
+        if items
+            .iter()
+            .any(|item| item.name.starts_with(&format!("{title} {label}")))
+        {
             continue;
         }
         items.push(crate::engine::GrabLink {
@@ -530,8 +529,12 @@ mod tests {
             }
         });
         let headers = headers_of(&format);
-        assert!(headers.iter().any(|(n, v)| n == "Referer" && v == "https://www.youtube.com/"));
-        assert!(headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("user-agent")));
+        assert!(headers
+            .iter()
+            .any(|(n, v)| n == "Referer" && v == "https://www.youtube.com/"));
+        assert!(headers
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("user-agent")));
         // What belongs to yt-dlp stays with yt-dlp.
         assert!(!headers.iter().any(|(n, _)| n == "Cookie"));
         assert!(!headers.iter().any(|(n, _)| n == "Accept-Encoding"));

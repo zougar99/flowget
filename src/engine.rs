@@ -408,10 +408,7 @@ impl TaskRuntime {
     }
 
     pub fn snapshot(&self) -> LiveProgress {
-        self.progress
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.progress.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     pub fn request_pause(&self) {
@@ -646,10 +643,7 @@ fn redirect_target(response: &ureq::Response, current: &str) -> Option<String> {
     resolve_url(&origin_of(current), current, location)
 }
 
-pub fn spawn(
-    task: Download,
-    options: EngineOptions,
-) -> (Arc<TaskRuntime>, thread::JoinHandle<()>) {
+pub fn spawn(task: Download, options: EngineOptions) -> (Arc<TaskRuntime>, thread::JoinHandle<()>) {
     let rt = Arc::new(TaskRuntime::new(options.clone()));
     let worker_rt = rt.clone();
     let handle = thread::spawn(move || {
@@ -717,7 +711,10 @@ fn same_file_version(probe: &RangeProbe, meta: &PartMeta) -> bool {
             return false;
         }
     }
-    if let (Some(old), Some(new)) = (meta.last_modified.as_deref(), probe.last_modified.as_deref()) {
+    if let (Some(old), Some(new)) = (
+        meta.last_modified.as_deref(),
+        probe.last_modified.as_deref(),
+    ) {
         if old != new {
             return false;
         }
@@ -975,8 +972,7 @@ fn next_piece(plan: &Plan, target: &Path) -> Option<PieceJob> {
         .iter()
         .map(|index| {
             (
-                plan.len(*index)
-                    .saturating_sub(part_len(target, *index)),
+                plan.len(*index).saturating_sub(part_len(target, *index)),
                 *index,
             )
         })
@@ -1041,7 +1037,11 @@ fn split_ranges(total: u64, connections: usize) -> Vec<SegRange> {
     let mut ranges = Vec::new();
     let mut start = 0u64;
     for index in 0..count {
-        let end = if index + 1 == count { total } else { start + chunk };
+        let end = if index + 1 == count {
+            total
+        } else {
+            start + chunk
+        };
         if end > start {
             ranges.push(SegRange {
                 start,
@@ -1071,7 +1071,10 @@ pub fn parse_http_date(value: &str) -> Option<i64> {
     let value = value.trim();
     // Drop the day name ("Wed, "): it is not needed and its abbreviation is
     // not stable in every server.
-    let rest = value.split_once(',').map(|(_, r)| r.trim()).unwrap_or(value);
+    let rest = value
+        .split_once(',')
+        .map(|(_, r)| r.trim())
+        .unwrap_or(value);
     let mut parts = rest.split_whitespace();
     let day: u32 = parts.next()?.parse().ok()?;
     let month = match parts.next()? {
@@ -1259,11 +1262,7 @@ fn fetch_message(error: FetchError, prefix: &str) -> String {
     }
 }
 
-pub fn probe(
-    url: &str,
-    referrer: &str,
-    profile: &RequestProfile,
-) -> Result<Probe, String> {
+pub fn probe(url: &str, referrer: &str, profile: &RequestProfile) -> Result<Probe, String> {
     let agent = build_agent_manual(NO_PROGRESS_TIMEOUT_SECS, profile);
     let response = fetch_following(&agent, url, referrer, profile, Some("bytes=0-0"))
         .map_err(|error| fetch_message(error, "Could not reach the server"))?;
@@ -1459,8 +1458,7 @@ fn run_once(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
                     // and its digest are kept for the end of the download
                     // (`--remote-time` and the `Digest` check of aria2).
                     announce_headers(rt, &probe);
-                    let ranges_refused =
-                        run_segmented(task.clone(), rt, wanted, ranges, options);
+                    let ranges_refused = run_segmented(task.clone(), rt, wanted, ranges, options);
                     fall_back_to_single(task, rt, options, &path, ranges_refused);
                     return;
                 }
@@ -1638,36 +1636,34 @@ fn run_hls(task: Download, rt: &Arc<TaskRuntime>, options: EngineOptions) {
             // Every worker owns a copy: the request profile is small and the
             // closure is `move`.
             let profile = options.profile.clone();
-            scope.spawn(move || {
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    if index >= total_segments {
-                        break;
+            scope.spawn(move || loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                if index >= total_segments {
+                    break;
+                }
+                if rt.cancel.load(Ordering::Relaxed) || rt.pause.load(Ordering::Relaxed) {
+                    break;
+                }
+                let part = part_path(target, index);
+                match download_hls_segment(
+                    &agent,
+                    &segments[index],
+                    &part,
+                    rt,
+                    referrer,
+                    &profile,
+                    &keys,
+                ) {
+                    Ok(size) => {
+                        downloaded.fetch_add(size, Ordering::Relaxed);
                     }
-                    if rt.cancel.load(Ordering::Relaxed) || rt.pause.load(Ordering::Relaxed) {
+                    Err(message) => {
+                        let _ = fs::remove_file(&part);
+                        let mut slot = failure.lock().unwrap_or_else(|e| e.into_inner());
+                        if slot.is_none() {
+                            *slot = Some(message);
+                        }
                         break;
-                    }
-                    let part = part_path(target, index);
-                    match download_hls_segment(
-                        &agent,
-                        &segments[index],
-                        &part,
-                        rt,
-                        referrer,
-                        &profile,
-                        &keys,
-                    ) {
-                        Ok(size) => {
-                            downloaded.fetch_add(size, Ordering::Relaxed);
-                        }
-                        Err(message) => {
-                            let _ = fs::remove_file(&part);
-                            let mut slot = failure.lock().unwrap_or_else(|e| e.into_inner());
-                            if slot.is_none() {
-                                *slot = Some(message);
-                            }
-                            break;
-                        }
                     }
                 }
             });
@@ -1781,7 +1777,9 @@ fn download_hls_segment(
             Err(err) => return Err(format!("A segment could not be read: {err}")),
         };
         if body.len() + read > 64 * 1024 * 1024 {
-            return Err("A segment is larger than 64 MB: the playlist is not a stream.".to_string());
+            return Err(
+                "A segment is larger than 64 MB: the playlist is not a stream.".to_string(),
+            );
         }
         body.extend_from_slice(&buffer[..read]);
         // The speed limit of the app applies to the stream as well.
@@ -1859,11 +1857,7 @@ fn decrypt_segment(data: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Result<Vec<u8>
         .map_err(|_| "The segment could not be decrypted with its AES-128 key.".to_string())
 }
 
-fn probe_ranges(
-    url: &str,
-    referrer: &str,
-    profile: &RequestProfile,
-) -> Result<RangeProbe, String> {
+fn probe_ranges(url: &str, referrer: &str, profile: &RequestProfile) -> Result<RangeProbe, String> {
     let agent = build_agent_manual(NO_PROGRESS_TIMEOUT_SECS, profile);
     let response = fetch_following(&agent, url, referrer, profile, Some("bytes=0-0"))
         .map_err(|error| fetch_message(error, "Could not reach the server"))?;
@@ -1880,7 +1874,9 @@ fn probe_ranges(
             .unwrap_or(0)
     };
     let etag = response.header("ETag").map(|v| v.trim().to_string());
-    let last_modified = response.header("Last-Modified").map(|v| v.trim().to_string());
+    let last_modified = response
+        .header("Last-Modified")
+        .map(|v| v.trim().to_string());
     let remote_modified = last_modified.as_deref().and_then(parse_http_date);
     let digest_sha256 = response.header("Digest").and_then(parse_digest_sha256);
     let _ = response
@@ -1962,8 +1958,7 @@ fn run_segmented(
                 let Some(piece) = next_piece(&plan, &target) else {
                     return Ok(());
                 };
-                if worker_rt.cancel.load(Ordering::SeqCst)
-                    || worker_rt.pause.load(Ordering::SeqCst)
+                if worker_rt.cancel.load(Ordering::SeqCst) || worker_rt.pause.load(Ordering::SeqCst)
                 {
                     return Ok(());
                 }
@@ -2316,9 +2311,7 @@ fn download_segment(
                 }
             }
             Err(FetchError::Status {
-                code,
-                retry_after,
-                ..
+                code, retry_after, ..
             }) => {
                 // A server that refuses the burst of connections is telling
                 // us how many it wants: the number is remembered for the
@@ -2387,8 +2380,7 @@ pub fn sha256_file(path: &Path) -> Option<String> {
 /// deflate). The names inside the archive that try to go out of the folder
 /// are ignored, so a bad archive cannot write outside.
 pub fn extract_archive(archive: &Path, target: &Path) -> Result<(), String> {
-    let file = File::open(archive)
-        .map_err(|e| format!("The archive cannot be opened: {e}"))?;
+    let file = File::open(archive).map_err(|e| format!("The archive cannot be opened: {e}"))?;
     let mut zip = zip::ZipArchive::new(file)
         .map_err(|e| format!("This file is not an archive that can be opened: {e}"))?;
     fs::create_dir_all(target)
@@ -2404,15 +2396,13 @@ pub fn extract_archive(archive: &Path, target: &Path) -> Result<(), String> {
         };
         let out_path = target.join(&name);
         if entry.is_dir() {
-            fs::create_dir_all(&out_path).map_err(|e| {
-                format!("The folder {} cannot be created: {e}", name.display())
-            })?;
+            fs::create_dir_all(&out_path)
+                .map_err(|e| format!("The folder {} cannot be created: {e}", name.display()))?;
             continue;
         }
         if let Some(parent) = out_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| {
-                format!("The folder {} cannot be created: {e}", parent.display())
-            })?;
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("The folder {} cannot be created: {e}", parent.display()))?;
         }
         let mut out = File::create(&out_path)
             .map_err(|e| format!("The file {} cannot be created: {e}", name.display()))?;
@@ -2454,7 +2444,8 @@ fn merge_parts_hashed(
     use sha2::{Digest, Sha256};
     let temp = sidecar(target, ".flowget-merge");
     let _ = fs::remove_file(&temp);
-    let mut output = File::create(&temp).map_err(|e| format!("Cannot build the final file: {e}"))?;
+    let mut output =
+        File::create(&temp).map_err(|e| format!("Cannot build the final file: {e}"))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1024 * 1024];
     let mut built = 0u64;
@@ -2623,9 +2614,7 @@ fn run_single(task: Download, rt: &Arc<TaskRuntime>, options: &EngineOptions) {
     // download sees: the date of the server and the digest it announces are
     // kept here, the way `announce_headers` does it for the probe.
     {
-        let remote = response
-            .header("Last-Modified")
-            .and_then(parse_http_date);
+        let remote = response.header("Last-Modified").and_then(parse_http_date);
         let digest = response.header("Digest").and_then(parse_digest_sha256);
         update_live(rt, |p| {
             if remote.is_some() {
@@ -2942,12 +2931,12 @@ pub struct MediaStream {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MediaStreamType {
-    M3u8,      // HLS stream
-    Mpd,       // DASH stream
-    Mp4,       // Direct MP4
-    Webm,      // Direct WebM
-    Mp3,       // Direct MP3
-    Other,     // Other stream type
+    M3u8,  // HLS stream
+    Mpd,   // DASH stream
+    Mp4,   // Direct MP4
+    Webm,  // Direct WebM
+    Mp3,   // Direct MP3
+    Other, // Other stream type
 }
 
 impl MediaStreamType {
@@ -2964,7 +2953,10 @@ impl MediaStreamType {
 
     pub fn category(&self) -> Category {
         match self {
-            MediaStreamType::M3u8 | MediaStreamType::Mpd | MediaStreamType::Mp4 | MediaStreamType::Webm => Category::Video,
+            MediaStreamType::M3u8
+            | MediaStreamType::Mpd
+            | MediaStreamType::Mp4
+            | MediaStreamType::Webm => Category::Video,
             MediaStreamType::Mp3 => Category::Music,
             MediaStreamType::Other => Category::Other,
         }
@@ -2974,7 +2966,11 @@ impl MediaStreamType {
 /// The media type of a URL that points straight at a media file (a stream
 /// playlist, a video or an audio file).
 pub fn direct_media_type(url: &str) -> Option<MediaStreamType> {
-    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
     let extension = path.rsplit('.').next().unwrap_or("");
     match extension {
         "m3u8" | "m3u" => Some(MediaStreamType::M3u8),
@@ -3003,7 +2999,10 @@ pub fn scan_media_streams(page_url: &str) -> Result<Vec<MediaStream>, String> {
     let response = agent.get(page_url).call().map_err(|e| match e {
         ureq::Error::Status(code, _) => format!("The page answered with an error ({code})."),
         ureq::Error::Transport(t) => {
-            format!("Could not open the page: {}", friendly_transport(&t.to_string()))
+            format!(
+                "Could not open the page: {}",
+                friendly_transport(&t.to_string())
+            )
         }
     })?;
 
@@ -3022,15 +3021,50 @@ pub fn scan_media_streams(page_url: &str) -> Result<Vec<MediaStream>, String> {
     let title = extract_title(&html).unwrap_or_else(|| "Media".to_string());
 
     // 1. Look for m3u8 (HLS) streams
-    found.extend(find_streams(&html, &base, &title, &mut seen, MediaStreamType::M3u8, &[".m3u8"]));
+    found.extend(find_streams(
+        &html,
+        &base,
+        &title,
+        &mut seen,
+        MediaStreamType::M3u8,
+        &[".m3u8"],
+    ));
 
     // 2. Look for mpd (DASH) streams
-    found.extend(find_streams(&html, &base, &title, &mut seen, MediaStreamType::Mpd, &[".mpd"]));
+    found.extend(find_streams(
+        &html,
+        &base,
+        &title,
+        &mut seen,
+        MediaStreamType::Mpd,
+        &[".mpd"],
+    ));
 
     // 3. Look for direct video files
-    found.extend(find_streams(&html, &base, &title, &mut seen, MediaStreamType::Mp4, &[".mp4", ".m4v"]));
-    found.extend(find_streams(&html, &base, &title, &mut seen, MediaStreamType::Webm, &[".webm"]));
-    found.extend(find_streams(&html, &base, &title, &mut seen, MediaStreamType::Mp3, &[".mp3", ".m4a", ".aac"]));
+    found.extend(find_streams(
+        &html,
+        &base,
+        &title,
+        &mut seen,
+        MediaStreamType::Mp4,
+        &[".mp4", ".m4v"],
+    ));
+    found.extend(find_streams(
+        &html,
+        &base,
+        &title,
+        &mut seen,
+        MediaStreamType::Webm,
+        &[".webm"],
+    ));
+    found.extend(find_streams(
+        &html,
+        &base,
+        &title,
+        &mut seen,
+        MediaStreamType::Mp3,
+        &[".mp3", ".m4a", ".aac"],
+    ));
 
     // 4. Look for common video embed patterns (YouTube, Vimeo, etc.)
     found.extend(detect_embedded_players(&html, &base, &title, &mut seen));
@@ -3039,7 +3073,9 @@ pub fn scan_media_streams(page_url: &str) -> Result<Vec<MediaStream>, String> {
     found.extend(extract_media_from_json_ld(&html, &base, &title, &mut seen));
 
     // 6. Look for common streaming patterns in scripts
-    found.extend(extract_streams_from_scripts(&html, &base, &title, &mut seen));
+    found.extend(extract_streams_from_scripts(
+        &html, &base, &title, &mut seen,
+    ));
 
     found.sort_by(|a, b| {
         // Sort by type priority: m3u8/mpd first (adaptive), then direct files
@@ -3127,7 +3163,11 @@ fn find_streams(
 
                 found.push(MediaStream {
                     url,
-                    title: format!("{} ({})", title, quality.as_deref().unwrap_or(stream_type.label())),
+                    title: format!(
+                        "{} ({})",
+                        title,
+                        quality.as_deref().unwrap_or(stream_type.label())
+                    ),
                     stream_type: stream_type.clone(),
                     quality,
                     selected: true,
@@ -3194,9 +3234,19 @@ fn resolve_media_url(base: &str, link: &str) -> Option<String> {
 fn extract_quality(url: &str) -> Option<String> {
     // Look for quality indicators in URL
     let patterns = [
-        ("1080", "1080p"), ("720", "720p"), ("480", "480p"), ("360", "360p"), ("2160", "4K"),
-        ("1920", "1080p"), ("1280", "720p"), ("854", "480p"), ("640", "360p"),
-        ("_hd", "HD"), ("_sd", "SD"), ("_fhd", "Full HD"), ("_uhd", "4K"),
+        ("1080", "1080p"),
+        ("720", "720p"),
+        ("480", "480p"),
+        ("360", "360p"),
+        ("2160", "4K"),
+        ("1920", "1080p"),
+        ("1280", "720p"),
+        ("854", "480p"),
+        ("640", "360p"),
+        ("_hd", "HD"),
+        ("_sd", "SD"),
+        ("_fhd", "Full HD"),
+        ("_uhd", "4K"),
     ];
     let lower = url.to_ascii_lowercase();
     for (pat, label) in patterns {
@@ -3352,7 +3402,9 @@ fn extract_iframe_srcs(html: &str) -> Vec<String> {
         if found.len() >= 20 {
             break;
         }
-        let end_tag = lower[abs_pos..].find("</iframe>").unwrap_or(lower.len() - abs_pos);
+        let end_tag = lower[abs_pos..]
+            .find("</iframe>")
+            .unwrap_or(lower.len() - abs_pos);
         let iframe_html = &html[abs_pos..abs_pos + end_tag];
 
         if let Some(src_pos) = iframe_html.to_ascii_lowercase().find("src=") {
@@ -3411,14 +3463,21 @@ fn parse_json_ld_media(
         }
     } else if let Some(obj) = json.as_object() {
         let type_str = obj.get("@type").and_then(|v| v.as_str()).unwrap_or("");
-        if type_str.contains("VideoObject") || type_str.contains("AudioObject") || type_str.contains("MediaObject") {
+        if type_str.contains("VideoObject")
+            || type_str.contains("AudioObject")
+            || type_str.contains("MediaObject")
+        {
             if let Some(content_url) = obj.get("contentUrl").and_then(|v| v.as_str()) {
                 if let Some(url) = resolve_media_url(base, content_url) {
                     if seen.insert(url.clone()) {
                         found.push(MediaStream {
                             url,
                             title: title.to_string(),
-                            stream_type: if type_str.contains("Audio") { MediaStreamType::Mp3 } else { MediaStreamType::Mp4 },
+                            stream_type: if type_str.contains("Audio") {
+                                MediaStreamType::Mp3
+                            } else {
+                                MediaStreamType::Mp4
+                            },
                             quality: None,
                             selected: true,
                         });
@@ -3512,7 +3571,11 @@ fn find_streams_in_js(
                 let quality = extract_quality(&url);
                 found.push(MediaStream {
                     url,
-                    title: format!("{} ({})", title, quality.as_deref().unwrap_or(stream_type.label())),
+                    title: format!(
+                        "{} ({})",
+                        title,
+                        quality.as_deref().unwrap_or(stream_type.label())
+                    ),
                     stream_type: stream_type.clone(),
                     quality,
                     selected: true,
@@ -3579,7 +3642,10 @@ pub fn scan_links(page_url: &str, filter: GrabFilter) -> Result<Vec<GrabLink>, S
     let response = agent.get(page_url).call().map_err(|e| match e {
         ureq::Error::Status(code, _) => format!("The page answered with an error ({code})."),
         ureq::Error::Transport(t) => {
-            format!("Could not open the page: {}", friendly_transport(&t.to_string()))
+            format!(
+                "Could not open the page: {}",
+                friendly_transport(&t.to_string())
+            )
         }
     })?;
 
@@ -3605,8 +3671,7 @@ pub fn scan_links(page_url: &str, filter: GrabFilter) -> Result<Vec<GrabLink>, S
             }
             let bytes = html.as_bytes();
             let mut i = pos;
-            while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t' || bytes[i] == b'\n')
-            {
+            while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t' || bytes[i] == b'\n') {
                 i += 1;
             }
             let quote = if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
@@ -3652,8 +3717,8 @@ pub fn scan_links(page_url: &str, filter: GrabFilter) -> Result<Vec<GrabLink>, S
                 name,
                 category,
                 selected: !dashed,
-            headers: Vec::new(),
-                });
+                headers: Vec::new(),
+            });
         }
     }
 
@@ -3922,7 +3987,10 @@ mod tests {
                 Some((start, end)) => respond(
                     stream,
                     "206 Partial Content",
-                    &[("Content-Range", format!("bytes {start}-{end}/{}", served.len()))],
+                    &[(
+                        "Content-Range",
+                        format!("bytes {start}-{end}/{}", served.len()),
+                    )],
                     &served[start..=end],
                 ),
                 None => respond(stream, "200 OK", &[], &served),
@@ -4042,7 +4110,9 @@ mod tests {
         let parts_before = plan.parts();
         let cut_head = parts_before
             .iter()
-            .find(|(start, end, part)| *start < tail.start && *end + 1 == tail.start && *part < ranges.len())
+            .find(|(start, end, part)| {
+                *start < tail.start && *end + 1 == tail.start && *part < ranges.len()
+            })
             .copied()
             .expect("the head of the cut");
         assert!(
@@ -4149,7 +4219,10 @@ mod tests {
                 Some((start, end)) => respond(
                     stream,
                     "206 Partial Content",
-                    &[("Content-Range", format!("bytes {start}-{end}/{}", served.len()))],
+                    &[(
+                        "Content-Range",
+                        format!("bytes {start}-{end}/{}", served.len()),
+                    )],
                     &served[start..=end],
                 ),
                 None => respond(stream, "200 OK", &[], &served),
@@ -4268,7 +4341,10 @@ mod tests {
                     stream,
                     "206 Partial Content",
                     &[
-                        ("Content-Range", format!("bytes {start}-{end}/{}", served.len())),
+                        (
+                            "Content-Range",
+                            format!("bytes {start}-{end}/{}", served.len()),
+                        ),
                         ("ETag", "\"v1\"".to_string()),
                     ],
                     &served[start..=end],
@@ -4321,7 +4397,10 @@ mod tests {
                 Some((start, end)) => respond(
                     stream,
                     "206 Partial Content",
-                    &[("Content-Range", format!("bytes {start}-{end}/{}", served.len()))],
+                    &[(
+                        "Content-Range",
+                        format!("bytes {start}-{end}/{}", served.len()),
+                    )],
                     &served[start..=end],
                 ),
                 None => respond(stream, "200 OK", &[], &served),
@@ -4369,7 +4448,10 @@ mod tests {
                     stream,
                     "206 Partial Content",
                     &[
-                        ("Content-Range", format!("bytes {start}-{end}/{}", body.len())),
+                        (
+                            "Content-Range",
+                            format!("bytes {start}-{end}/{}", body.len()),
+                        ),
                         ("ETag", etag),
                     ],
                     &body[start..=end],
@@ -4440,7 +4522,10 @@ mod tests {
                 Some((start, end)) => respond(
                     stream,
                     "206 Partial Content",
-                    &[("Content-Range", format!("bytes {start}-{end}/{}", served.len()))],
+                    &[(
+                        "Content-Range",
+                        format!("bytes {start}-{end}/{}", served.len()),
+                    )],
                     &served[start..=end],
                 ),
                 None => respond(stream, "200 OK", &[], &served),
@@ -4477,7 +4562,9 @@ mod tests {
 
     #[test]
     fn a_dash_manifest_is_recognised() {
-        assert!(is_dash_manifest("https://cdn.test/movie/manifest.mpd?token=1"));
+        assert!(is_dash_manifest(
+            "https://cdn.test/movie/manifest.mpd?token=1"
+        ));
         assert!(is_dash_manifest("https://cdn.test/MOVIE.MPD"));
         assert!(!is_dash_manifest("https://cdn.test/movie/index.m3u8"));
         assert!(!is_dash_manifest("https://cdn.test/movie/video.mp4"));
@@ -4635,7 +4722,9 @@ mod tests {
                         break;
                     }
                     let Ok(mut stream) = stream else { continue };
-                    let Ok(peek) = stream.try_clone() else { continue };
+                    let Ok(peek) = stream.try_clone() else {
+                        continue;
+                    };
                     let handler = handler.clone();
                     std::thread::spawn(move || {
                         let mut reader = BufReader::new(peek);
@@ -4742,10 +4831,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "flowget-{name}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("flowget-{name}-{}-{nanos}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         dir
     }
@@ -4836,7 +4923,10 @@ mod tests {
                 Some((start, end)) => respond(
                     stream,
                     "206 Partial Content",
-                    &[("Content-Range", format!("bytes {start}-{end}/{}", served.len()))],
+                    &[(
+                        "Content-Range",
+                        format!("bytes {start}-{end}/{}", served.len()),
+                    )],
                     &served[start..=end],
                 ),
                 None => respond(stream, "200 OK", &[], &served),
@@ -4870,13 +4960,16 @@ mod tests {
             let with_range = range_of(headers, served.len());
             // The first answers honour the range (the probe and the first
             // segments), then the edge behaves like a cache miss.
-            let honoured = with_range.is_some()
-                && ranged_for_server.fetch_add(1, Ordering::SeqCst) < 3;
+            let honoured =
+                with_range.is_some() && ranged_for_server.fetch_add(1, Ordering::SeqCst) < 3;
             match (with_range, honoured) {
                 (Some((start, end)), true) => respond(
                     stream,
                     "206 Partial Content",
-                    &[("Content-Range", format!("bytes {start}-{end}/{}", served.len()))],
+                    &[(
+                        "Content-Range",
+                        format!("bytes {start}-{end}/{}", served.len()),
+                    )],
                     &served[start..=end],
                 ),
                 _ => respond(stream, "200 OK", &[], &served),
@@ -4918,7 +5011,10 @@ mod tests {
                 respond(
                     stream,
                     "206 Partial Content",
-                    &[("Content-Range", format!("bytes {start}-{end}/{}", served.len()))],
+                    &[(
+                        "Content-Range",
+                        format!("bytes {start}-{end}/{}", served.len()),
+                    )],
                     &served[start..=end],
                 );
                 return;
@@ -4958,11 +5054,15 @@ mod tests {
         fs::write(part_path(&target, 0), &body[..170_000]).expect("piece 0");
         fs::write(part_path(&target, 1), &body[170_000..]).expect("piece 1");
         let parts = [(0u64, 169_999u64, 0usize), (170_000, 299_999, 1)];
-        let (built, hash) = merge_parts_hashed(&target, &parts, body.len() as u64)
-            .expect("the pieces are joined");
+        let (built, hash) =
+            merge_parts_hashed(&target, &parts, body.len() as u64).expect("the pieces are joined");
         assert_eq!(built, body.len() as u64);
         assert_eq!(fs::read(&target).expect("the file"), body);
-        assert_eq!(hash, sha256_of(&body), "the hash of the merge is the hash of the file");
+        assert_eq!(
+            hash,
+            sha256_of(&body),
+            "the hash of the merge is the hash of the file"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -4971,8 +5071,14 @@ mod tests {
         // `sha256("hello")`, as base64 (what RFC 3230 carries).
         let base64 = "LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=";
         let hex = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
-        assert_eq!(parse_digest_sha256(&format!("sha-256={base64}")).as_deref(), Some(hex));
-        assert_eq!(parse_digest_sha256(&format!("SHA-256={hex}")).as_deref(), Some(hex));
+        assert_eq!(
+            parse_digest_sha256(&format!("sha-256={base64}")).as_deref(),
+            Some(hex)
+        );
+        assert_eq!(
+            parse_digest_sha256(&format!("SHA-256={hex}")).as_deref(),
+            Some(hex)
+        );
         assert_eq!(
             parse_digest_sha256(&format!("md5=abc, sha-256=\"{base64}\"")).as_deref(),
             Some(hex)
@@ -4987,12 +5093,18 @@ mod tests {
     fn a_checksum_typed_by_the_user_is_normalized() {
         let hex = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
         assert_eq!(normalize_checksum(hex), hex);
-        assert_eq!(normalize_checksum(&format!("  {}  ", hex.to_uppercase())), hex);
+        assert_eq!(
+            normalize_checksum(&format!("  {}  ", hex.to_uppercase())),
+            hex
+        );
         assert_eq!(
             normalize_checksum("sha-256=LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ="),
             hex
         );
-        assert_eq!(normalize_checksum("LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ="), hex);
+        assert_eq!(
+            normalize_checksum("LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ="),
+            hex
+        );
         // What cannot be read is kept: the comparison fails and the user sees
         // why, instead of the check being dropped without a word.
         assert_eq!(

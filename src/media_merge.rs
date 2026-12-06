@@ -38,7 +38,11 @@ pub struct DashPair {
 }
 
 impl DashPair {
-    pub fn new(video: impl Into<PathBuf>, audio: impl Into<PathBuf>, output: impl Into<PathBuf>) -> Self {
+    pub fn new(
+        video: impl Into<PathBuf>,
+        audio: impl Into<PathBuf>,
+        output: impl Into<PathBuf>,
+    ) -> Self {
         Self {
             video: video.into(),
             audio: audio.into(),
@@ -90,10 +94,7 @@ impl DashPair {
         let program = ffmpeg_program(configured_ffmpeg);
         let mut last = String::new();
         for reencode in [false, true] {
-            match Command::new(&program)
-                .args(self.args(reencode))
-                .output()
-            {
+            match Command::new(&program).args(self.args(reencode)).output() {
                 Ok(out) if out.status.success() => return Ok(self.output.clone()),
                 Ok(out) => {
                     last = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -160,7 +161,10 @@ mod tests {
     #[test]
     fn the_ffmpeg_program_uses_path_when_unset() {
         assert_eq!(ffmpeg_program(""), "ffmpeg");
-        assert_eq!(ffmpeg_program("  C:\\ffmpeg\\ffmpeg.exe  "), "C:\\ffmpeg\\ffmpeg.exe");
+        assert_eq!(
+            ffmpeg_program("  C:\\ffmpeg\\ffmpeg.exe  "),
+            "C:\\ffmpeg\\ffmpeg.exe"
+        );
     }
 
     #[test]

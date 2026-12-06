@@ -30,7 +30,11 @@ pub fn recognise(url: &str) -> Option<Kind> {
         if path.ends_with(".torrent") {
             return Some(Kind::File);
         }
-    } else if lower.ends_with(".torrent") || Path::new(text).extension().is_some_and(|e| e.eq_ignore_ascii_case("torrent")) {
+    } else if lower.ends_with(".torrent")
+        || Path::new(text)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
+    {
         return Some(Kind::File);
     }
     None

@@ -3,8 +3,8 @@
 use flowget::{api, app, cli, ipc, native_host, ws};
 use serde_json::json;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The port the extension connects to (the browser integration module uses 1001;

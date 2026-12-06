@@ -68,7 +68,11 @@ pub(super) fn accent_text_color() -> Color32 {
 /// as one smooth ramp.
 pub(super) fn paint_accent_gradient(painter: &egui::Painter, rect: Rect, radius: f32) {
     let start = accent();
-    let end = design::mix(start, if dark_mode() { WHITE } else { Color32::BLACK }, 0.22);
+    let end = design::mix(
+        start,
+        if dark_mode() { WHITE } else { Color32::BLACK },
+        0.22,
+    );
     let middle = design::mix(start, end, 0.5);
     let half = rect.width() / 2.0;
     painter.rect_filled(
@@ -126,7 +130,10 @@ pub(super) fn describe_ago(elapsed: Duration) -> String {
         format!("{seconds} seconds ago")
     } else if seconds < 3600 {
         let minutes = seconds / 60;
-        format!("{minutes} minute{} ago", if minutes == 1 { "" } else { "s" })
+        format!(
+            "{minutes} minute{} ago",
+            if minutes == 1 { "" } else { "s" }
+        )
     } else {
         let hours = seconds / 3600;
         format!("{hours} hour{} ago", if hours == 1 { "" } else { "s" })

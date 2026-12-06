@@ -489,7 +489,9 @@ impl Locale {
             (Locale::Darija, "browser_intercept") => "Khoud t-tnzil dial l-navigateur",
             (Locale::Ar, "browser_intercept") => "اعتراض تنزيلات المتصفح",
             (_, "browser_intercept") => "Intercept the downloads of the browser",
-            (Locale::Fr, "browser_tell_notify") => "Demander au navigateur d'afficher une notification",
+            (Locale::Fr, "browser_tell_notify") => {
+                "Demander au navigateur d'afficher une notification"
+            }
             (Locale::Darija, "browser_tell_notify") => "Goul l-navigateur ywrik notification",
             (Locale::Ar, "browser_tell_notify") => "اطلب من المتصفح إظهار إشعار",
             (_, "browser_tell_notify") => "Tell the browser to show a notification",
@@ -517,8 +519,12 @@ impl Locale {
             (Locale::Darija, "browser_show_panel") => "Wri panel dial liens s-sfha",
             (Locale::Ar, "browser_show_panel") => "إظهار لوحة روابط الصفحة",
             (_, "browser_show_panel") => "Show the panel of page links",
-            (Locale::Fr, "browser_notify_file") => "Notification du navigateur à la fin d'un fichier",
-            (Locale::Darija, "browser_notify_file") => "Notification f n-navigateur melli ykml l-fichier",
+            (Locale::Fr, "browser_notify_file") => {
+                "Notification du navigateur à la fin d'un fichier"
+            }
+            (Locale::Darija, "browser_notify_file") => {
+                "Notification f n-navigateur melli ykml l-fichier"
+            }
             (Locale::Ar, "browser_notify_file") => "إشعار المتصفح عند انتهاء ملف",
             (_, "browser_notify_file") => "Browser notification when a file finishes",
             (Locale::Fr, "browser_send_page_referrer") => "Envoyer le référent de la page",
@@ -533,24 +539,40 @@ impl Locale {
             (Locale::Darija, "browser_try_ws") => "Jerreb WebSocket qbel native messaging",
             (Locale::Ar, "browser_try_ws") => "تجربة WebSocket قبل المراسلة الأصلية",
             (_, "browser_try_ws") => "Try the WebSocket before native messaging",
-            (Locale::Fr, "browser_intro") => "L'extension envoie les liens cliqués à cette application.",
-            (Locale::Darija, "browser_intro") => "L-extension katsift lik les liens li kteklicki l had l-app.",
+            (Locale::Fr, "browser_intro") => {
+                "L'extension envoie les liens cliqués à cette application."
+            }
+            (Locale::Darija, "browser_intro") => {
+                "L-extension katsift lik les liens li kteklicki l had l-app."
+            }
             (Locale::Ar, "browser_intro") => "تُرسل الإضافة الروابط التي تنقرها إلى هذا التطبيق.",
             (_, "browser_intro") => "The extension sends the links you click to this app.",
             (Locale::Fr, "browser_file_types") => "Types de fichiers à capturer automatiquement",
-            (Locale::Darija, "browser_file_types") => "Types dial les fichiers li ttkhod automatiquement",
+            (Locale::Darija, "browser_file_types") => {
+                "Types dial les fichiers li ttkhod automatiquement"
+            }
             (Locale::Ar, "browser_file_types") => "أنواع الملفات للالتقاط التلقائي",
             (_, "browser_file_types") => "File types to auto-capture",
-            (Locale::Fr, "browser_file_types_hint") => "Extensions séparées par des espaces. Correspond à la liste par défaut.",
-            (Locale::Darija, "browser_file_types_hint") => "Extensions mfsulin b l-faragh. Bhal la liste par défaut.",
-            (Locale::Ar, "browser_file_types_hint") => "امتدادات مفصولة بمسافات. تطابق القائمة الافتراضية.",
-            (_, "browser_file_types_hint") => "Extensions separated by spaces. Matches the default list.",
+            (Locale::Fr, "browser_file_types_hint") => {
+                "Extensions séparées par des espaces. Correspond à la liste par défaut."
+            }
+            (Locale::Darija, "browser_file_types_hint") => {
+                "Extensions mfsulin b l-faragh. Bhal la liste par défaut."
+            }
+            (Locale::Ar, "browser_file_types_hint") => {
+                "امتدادات مفصولة بمسافات. تطابق القائمة الافتراضية."
+            }
+            (_, "browser_file_types_hint") => {
+                "Extensions separated by spaces. Matches the default list."
+            }
             (Locale::Fr, "browser_excluded") => "Sites exclus (pas de capture auto)",
             (Locale::Darija, "browser_excluded") => "Sites msthenya (bla capture auto)",
             (Locale::Ar, "browser_excluded") => "مواقع مستثناة (بدون التقاط تلقائي)",
             (_, "browser_excluded") => "Excluded sites (no auto-capture)",
             (Locale::Fr, "browser_excluded_hint") => "Un motif par ligne. Utilisez * comme joker.",
-            (Locale::Darija, "browser_excluded_hint") => "Motif f koull ster. Khdem b * bhal wildcard.",
+            (Locale::Darija, "browser_excluded_hint") => {
+                "Motif f koull ster. Khdem b * bhal wildcard."
+            }
             (Locale::Ar, "browser_excluded_hint") => "نمط لكل سطر. استخدم * كبديل.",
             (_, "browser_excluded_hint") => "One pattern per line. Use * for wildcards.",
             (Locale::Fr, "browser_menu_options") => "Options du menu contextuel",
