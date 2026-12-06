@@ -9,7 +9,9 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &pause, &quit])?;
 
-    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
+    // `include_image!` decodes at compile time: a PNG that is not there is a
+    // build error, not a tray that silently has no icon.
+    let icon = tauri::include_image!("../icons/icon.png");
     tauri::tray::TrayIconBuilder::new()
         .icon(icon)
         .menu(&menu)

@@ -19,43 +19,42 @@ pub fn get_downloads(app: State<'_, App>) -> Vec<Download> {
 }
 
 #[tauri::command]
-pub async fn start_items(app: State<'_, App>, ids: Option<Vec<String>>) -> R {
+pub async fn start_items(app: State<'_, App>, ids: Vec<String>) -> R {
     app.store.transition(&ids, Status::Starting)
 }
 
 #[tauri::command]
-pub async fn pause_items(app: State<'_, App>, ids: Option<Vec<String>>) -> R {
+pub async fn pause_items(app: State<'_, App>, ids: Vec<String>) -> R {
     app.store.transition(&ids, Status::Paused)
 }
 
 #[tauri::command]
-pub async fn resume_items(app: State<'_, App>, ids: Option<Vec<String>>) -> R {
+pub async fn resume_items(app: State<'_, App>, ids: Vec<String>) -> R {
     app.store.transition(&ids, Status::Starting)
 }
 
 #[tauri::command]
-pub async fn cancel_items(app: State<'_, App>, ids: Option<Vec<String>>) -> R {
+pub async fn cancel_items(app: State<'_, App>, ids: Vec<String>) -> R {
     app.store.transition(&ids, Status::Cancelled)
 }
 
 #[tauri::command]
-pub async fn retry_items(app: State<'_, App>, ids: Option<Vec<String>>) -> R {
+pub async fn retry_items(app: State<'_, App>, ids: Vec<String>) -> R {
     app.store.transition(&ids, Status::Queued)
 }
 
 #[tauri::command]
-pub async fn approve_items(app: State<'_, App>, ids: Option<Vec<String>>) -> R {
+pub async fn approve_items(app: State<'_, App>, ids: Vec<String>) -> R {
     app.store.transition(&ids, Status::Queued)
 }
 
 #[tauri::command]
-pub async fn reject_items(app: State<'_, App>, ids: Option<Vec<String>>) -> R {
+pub async fn reject_items(app: State<'_, App>, ids: Vec<String>) -> R {
     app.store.transition(&ids, Status::Cancelled)
 }
 
 #[tauri::command]
-pub async fn delete_items(app: State<'_, App>, ids: Option<Vec<String>>, delete_file: Option<bool>) -> R {
-    let ids = ids.unwrap_or_default();
+pub async fn delete_items(app: State<'_, App>, ids: Vec<String>, delete_file: Option<bool>) -> R {
     // `delete_file` is refused for now: unlinking a user's file is the one
     // action that cannot be undone, and it lands with a confirmation dialog.
     if delete_file == Some(true) {
