@@ -27,6 +27,12 @@ jobs:
             grep -E ": error" errors.txt | head -40
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          # The generator, run the way CI runs it, and its list of files that
+          # differ: `make-extension --check` compares bytes, so the answer is
+          # exact and the reason is one line per file.
+          cargo run -q --bin make-extension -- --check > check.txt 2>&1
+          echo "=== make-extension --check (exit $?)"
+          cat check.txt | head -20
           pr=$(gh pr list --head "$GITHUB_REF_NAME" --json number --jq '.[0].number' 2>/dev/null || true)
           if [ -n "$pr" ]; then
             body=$(printf 'the compiler, on `%s`:\n\n```\n%s\n```\n' "${GITHUB_SHA:0:7}" "$(grep -E ': error' errors.txt | head -60)")
