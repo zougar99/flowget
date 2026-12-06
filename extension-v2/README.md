@@ -18,8 +18,12 @@ Why a new folder instead of patching `extension/`:
 
 ## Build
 
+From the root of the repository (the generator is a Rust binary of the app):
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1
+cargo run --bin make-extension
+cargo run --bin make-extension -- --enterprise   # adds webRequestBlocking to Chrome
+cargo run --bin make-extension -- --check        # what CI runs: nothing to update
 ```
 
 `shared/` is copied into `chrome/` and `firefox/`; each folder is self-contained
@@ -36,24 +40,32 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 ## Install it the way IDM does
 
-```powershell
-powershell -ExecutionPolicy Bypass -File install-v2.ps1 -Browser firefox
-powershell -ExecutionPolicy Bypass -File install-v2.ps1 -Browser chrome
-powershell -ExecutionPolicy Bypass -File install-v2.ps1 -Browser firefox -DryRun
-```
+**Firefox, by policy (no click, as administrator):**
 
-- **Firefox is fully automatic**: the script builds the extension, writes
-  `flowget-firefox.xpi` (a zip with `manifest.json` at its root and "/" inside),
-  writes `policies.json` with `force_installed` and copies it to
-  `Mozilla Firefox\distribution\` (as administrator). The next start of Firefox
-  installs and enables the companion with no click.
-- **Chrome / Edge cannot be scripted by Google's design**: an extension may only
-  install itself from the Web Store, from an enterprise policy with an update
-  URL, or with the *Load unpacked* button. The script builds everything, opens
-  the page and the folder, and the user clicks once. `-PackCrx` builds a signed
-  `.crx` for an enterprise deployment (note: a new key gives a new extension id,
-  so the native host manifest must be updated for it).
-- `-DryRun` does all the work and writes nothing outside `build/`.
+1. `cargo run --bin make-extension`
+2. Zip `firefox/` with `manifest.json` at its root: `flowget-firefox.xpi`
+   (the folder's contents at the top level of the zip).
+3. Write `Mozilla Firefox\distribution\policies.json`:
+
+   ```json
+   {"policies": {"ExtensionSettings": {"flowget@flowget.app": {
+     "installation_mode": "force_installed",
+     "install_url": "file:///C:/path/to/flowget-firefox.xpi"}}}}
+   ```
+
+The next start of Firefox installs and enables the companion.
+
+**Chrome / Edge cannot be scripted by Google's design**: an extension may only
+install itself from the Web Store, from an enterprise policy with an update
+URL, or with the *Load unpacked* button:
+
+1. `cargo run --bin make-extension`
+2. `chrome://extensions` → *Developer mode* → *Load unpacked* → `extension-v2/chrome`.
+
+For an enterprise deployment, `make-extension --enterprise` adds the
+`webRequestBlocking` permission the policy install needs; a `.crx` signed with a
+different key gets a different id, and the native host manifest has to be
+registered for that id (`flowget-host --install` writes the pinned one).
 
 ## What it does
 
@@ -95,7 +107,7 @@ The app answers `{"status":"ok"|"queued"}` (delivered), `{"status":"error"}`
 
 ## Enterprise / policy install
 
-`build.ps1 -Enterprise` adds `webRequestBlocking`. Chrome only accepts it for
+`make-extension --enterprise` adds `webRequestBlocking`. Chrome only accepts it for
 policy-installed extensions, which is also how the interception becomes truly
 pre-emptive (the request is cancelled before a byte is fetched). Without it the
 module still works through `downloads.onCreated`.

@@ -2,11 +2,11 @@ name: Release
 
 # The Windows program and the setup wizard, built from the tag itself.
 #
-# `release.ps1` does the same on a Windows machine: bump, build, package,
-# build the installer, tag and publish. This workflow is the same steps
-# without a person: a tag shaped like v1.2.3 starts it, the two files are
-# attached to a release, and the notes are read from the commits since the
-# last tag.
+# `cargo run --release --bin release -- --all` does the build and the package
+# on a Windows machine, and `cargo run --bin bump -- <version>` writes the
+# number everywhere it is written. This workflow is the same steps without a
+# person: a tag shaped like v1.2.3 starts it, the two files are attached to a
+# release, and the notes are read from the commits since the last tag.
 #
 # Push the tag only after `main` carries the version bump: the release page
 # shows the version of `Cargo.toml`, and the "a new version is available"
@@ -67,22 +67,15 @@ jobs:
           cargo test --all-targets --message-format=short
           if ($LASTEXITCODE -ne 0) { throw "cargo test failed: the release is stopped" }
 
-      - name: Build the app and the icons
+      # One tool does the two files: the icons, the browser folders, the
+      # release build, the portable zip and the setup program. It is
+      # `src/bin/release.rs`, so a failure is a `error:` line from a program
+      # the tests have already run, not a red line of PowerShell.
+      - name: The portable zip and the setup program
         shell: pwsh
         run: |
-          cargo build --release
-          if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
-          cargo run --release --bin make-icons
-
-      # The version is the one the portable note and the payload carry, so the
-      # scripts below read the same number as this workflow.
-      - name: Portable package
-        shell: pwsh
-        run: ./package.ps1 -Version "${{ steps.version.outputs.version }}" -SkipBuild
-
-      - name: Setup wizard (FlowGet-Setup.exe)
-        shell: pwsh
-        run: ./build-setup.ps1
+          cargo run --release --bin release -- --all --version "${{ steps.version.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { throw "the release tool failed" }
 
       - name: Collect the two files
         shell: pwsh
