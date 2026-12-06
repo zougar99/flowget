@@ -90,6 +90,8 @@ jobs:
   # read. `cargo fmt --check` holds the tree to the file it was formatted with.
   style:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Rust toolchain
