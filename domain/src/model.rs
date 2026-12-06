@@ -1762,7 +1762,10 @@ mod tests {
             "the data folder must be the roaming application data: {}",
             folder.display()
         );
-        assert!(folder.is_absolute(), "a relative data folder would move with the working directory");
+        assert!(
+            folder.is_absolute(),
+            "a relative data folder would move with the working directory"
+        );
     }
 
     #[test]
