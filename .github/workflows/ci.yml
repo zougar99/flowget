@@ -117,8 +117,11 @@ jobs:
   # Clippy is advisory for now (`continue-on-error`): the tree has never been
   # through it, and the warnings it finds are cleaned in their own pull
   # requests. The day the list is empty, the flag goes away.
+  # Windows, like the app job: on Linux the `tray-icon` tree needs GTK
+  # (`glib-sys` fails to build before clippy sees one line of Rust), and this
+  # is a Windows program: the platform it ships on is the one to lint it on.
   clippy:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
