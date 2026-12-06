@@ -5,6 +5,7 @@
 //! `cargo test -p flowget-rules` run on a machine with no webview.
 
 pub mod commands;
+pub mod service;
 pub mod tray;
 
 use flowget_rules::store::Store;
