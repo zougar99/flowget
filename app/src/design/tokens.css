@@ -1,122 +1,524 @@
 /* ==========================================================================
-   FlowGet — Design Tokens
-   One source of truth for colour, type, spacing, radii and motion.
-   Themes and accent are attributes on <html>:
-     data-theme="dark|light"   data-accent="flow|violet|cyan|emerald|amber|rose"
-   Semantic tokens only in components: --text-secondary, --surface-raised, ...
-   The vocabulary follows Prism's design language; the palette is FlowGet's.
+   FlowGet — design tokens
+
+   Two layers, as the Figma skill prescribes:
+     Layer 1  Core Colors — raw brand ramps, one mode, hex values.
+     Layer 2  Color System — semantic roles, aliased to Layer 1, with
+              Light and Dark modes. Components bind to Layer 2 only.
+
+   In CSS a "variable" is a custom property, a "mode" is the
+   [data-theme] attribute, and an "alias" is var(--core-…). A rebrand
+   edits Layer 1 and nothing else.
    ========================================================================== */
 
+/* ---- spacing (collection: spacing, scope: gap) --------------------------- */
 :root {
-  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --spacing-0: 0px;
+  --spacing-25: 2px;
+  --spacing-50: 4px;
+  --spacing-75: 8px;
+  --spacing-100: 12px;
+  --spacing-200: 16px;
+  --spacing-300: 24px;
+  --spacing-400: 32px;
+  --spacing-500: 40px;
+  --spacing-600: 48px;
+  --spacing-700: 64px;
+  --spacing-800: 80px;
+  --spacing-900: 96px;
+}
 
-  --text-2xs: 10px;
-  --text-xs: 11px;
-  --text-sm: 12px;
-  --text-base: 13px;
-  --text-md: 14px;
-  --text-lg: 16px;
-  --text-xl: 20px;
-  --text-2xl: 26px;
-  --text-3xl: 34px;
+/* ---- radius (collection: radius, scope: corner radius) ------------------- */
+:root {
+  --radius-0: 0px;
+  --radius-2: 2px;
+  --radius-4: 4px;
+  --radius-6: 6px;
+  --radius-8: 8px;
+  --radius-12: 12px;
+  --radius-16: 16px;
+  --radius-24: 24px;
+  --radius-full: 9999px;
+}
+
+/* ---- Layer 1: Core Colors (one mode) ------------------------------------ */
+:root {
+  --core-primary-0: #F8F9FC;
+  --core-primary-50: #ECEEF9;
+  --core-primary-100: #D5DCF6;
+  --core-primary-150: #BAC6F2;
+  --core-primary-200: #9CACEC;
+  --core-primary-250: #8397E7;
+  --core-primary-300: #657EE2;
+  --core-primary-350: #4B68DD;
+  --core-primary-400: #3153D8;
+  --core-primary-450: #2645C5;
+  --core-primary-500: #4361DB;
+  --core-primary-600: #2645C5;
+  --core-primary-700: #1F39A3;
+  --core-primary-800: #182D81;
+  --core-primary-850: #15276F;
+  --core-primary-900: #11205A;
+  --core-primary-950: #0D1845;
+  --core-primary-1000: #02050D;
+
+  --core-secondary-0: #F9F8FC;
+  --core-secondary-50: #F0ECF9;
+  --core-secondary-100: #DFD5F6;
+  --core-secondary-150: #CBBAF2;
+  --core-secondary-200: #B49CEC;
+  --core-secondary-250: #A183E7;
+  --core-secondary-300: #8A65E2;
+  --core-secondary-350: #774BDD;
+  --core-secondary-400: #6331D8;
+  --core-secondary-450: #5526C5;
+  --core-secondary-500: #7043DB;
+  --core-secondary-600: #5526C5;
+  --core-secondary-700: #471FA3;
+  --core-secondary-800: #381881;
+  --core-secondary-850: #30156F;
+  --core-secondary-900: #27115A;
+  --core-secondary-950: #1E0D45;
+  --core-secondary-1000: #06020D;
+
+  --core-accent-0: #F8FBFC;
+  --core-accent-50: #ECF6F9;
+  --core-accent-100: #D5EEF6;
+  --core-accent-150: #BAE4F3;
+  --core-accent-200: #9BD9ED;
+  --core-accent-250: #81CFE9;
+  --core-accent-300: #63C3E3;
+  --core-accent-350: #49B9DF;
+  --core-accent-400: #2FAFDA;
+  --core-accent-450: #239EC7;
+  --core-accent-500: #40B6DD;
+  --core-accent-600: #239EC7;
+  --core-accent-700: #1D83A5;
+  --core-accent-800: #176782;
+  --core-accent-850: #145A71;
+  --core-accent-900: #10485B;
+  --core-accent-950: #0C3745;
+  --core-accent-1000: #020A0D;
+
+  --core-red-0: #FCF8F8;
+  --core-red-50: #F9ECEC;
+  --core-red-100: #F5D6D7;
+  --core-red-150: #EFBEBF;
+  --core-red-200: #E8A1A4;
+  --core-red-250: #E1898C;
+  --core-red-300: #DA6C70;
+  --core-red-350: #D45458;
+  --core-red-400: #CE3B40;
+  --core-red-450: #BC2F34;
+  --core-red-500: #D24B50;
+  --core-red-600: #BC2F34;
+  --core-red-700: #9B272B;
+  --core-red-800: #7A1F22;
+  --core-red-850: #6A1B1D;
+  --core-red-900: #561518;
+  --core-red-950: #411012;
+  --core-red-1000: #0C0303;
+
+  --core-green-0: #F8FCFA;
+  --core-green-50: #ECF9F3;
+  --core-green-100: #D8F3E6;
+  --core-green-150: #C1EBD8;
+  --core-green-200: #A6E3C6;
+  --core-green-250: #8FDCB8;
+  --core-green-300: #73D3A6;
+  --core-green-350: #5CCC98;
+  --core-green-400: #45C489;
+  --core-green-450: #38B279;
+  --core-green-500: #54C993;
+  --core-green-600: #38B279;
+  --core-green-700: #2F9364;
+  --core-green-800: #25744F;
+  --core-green-850: #206545;
+  --core-green-900: #1A5137;
+  --core-green-950: #143E2A;
+  --core-green-1000: #040C08;
+
+  --core-yellow-0: #FCFBF8;
+  --core-yellow-50: #F9F5EC;
+  --core-yellow-100: #F6ECD5;
+  --core-yellow-150: #F6E3B7;
+  --core-yellow-200: #F3D795;
+  --core-yellow-250: #F0CD7A;
+  --core-yellow-300: #EDC15A;
+  --core-yellow-350: #EAB63E;
+  --core-yellow-400: #E7AC23;
+  --core-yellow-450: #D39B17;
+  --core-yellow-500: #E9B335;
+  --core-yellow-600: #D39B17;
+  --core-yellow-700: #AE8013;
+  --core-yellow-800: #8A650F;
+  --core-yellow-850: #77580D;
+  --core-yellow-900: #5B4510;
+  --core-yellow-950: #45340C;
+  --core-yellow-1000: #0D0A02;
+
+  --core-gray-0: #FCFCFC;
+  --core-gray-50: #F5F5F5;
+  --core-gray-100: #EBEBEB;
+  --core-gray-150: #E0E0E0;
+  --core-gray-200: #D1D1D1;
+  --core-gray-250: #BDBDBD;
+  --core-gray-300: #A8A8A8;
+  --core-gray-400: #8F8F8F;
+  --core-gray-450: #7D7D7D;
+  --core-gray-500: #6B6B6B;
+  --core-gray-600: #4F4F4F;
+  --core-gray-700: #3D3D3D;
+  --core-gray-750: #313131;
+  --core-gray-800: #272727;
+  --core-gray-850: #1F1F1F;
+  --core-gray-870: #181818;
+  --core-gray-900: #131313;
+  --core-gray-950: #0B0B0B;
+  --core-gray-1000: #000000;
+
+  /* Transparent neutrals: the opacity lives in the variable, so an alias
+     through it keeps the alpha (an alias cannot add opacity). */
+  --core-gray-alpha-700-16: rgba(61, 61, 61, 0.16);
+  --core-gray-alpha-700-24: rgba(61, 61, 61, 0.24);
+  --core-gray-alpha-700-40: rgba(61, 61, 61, 0.40);
+  --core-gray-alpha-700-64: rgba(61, 61, 61, 0.64);
+  --core-gray-alpha-700-80: rgba(61, 61, 61, 0.80);
+}
+
+/* ---- one label token, decided by measurement ---------------------------- */
+/* The primary button's label sits on --action-primary in both modes, so it
+   needs 4.5:1 on it, not 4.5:1 on a surface. The near-white core clears it
+   (4.85 on Primary/500); the pure white one does not on the darker hover
+   (4.53 is the edge, and a hover state should not be the edge). */
+:root {
+  --text-on-action: var(--core-gray-50);
+  --icon-on-action: var(--core-gray-50);
+}
+
+/* ---- accents: six palettes, one mechanism -------------------------------- */
+/* `data-accent` re-points the Action and Accent roles at another Core ramp.
+   Nothing downstream knows which one is on: buttons, selection and the
+   progress bar all read the same tokens. */
+:root, [data-accent="flow"] {
+  --accent-500: var(--core-primary-500);
+  --accent-600: var(--core-primary-600);
+  --accent-700: var(--core-primary-700);
+}
+[data-accent="violet"] {
+  --accent-500: var(--core-secondary-500);
+  --accent-600: var(--core-secondary-600);
+  --accent-700: var(--core-secondary-700);
+}
+[data-accent="cyan"] {
+  --accent-500: var(--core-accent-500);
+  --accent-600: var(--core-accent-600);
+  --accent-700: var(--core-accent-700);
+}
+[data-accent="emerald"] {
+  --accent-500: var(--core-green-500);
+  --accent-600: var(--core-green-600);
+  --accent-700: var(--core-green-700);
+}
+[data-accent="amber"] {
+  --accent-500: var(--core-yellow-500);
+  --accent-600: var(--core-yellow-600);
+  --accent-700: var(--core-yellow-700);
+}
+[data-accent="rose"] {
+  --accent-500: var(--core-red-500);
+  --accent-600: var(--core-red-600);
+  --accent-700: var(--core-red-700);
+}
+
+/* ---- Layer 2: Color System (modes: Dark, Light) ------------------------- */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --border-primary: var(--core-gray-750);
+  --border-primary-disabled: var(--core-gray-800);
+  --border-primary-light: var(--core-gray-700);
+  --border-secondary: var(--core-gray-750);
+  --border-tertiary: var(--core-gray-600);
+  --border-action-primary: var(--core-primary-400);
+  --border-action-disabled: var(--core-primary-600);
+  --border-action-secondary: var(--core-gray-500);
+  --border-error: var(--core-red-400);
+  --border-error-disabled: var(--core-red-700);
+  --border-success: var(--core-green-400);
+  --border-warning: var(--core-yellow-300);
+  --border-warning-disabled: var(--core-yellow-700);
+  --surface-primary: var(--core-gray-870);
+  --surface-primary-hover: var(--core-gray-800);
+  --surface-primary-selected: var(--core-gray-700);
+  --surface-primary-subtle: var(--core-gray-850);
+  --surface-secondary: var(--core-gray-800);
+  --surface-secondary-hover: var(--core-gray-700);
+  --surface-secondary-selected: var(--core-gray-700);
+  --surface-secondary-subtle: var(--core-gray-750);
+  --surface-tertiary: var(--core-gray-600);
+  --surface-tertiary-hover: var(--core-gray-450);
+  --surface-accent: var(--core-accent-500);
+  --surface-accent-subtle: var(--core-accent-200);
+  --surface-info: var(--core-primary-400);
+  --surface-info-subtle: var(--core-primary-150);
+  --surface-error: var(--core-red-500);
+  --surface-error-subtle: var(--core-red-100);
+  --surface-error-darker: var(--core-red-700);
+  --surface-inverted: var(--core-gray-0);
+  --surface-inverted-hover: var(--core-gray-250);
+  --surface-inverted-disabled: var(--core-gray-450);
+  --surface-warning: var(--core-yellow-500);
+  --surface-warning-subtle: var(--core-yellow-100);
+  --surface-warning-hover: var(--core-yellow-700);
+  --surface-success: var(--core-green-500);
+  --surface-success-subtle: var(--core-green-100);
+  --action-primary: var(--core-primary-500);
+  --action-primary-hover: var(--core-primary-700);
+  --action-primary-click: var(--core-primary-600);
+  --action-primary-disabled: var(--core-primary-700);
+  --action-secondary: var(--core-gray-600);
+  --action-secondary-hover: var(--core-gray-750);
+  --action-secondary-click: var(--core-gray-700);
+  --action-error: var(--core-red-700);
+  --action-error-hover: var(--core-red-800);
+  --action-error-disabled: var(--core-red-800);
+  --action-error-subtle: var(--core-red-150);
+  --action-warning: var(--core-yellow-500);
+  --action-warning-hover: var(--core-yellow-700);
+  --action-warning-disabled: var(--core-yellow-800);
+  --action-warning-subtle: var(--core-yellow-100);
+  --text-primary: var(--core-gray-50);
+  --text-primary-disabled: var(--core-gray-750);
+  --text-primary-subtle: var(--core-gray-500);
+  --text-secondary: var(--core-gray-200);
+  --text-secondary-disabled: var(--core-gray-500);
+  --text-tertiary: var(--core-gray-400);
+  --text-inverted: var(--core-gray-850);
+  /* A secondary button is a light surface in one mode and a dark one in the
+     other: its label is `text-inverted`-like only in the dark theme. */
+  --text-on-secondary: var(--core-gray-50);
+  --text-error: var(--core-red-500);
+  --text-error-disabled: var(--core-red-800);
+  --text-error-inverted: var(--core-red-800);
+  --text-error-inverted-disabled: var(--core-red-200);
+  --text-success: var(--core-green-600);
+  --text-success-inverted: var(--core-green-700);
+  --text-success-inverted-disabled: var(--core-green-300);
+  --text-info: var(--core-primary-350);
+  --text-info-inverted: var(--core-primary-700);
+  --text-info-inverted-disabled: var(--core-primary-200);
+  --text-warning: var(--core-yellow-500);
+  --text-warning-disabled: var(--core-yellow-800);
+  --text-warning-inverted: var(--core-yellow-800);
+  --text-warning-inverted-disabled: var(--core-yellow-300);
+  --icon-default: var(--core-gray-50);
+  --icon-secondary: var(--core-gray-200);
+  --icon-subtle: var(--core-gray-500);
+  --icon-inverted: var(--core-gray-850);
+  --icon-disabled: var(--core-gray-750);
+  --icon-error: var(--core-red-500);
+  --icon-error-disabled: var(--core-red-800);
+  --icon-error-inverted-disabled: var(--core-red-200);
+  --icon-info: var(--core-primary-350);
+  --icon-info-disabled: var(--core-primary-200);
+  --icon-warning: var(--core-yellow-500);
+  --icon-warning-inverted: var(--core-yellow-700);
+  --icon-warning-disabled: var(--core-yellow-800);
+  --icon-warning-inverted-disabled: var(--core-yellow-300);
+  --icon-success: var(--core-green-400);
+  --icon-success-inverted-disabled: var(--core-green-300);
+  --overlay-xs: var(--core-gray-alpha-700-16);
+  --overlay-sm: var(--core-gray-alpha-700-24);
+  --overlay-md: var(--core-gray-alpha-700-40);
+  --overlay-lg: var(--core-gray-alpha-700-64);
+  --overlay-xlg: var(--core-gray-alpha-700-80);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --border-primary: var(--core-gray-200);
+  --border-primary-disabled: var(--core-gray-150);
+  --border-primary-light: var(--core-gray-250);
+  --border-secondary: var(--core-gray-200);
+  --border-tertiary: var(--core-gray-300);
+  --border-action-primary: var(--core-primary-500);
+  --border-action-disabled: var(--core-primary-200);
+  --border-action-secondary: var(--core-gray-500);
+  --border-error: var(--core-red-500);
+  --border-error-disabled: var(--core-red-200);
+  --border-success: var(--core-green-500);
+  --border-warning: var(--core-yellow-500);
+  --border-warning-disabled: var(--core-yellow-200);
+  --surface-primary: var(--core-gray-0);
+  --surface-primary-hover: var(--core-gray-50);
+  --surface-primary-selected: var(--core-gray-150);
+  --surface-primary-subtle: var(--core-gray-100);
+  --surface-secondary: var(--core-gray-50);
+  --surface-secondary-hover: var(--core-gray-100);
+  --surface-secondary-selected: var(--core-gray-150);
+  --surface-secondary-subtle: var(--core-gray-150);
+  --surface-tertiary: var(--core-gray-300);
+  --surface-tertiary-hover: var(--core-gray-400);
+  --surface-accent: var(--core-accent-500);
+  --surface-accent-subtle: var(--core-accent-100);
+  --surface-info: var(--core-primary-500);
+  --surface-info-subtle: var(--core-primary-100);
+  --surface-error: var(--core-red-500);
+  --surface-error-subtle: var(--core-red-100);
+  --surface-error-darker: var(--core-red-700);
+  --surface-inverted: var(--core-gray-1000);
+  --surface-inverted-hover: var(--core-gray-900);
+  --surface-inverted-disabled: var(--core-gray-400);
+  --surface-warning: var(--core-yellow-500);
+  --surface-warning-subtle: var(--core-yellow-100);
+  --surface-warning-hover: var(--core-yellow-700);
+  --surface-success: var(--core-green-500);
+  --surface-success-subtle: var(--core-green-100);
+  --action-primary: var(--core-primary-500);
+  --action-primary-hover: var(--core-primary-700);
+  --action-primary-click: var(--core-primary-600);
+  --action-primary-disabled: var(--core-primary-200);
+  --action-secondary: var(--core-gray-200);
+  --action-secondary-hover: var(--core-gray-300);
+  --action-secondary-click: var(--core-gray-250);
+  --action-error: var(--core-red-700);
+  --action-error-hover: var(--core-red-800);
+  --action-error-disabled: var(--core-red-200);
+  --action-error-subtle: var(--core-red-100);
+  --action-warning: var(--core-yellow-500);
+  --action-warning-hover: var(--core-yellow-700);
+  --action-warning-disabled: var(--core-yellow-200);
+  --action-warning-subtle: var(--core-yellow-100);
+  --text-primary: var(--core-gray-1000);
+  --text-primary-disabled: var(--core-gray-400);
+  --text-primary-subtle: var(--core-gray-600);
+  --text-secondary: var(--core-gray-700);
+  --text-secondary-disabled: var(--core-gray-450);
+  --text-tertiary: var(--core-gray-600);
+  --text-inverted: var(--core-gray-0);
+  --text-on-secondary: var(--core-gray-1000);
+  --text-error: var(--core-red-600);
+  --text-error-disabled: var(--core-red-300);
+  --text-error-inverted: var(--core-red-100);
+  --text-error-inverted-disabled: var(--core-red-300);
+  --text-success: var(--core-green-700);
+  --text-success-inverted: var(--core-green-100);
+  --text-success-inverted-disabled: var(--core-green-300);
+  --text-info: var(--core-primary-600);
+  --text-info-inverted: var(--core-primary-100);
+  --text-info-inverted-disabled: var(--core-primary-300);
+  --text-warning: var(--core-yellow-800);
+  --text-warning-disabled: var(--core-yellow-300);
+  --text-warning-inverted: var(--core-yellow-100);
+  --text-warning-inverted-disabled: var(--core-yellow-300);
+  --icon-default: var(--core-gray-1000);
+  --icon-secondary: var(--core-gray-700);
+  --icon-subtle: var(--core-gray-500);
+  --icon-inverted: var(--core-gray-0);
+  --icon-disabled: var(--core-gray-400);
+  --icon-error: var(--core-red-600);
+  --icon-error-disabled: var(--core-red-300);
+  --icon-error-inverted-disabled: var(--core-red-200);
+  --icon-info: var(--core-primary-600);
+  --icon-info-disabled: var(--core-primary-300);
+  --icon-warning: var(--core-yellow-600);
+  --icon-warning-inverted: var(--core-yellow-700);
+  --icon-warning-disabled: var(--core-yellow-300);
+  --icon-warning-inverted-disabled: var(--core-yellow-200);
+  --icon-success: var(--core-green-600);
+  --icon-success-inverted-disabled: var(--core-green-300);
+  --overlay-xs: var(--core-gray-alpha-700-16);
+  --overlay-sm: var(--core-gray-alpha-700-24);
+  --overlay-md: var(--core-gray-alpha-700-40);
+  --overlay-lg: var(--core-gray-alpha-700-64);
+  --overlay-xlg: var(--core-gray-alpha-700-80);
+}
+
+
+/* ---- typography (Tailwind scale only) ----------------------------------- */
+/* Sizes come from the scale and nothing in between: 12 14 16 18 20 24 30 36
+   48 60 72 96 128. A value that falls between steps snaps to the step below
+   and takes its line height. */
+:root {
+  --text-2xs: 11px;   /* not a step: used only for the kbd hint inside a field */
+  --text-xs: 12px;    /* 12 / 16 */
+  --text-sm: 14px;    /* 14 / 20 */
+  --text-base: 16px;  /* 16 / 24 */
+  --text-lg: 18px;    /* 18 / 28 */
+  --text-xl: 20px;    /* 20 / 28 */
+  --text-2xl: 24px;   /* 24 / 32 */
+  --text-3xl: 30px;   /* 30 / 36 */
+  --text-4xl: 36px;   /* 36 / 40 */
+  --text-5xl: 48px;   /* 48 / 48 */
+  --text-6xl: 60px;   /* 60 / 60 */
+
+  --leading-xs: 16px;
+  --leading-sm: 20px;
+  --leading-base: 24px;
+  --leading-lg: 28px;
+  --leading-xl: 28px;
+  --leading-2xl: 32px;
+  --leading-3xl: 36px;
+  --leading-4xl: 40px;
+
+  /* One typeface per file; no italics; nothing above bold. */
+  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, mono;
 
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
-  --weight-bold: 680;
+  --weight-bold: 700;
 
-  --space-1: 4px;  --space-2: 8px;  --space-3: 12px;
-  --space-4: 16px; --space-5: 20px; --space-6: 24px;
-  --space-8: 32px; --space-10: 40px; --space-12: 48px;
-
-  --radius-xs: 4px;  --radius-sm: 6px;  --radius-md: 10px;
-  --radius-lg: 14px; --radius-xl: 20px; --radius-full: 999px;
-
-  --dur-instant: 80ms; --dur-fast: 140ms; --dur-base: 200ms;
-  --dur-slow: 320ms;   --dur-slower: 480ms;
-  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-
-  --sidebar-w: 236px;
-  --row-h: 46px;
-  --row-h-compact: 34px;
-  --titlebar-h: 40px;
-  --statusbar-h: 26px;
-
-  --accent: #4f7cff;
-  --accent-hover: #6b91ff;
-  --accent-ink: #ffffff;
-  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
-  --accent-glow: color-mix(in srgb, var(--accent) 42%, transparent);
-  --spectrum-1: #7c5cff; --spectrum-2: #4f7cff; --spectrum-3: #22d3ee;
-  --spectrum-4: #34d399; --spectrum-5: #fbbf24; --spectrum-6: #fb7185;
-  --spectrum-7: #a78bfa; --spectrum-8: #38bdf8;
-
-  --ok: #34d399; --warn: #fbbf24; --danger: #fb7185; --info: #38bdf8;
+  /* Text styles, by the skill's names. Components use the class, never a
+     loose size + weight: that is how a style stays a style. */
+  /* Heading 1 is 60/60 in the poster; inside a 760px window the top of the
+     scale steps down to Heading 3 (36/40) so a dialog title is not a poster. */
 }
 
-[data-accent="violet"]  { --accent: #7c5cff; --accent-hover: #957dff; }
-[data-accent="cyan"]    { --accent: #22d3ee; --accent-hover: #4be0f7; }
-[data-accent="emerald"] { --accent: #34d399; --accent-hover: #5ee6b1; }
-[data-accent="amber"]   { --accent: #fbbf24; --accent-hover: #fccd54; --accent-ink: #201a06; }
-[data-accent="rose"]    { --accent: #fb7185; --accent-hover: #fca0ae; }
+.t-heading-3 { font-size: var(--text-4xl); line-height: var(--leading-4xl); font-weight: var(--weight-regular); letter-spacing: -0.01em; }
+.t-heading-4 { font-size: var(--text-3xl); line-height: var(--leading-3xl); font-weight: var(--weight-regular); letter-spacing: -0.01em; }
+.t-heading-5 { font-size: var(--text-2xl); line-height: var(--leading-2xl); font-weight: var(--weight-regular); }
+.t-heading-6 { font-size: var(--text-xl); line-height: var(--leading-xl); font-weight: var(--weight-regular); }
 
-/* ---- dark (default) ------------------------------------------------------- */
-[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #0b0e15;
-  --bg-sunken: #070910;
-  --surface: #11151f;
-  --surface-raised: #161b28;
-  --surface-hover: #1c2231;
-  --surface-active: #222a3c;
-  --glass: rgba(17, 21, 31, 0.72);
-  --glass-rim: rgba(255, 255, 255, 0.07);
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --text-primary: #eef1f8;
-  --text-secondary: #9aa4bb;
-  --text-tertiary: #6b7488;
-  --text-inverse: #0b0e15;
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.45);
-  --shadow-3: 0 18px 48px rgba(0, 0, 0, 0.55);
-  --scroll: rgba(255, 255, 255, 0.10);
-  --row-stripe: rgba(255, 255, 255, 0.018);
-}
+.t-title-1 { font-size: var(--text-xl); line-height: var(--leading-xl); font-weight: var(--weight-medium); }
+.t-title-2 { font-size: var(--text-lg); line-height: var(--leading-lg); font-weight: var(--weight-medium); }
+.t-title-3 { font-size: var(--text-base); line-height: var(--leading-base); font-weight: var(--weight-medium); }
+.t-title-4 { font-size: var(--text-sm); line-height: var(--leading-sm); font-weight: var(--weight-medium); }
+.t-title-5 { font-size: var(--text-xs); line-height: var(--leading-xs); font-weight: var(--weight-medium); }
 
-/* ---- light ---------------------------------------------------------------- */
-[data-theme="light"] {
-  color-scheme: light;
-  --bg: #f4f6fb;
-  --bg-sunken: #e9edf5;
-  --surface: #ffffff;
-  --surface-raised: #ffffff;
-  --surface-hover: #eef1f8;
-  --surface-active: #e3e8f3;
-  --glass: rgba(255, 255, 255, 0.78);
-  --glass-rim: rgba(11, 14, 21, 0.08);
-  --border: rgba(11, 14, 21, 0.09);
-  --border-strong: rgba(11, 14, 21, 0.16);
-  --text-primary: #11151f;
-  --text-secondary: #4b5568;
-  --text-tertiary: #7b8497;
-  --text-inverse: #ffffff;
-  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06);
-  --shadow-2: 0 8px 24px rgba(16, 24, 40, 0.08);
-  --shadow-3: 0 18px 48px rgba(16, 24, 40, 0.12);
-  --scroll: rgba(11, 14, 21, 0.16);
-  --row-stripe: rgba(11, 14, 21, 0.016);
-}
+.t-body-1 { font-size: var(--text-base); line-height: var(--leading-base); font-weight: var(--weight-semibold); }
+.t-body-2 { font-size: var(--text-base); line-height: var(--leading-base); font-weight: var(--weight-medium); }
+.t-body-3 { font-size: var(--text-base); line-height: var(--leading-base); font-weight: var(--weight-regular); }
+.t-body-4 { font-size: var(--text-sm); line-height: var(--leading-sm); font-weight: var(--weight-semibold); }
+.t-body-5 { font-size: var(--text-sm); line-height: var(--leading-sm); font-weight: var(--weight-medium); }
+.t-body-6 { font-size: var(--text-sm); line-height: var(--leading-sm); font-weight: var(--weight-regular); }
 
-/* Accent swatches for the settings picker (raw palette, not semantic). */
+.t-button-md { font-size: var(--text-base); line-height: var(--leading-base); font-weight: var(--weight-semibold); }
+.t-button-sm { font-size: var(--text-sm); line-height: var(--leading-sm); font-weight: var(--weight-semibold); }
+.t-button-xsm { font-size: var(--text-xs); line-height: var(--leading-xs); font-weight: var(--weight-semibold); }
+
+.t-caption-1 { font-size: var(--text-sm); line-height: var(--leading-sm); font-weight: var(--weight-medium); }
+.t-caption-2 { font-size: var(--text-sm); line-height: var(--leading-sm); font-weight: var(--weight-regular); }
+.t-caption-3 { font-size: var(--text-xs); line-height: var(--leading-xs); font-weight: var(--weight-semibold); }
+.t-caption-4 { font-size: var(--text-xs); line-height: var(--leading-xs); font-weight: var(--weight-medium); }
+.t-caption-5 { font-size: var(--text-xs); line-height: var(--leading-xs); font-weight: var(--weight-regular); }
+
+/* ---- motion (the skill's bezier, prototype only) ------------------------ */
 :root {
-  --swatch-flow: #4f7cff;
-  --swatch-violet: #7c5cff;
-  --swatch-cyan: #22d3ee;
-  --swatch-emerald: #34d399;
-  --swatch-amber: #fbbf24;
-  --swatch-rose: #fb7185;
+  --dur-fast: 100ms;
+  --dur-base: 200ms;
+  --dur-slow: 300ms;
+  --dur-layout: 500ms;          /* 500 ms for a layout change  */
+  --dur-color: 300ms;           /* 300 ms for a colour or an opacity */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ---- geometry ----------------------------------------------------------- */
+:root {
+  --sidebar-w: 232px;
+  --row-h: 56px;
+  --titlebar-h: 48px;
+  --statusbar-h: 32px;
+  --content-max: 1200px;
 }

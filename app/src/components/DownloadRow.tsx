@@ -13,33 +13,46 @@ const CATEGORY_ICON: Record<string, IconName> = {
   archives: "box",
 };
 
-function statusLabel(d: Download): { text: string; cls: string } {
+const SOURCE_LABEL: Record<string, string> = {
+  manual: "Added by hand",
+  chrome: "Chrome",
+  firefox: "Firefox",
+  watchFolder: "Watch folder",
+  scheduler: "Scheduler",
+  cli: "Command line",
+  api: "Local API",
+  recovery: "Resumed after a restart",
+};
+
+/** Status is a colour *and* a word: colour alone is never the signal. */
+function status(d: Download): { text: string; tone: string; dot: string } {
   switch (d.status) {
     case "pendingApproval":
-      return { text: "Needs approval", cls: "badge--wait" };
+      return { text: "Needs approval", tone: "badge--wait", dot: "" };
     case "queued":
-      return { text: "Queued", cls: "" };
+      return { text: "Queued", tone: "", dot: "" };
     case "starting":
-      return { text: "Starting", cls: "badge--active" };
+      return { text: "Starting", tone: "badge--active", dot: "" };
     case "downloading":
-      return { text: "Downloading", cls: "badge--active" };
+      return { text: "Downloading", tone: "badge--active", dot: "" };
     case "paused":
-      return { text: "Paused", cls: "" };
+      return { text: "Paused", tone: "", dot: "" };
     case "verifying":
-      return { text: "Verifying", cls: "badge--active" };
+      return { text: "Verifying", tone: "badge--active", dot: "" };
     case "completed":
-      return { text: "Completed", cls: "badge--ok" };
+      return { text: "Completed", tone: "badge--ok", dot: "badge__dot" };
     case "failed":
-      return { text: "Failed", cls: "badge--fail" };
+      return { text: "Failed", tone: "badge--fail", dot: "" };
     case "cancelled":
-      return { text: "Cancelled", cls: "" };
+      return { text: "Cancelled", tone: "", dot: "" };
   }
 }
 
-function barClass(d: Download): string {
+function bar(d: Download): string {
   if (d.status === "completed") return "progress__bar progress__bar--done";
   if (d.status === "failed" || d.status === "cancelled") return "progress__bar progress__bar--fail";
   if (d.status === "pendingApproval") return "progress__bar progress__bar--wait";
+  if (d.status === "paused" || d.status === "queued") return "progress__bar progress__bar--idle";
   return "progress__bar";
 }
 
@@ -47,7 +60,7 @@ export function DownloadRow({ d }: { d: Download }) {
   const { state, set } = useStore();
   const selected = state.selected.includes(d.id);
   const pct = d.status === "pendingApproval" ? 0 : percent(d.downloaded, d.size);
-  const label = statusLabel(d);
+  const info = status(d);
   const left = Math.max(0, d.size - d.downloaded);
   const running = d.status === "downloading" || d.status === "starting" || d.status === "verifying";
 
@@ -58,80 +71,85 @@ export function DownloadRow({ d }: { d: Download }) {
     }));
 
   return (
-    <div className="rowwrap">
-      <div
-        className="row"
-        role="row"
-        tabIndex={0}
-        aria-selected={selected}
-        onClick={toggle}
-        onKeyDown={(e) => {
-          if (e.key === " " || e.key === "Enter") {
-            e.preventDefault();
-            toggle();
-          }
-        }}
-        style={selected ? { borderColor: "var(--accent)", background: "var(--accent-soft)" } : undefined}
-      >
-        <div className="row__icon" aria-hidden="true">
-          <Icon name={CATEGORY_ICON[d.category] ?? "download"} size={17} />
+    <div
+      className="row"
+      role="row"
+      tabIndex={0}
+      aria-selected={selected}
+      aria-label={`${d.name}, ${info.text}`}
+      onClick={toggle}
+      onKeyDown={(e) => {
+        if (e.key === " " || e.key === "Enter") {
+          e.preventDefault();
+          toggle();
+        }
+      }}
+    >
+      <div className="row__icon" aria-hidden="true">
+        <Icon name={CATEGORY_ICON[d.category] ?? "download"} size={18} />
+      </div>
+
+      <div className="row__body">
+        <div className="row__name t-body-5" title={d.name}>
+          {d.name}
         </div>
-        <div style={{ minWidth: 0 }}>
-          <div className="row__name" title={d.name}>
-            {d.name}
-          </div>
-          <div className="row__meta">
-            <span className={`badge ${label.cls}`}>{label.text}</span>
-            <span>{d.source === "manual" ? "Manual" : d.source}</span>
-            <span>{d.connections} conn</span>
-            {d.error ? (
-              <span style={{ color: "var(--danger)" }} title={d.error}>
-                {d.error.slice(0, 60)}
-              </span>
-            ) : null}
-          </div>
-          <div className="progress" style={{ marginTop: 6 }}>
-            <div className={barClass(d)} style={{ width: `${Math.max(pct, d.status === "pendingApproval" ? 100 : 2)}%` }} />
-          </div>
+        <div className="row__meta t-caption-4">
+          <span className={`badge ${info.tone}`}>
+            {info.dot ? <span className={info.dot} aria-hidden="true" /> : null}
+            {info.text}
+          </span>
+          <span className="row__source">{SOURCE_LABEL[d.source] ?? d.source}</span>
+          <span>{d.connections} connections</span>
+          {d.error ? (
+            <span className="row__error" title={d.error}>
+              {d.error}
+            </span>
+          ) : null}
         </div>
-        <div>
-          {running && d.samples.length > 2 ? <Sparkline data={d.samples} /> : <span className="row__num">—</span>}
+        <div className="progress" style={{ marginTop: "var(--spacing-50)" }} role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label="Progress">
+          <div className={bar(d)} style={{ width: `${d.status === "pendingApproval" ? 100 : Math.max(pct, 1.5)}%` }} />
         </div>
-        <div className="row__num">
-          {formatSpeed(d.speed)}
-          <div style={{ fontSize: "var(--text-2xs)", color: "var(--text-tertiary)" }}>
-            {formatBytes(d.downloaded)} / {formatBytes(d.size)}
-          </div>
-        </div>
-        <div className="row__num row__num--eta">
-          {running ? formatEta(left, d.speed) : "—"}
-          <div className="row__actions" onClick={(e) => e.stopPropagation()}>
-            {d.status === "pendingApproval" ? (
-              <>
-                <button className="iconbtn" title="Approve" onClick={() => void attempt(set, () => api.approve([d.id]))}>
-                  <Icon name="approve" />
-                </button>
-                <button className="iconbtn" title="Reject" onClick={() => void attempt(set, () => api.reject([d.id]))}>
-                  <Icon name="reject" />
-                </button>
-              </>
-            ) : running ? (
-              <button className="iconbtn" title="Pause" onClick={() => void attempt(set, () => api.pause([d.id]))}>
-                <Icon name="pause" />
+      </div>
+
+      <div className="row__spark">
+        {running && d.samples.length > 2 ? <Sparkline data={d.samples} width={160} height={28} /> : null}
+      </div>
+
+      <div className="row__numbers t-caption-1">
+        {formatSpeed(d.speed)}
+        <small className="t-caption-5">
+          {formatBytes(d.downloaded)} of {formatBytes(d.size)}
+        </small>
+      </div>
+
+      <div className="row__end">
+        <span className="row__numbers t-caption-1">{running ? formatEta(left, d.speed) : "—"}</span>
+        <div className="row__actions" onClick={(e) => e.stopPropagation()}>
+          {d.status === "pendingApproval" ? (
+            <>
+              <button className="btn btn--icon" title="Approve" aria-label={`Approve ${d.name}`} onClick={() => void attempt(set, () => api.approve([d.id]))}>
+                <Icon name="check" size={16} />
               </button>
-            ) : d.status === "paused" || d.status === "queued" ? (
-              <button className="iconbtn" title="Resume" onClick={() => void attempt(set, () => api.resume([d.id]))}>
-                <Icon name="play" />
+              <button className="btn btn--icon" title="Reject" aria-label={`Reject ${d.name}`} onClick={() => void attempt(set, () => api.reject([d.id]))}>
+                <Icon name="x" size={16} />
               </button>
-            ) : d.status === "failed" ? (
-              <button className="iconbtn" title="Retry" onClick={() => void attempt(set, () => api.retry([d.id]))}>
-                <Icon name="retry" />
-              </button>
-            ) : null}
-            <button className="iconbtn" title="Show in folder" onClick={() => void attempt(set, () => api.revealPath(d.saveDir))}>
-              <Icon name="folder" />
+            </>
+          ) : running ? (
+            <button className="btn btn--icon" title="Pause" aria-label={`Pause ${d.name}`} onClick={() => void attempt(set, () => api.pause([d.id]))}>
+              <Icon name="pause" size={16} />
             </button>
-          </div>
+          ) : d.status === "paused" || d.status === "queued" ? (
+            <button className="btn btn--icon" title="Resume" aria-label={`Resume ${d.name}`} onClick={() => void attempt(set, () => api.resume([d.id]))}>
+              <Icon name="play" size={16} />
+            </button>
+          ) : d.status === "failed" ? (
+            <button className="btn btn--icon" title="Retry" aria-label={`Retry ${d.name}`} onClick={() => void attempt(set, () => api.retry([d.id]))}>
+              <Icon name="retry" size={16} />
+            </button>
+          ) : null}
+          <button className="btn btn--icon" title="Show in folder" aria-label={`Show ${d.name} in folder`} onClick={() => void attempt(set, () => api.revealPath(d.saveDir))}>
+            <Icon name="folder" size={16} />
+          </button>
         </div>
       </div>
     </div>

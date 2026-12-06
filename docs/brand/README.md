@@ -6,7 +6,7 @@
 |---|---|---|
 | File | `assets/brand/flowget.svg` | `assets/brand/develoapp.svg` |
 | Idea | an **F** whose stem becomes the download arrow | a **D** with a play notch, drawn as a bracket |
-| Field | squircle, `#7C5CFF → #4F7CFF → #22D3EE` | near-black, accent stroke `#22D3EE → #7C5CFF` |
+| Field | flat squircle, `Primary/500` `#2B5BE4` | flat `#000000`, accent stroke `#22D3EE` |
 | Use | the product: window, tray, installer, extension | the studio: site header, footer, social |
 
 The squircle is a superellipse (exponent 4.2), which is why the corners read
@@ -32,14 +32,15 @@ site/assets/                        what the DeveloApp site serves
 | token | value | where |
 |---|---|---|
 | `--accent` | `#4F7CFF` | default accent, buttons, selection |
-| flow violet | `#7C5CFF` | gradient start |
-| flow cyan | `#22D3EE` | gradient end, the DeveloApp stroke |
+| flow violet | `#5B3FD6` | the `violet` accent, the brand's second hue |
+| flow cyan | `#22D3EE` | the DeveloApp stroke, the `cyan` accent |
 | ink | `#EEF1F8` on `#0B0E15` | the dark theme |
 | warn | `#FBBF24` | **pending approval** — the one state that should catch an eye |
 
 Six accents ship in Settings (`flow`, `violet`, `cyan`, `emerald`, `amber`,
-`rose`); the marks keep the flow gradient so the identity does not change with
-a preference.
+`rose`); the marks keep the flow blue so the identity does not change with a
+preference. The marks are **flat**: `docs/design/DESIGN-SYSTEM.md` §4 bans a
+gradient on a surface, and the mark is a surface.
 
 ## Redraw
 

@@ -1,5 +1,8 @@
 import { useEffect } from "react";
 import { useStore } from "../lib/store";
+import { Icon, type IconName } from "./Icons";
+
+const ICON: Record<string, IconName> = { ok: "check", warn: "bell", error: "reject", info: "globe" };
 
 export function Toasts() {
   const { state, set } = useStore();
@@ -14,30 +17,15 @@ export function Toasts() {
   }, [last, set]);
 
   return (
-    <div style={{ position: "fixed", right: 18, bottom: 40, display: "flex", flexDirection: "column", gap: 8, zIndex: 50 }}>
+    <div className="toasts" aria-live="polite">
       {state.toasts.slice(-3).map((t) => (
-        <div
-          key={t.id}
-          role="status"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 9,
-            padding: "9px 13px",
-            borderRadius: 10,
-            background: "var(--surface-raised)",
-            border: "1px solid var(--border)",
-            borderLeft: `3px solid var(--${t.level === "ok" ? "ok" : t.level === "warn" ? "warn" : t.level === "error" ? "danger" : "info"})`,
-            boxShadow: "var(--shadow-2)",
-            fontSize: "var(--text-sm)",
-            maxWidth: 420,
-            animation: "toast-in var(--dur-base) var(--ease-out)",
-          }}
-        >
-          {t.message}
+        <div key={t.id} className={`toast toast--${t.level}`} role="status">
+          <span className="toast__icon">
+            <Icon name={ICON[t.level] ?? "globe"} size={16} />
+          </span>
+          <span className="t-body-6">{t.message}</span>
         </div>
       ))}
-      <style>{`@keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }`}</style>
     </div>
   );
 }
