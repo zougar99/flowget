@@ -20,8 +20,12 @@ jobs:
         shell: bash
         run: |
           set +e
+          # The binary is built first, so the crate downloads are not mixed
+          # into the answer the check prints.
+          cargo build --bin make-extension > build.txt 2>&1
+          echo "build exit=$?"
           # The CI `extension` job runs this, on this system: the same command.
-          cargo run --bin make-extension -- --check > check.txt 2>&1
+          ./target/debug/make-extension --check > check.txt 2>&1
           echo "make-extension exit=$?"
           cat check.txt | head -30
           # And the compiler, for the whole tree.
