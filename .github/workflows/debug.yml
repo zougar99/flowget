@@ -1,0 +1,24 @@
+name: debug-build
+on:
+  push:
+    branches: ["arena/fe3056df-flowget"]
+jobs:
+  errors:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+      - name: check
+        shell: bash
+        run: |
+          cargo check --all-targets --keep-going --message-format=short > errors.txt 2>&1
+          echo "exit=$?"
+          grep -E ": error" errors.txt | head -40
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: errors
+          path: errors.txt
