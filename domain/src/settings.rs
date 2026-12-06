@@ -41,5 +41,4 @@ impl Default for UpdateSettings {
 }
 
 /// The address the check asks, unless the user changed it.
-pub const DEFAULT_CHECK_URL: &str =
-    "https://api.github.com/repos/zougar99/flowget/releases/latest";
+pub const DEFAULT_CHECK_URL: &str = "https://api.github.com/repos/zougar99/flowget/releases/latest";
