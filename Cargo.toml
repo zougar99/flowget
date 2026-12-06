@@ -7,7 +7,7 @@ exclude = ["installer"]
 
 [package]
 name = "flowget"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2021"
 description = "A desktop download manager inspired by classic Windows download managers"
 

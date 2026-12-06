@@ -11,7 +11,7 @@
 #>
 
 param(
-    [string]$Version = "0.7.1",
+    [string]$Version = "0.7.2",
     [switch]$SkipBuild
 )
 
@@ -68,8 +68,9 @@ Browser bridge:
     extension\firefox\manifest.json.
 
   The browser companion talks to the app through the native messaging host
-  (flowget-host.exe), so no local port is opened. app\install.ps1 registers
-  the host for a normal install; the setup.exe does it too.
+  (flowget-host.exe), so no local port is opened. The setup.exe registers the
+  host for a normal install; a portable copy does the same with
+  `install.ps1 -SkipBuild -NoToken` from the source tree.
 
 Local control (app must be running):
   flowget.exe status | list | add <url> [--name N] [--folder D] [--mirror URL]
