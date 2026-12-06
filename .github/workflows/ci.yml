@@ -268,25 +268,34 @@ jobs:
         working-directory: app/src-tauri
         shell: bash
         run: |
-          set +e
+          # `set -o pipefail` matters: without it the pipeline exits with tee's
+          # status and this step is green while the test is red. That bug shipped
+          # once in this very workflow and hid a failing test for a whole run.
+          set -euo pipefail
           cargo test --test download_e2e -- --nocapture 2>&1 | tee e2e.log
-          echo "code=$?" >> "$GITHUB_OUTPUT"
+          # A negative control, so "the step is green" cannot mean "nothing
+          # ran". This asserts the log contains the four test names that must
+          # have executed; a build that silently skipped them fails here.
+          for name in start_download_writes_a_file an_unapproved_download_writes_nothing \
+                      a_failed_download_reports_an_error an_existing_file_is_not_overwritten; do
+            grep -q "test $name ... ok" e2e.log || {
+              echo "::error title=B2::the test $name did not run or did not pass"
+              exit 1
+            }
+          done
           {
             echo "## download_e2e"
             echo '```'
-            # Everything the compiler or the test said, not just the lines
-            # that start with "error": a missing module is reported as
-            # "error[E0432] ... unresolved import" AND the useful part is the
-            # note under it.
-            grep -E "^(test |running |test result)|^error|^  -->|^   =|^note:|unresolved|cannot find|no function" e2e.log | head -60
+            grep -E "^test |^test result" e2e.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "four e2e tests ran, four passed" >> "$GITHUB_STEP_SUMMARY"
 
       # The job log lives in a blob store this sandbox cannot read. A pull
       # request comment is the readable channel, so the failure is posted
       # there before the step is allowed to fail the job.
       - name: Say why, on the pull request
-        if: always() && steps.e2e.outputs.code != '0'
+        if: failure()
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -303,13 +312,6 @@ jobs:
           cat comment.md
           gh pr comment "${{ github.event.pull_request.number }}" --body-file comment.md || true
 
-      - name: Fail if the test failed
-        working-directory: app/src-tauri
-        shell: bash
-        run: |
-          code="${{ steps.e2e.outputs.code }}"
-          echo "cargo test exit: $code"
-          test "$code" = "0"
 
   # The style of the code is not a matter of taste once more than one person
   # touches it: a line over the width of `rustfmt.toml` is a diff nobody can
