@@ -172,13 +172,11 @@ test("the settings the app offers all reach the extension", () => {
     panelMaxLinks: 120,
     minImageKb: 40,
     imageExts: "png jpg",
-    preferWebsocket: true,
     menuOpen: true
   });
   assert.equal(s.panelMaxLinks, 120);
   assert.equal(s.minImageKb, 40);
   assert.deepEqual(s.imageExts, ["png", "jpg"]);
-  assert.equal(s.preferWebsocket, true);
   assert.equal(s.menuOpen, true);
   // Nonsense is clamped, never trusted: a page cannot ask for 10 000 links.
   assert.equal(FG.normalizeSettings({ panelMaxLinks: 100000 }).panelMaxLinks, 500);

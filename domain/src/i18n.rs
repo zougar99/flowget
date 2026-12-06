@@ -469,10 +469,6 @@ impl Locale {
             (Locale::Darija, "browser_capture_local") => "Khoud liens locaux",
             (Locale::Ar, "browser_capture_local") => "التقاط الروابط المحلية",
             (_, "browser_capture_local") => "Capture local links",
-            (Locale::Fr, "browser_prefer_ws") => "Préférer WebSocket",
-            (Locale::Darija, "browser_prefer_ws") => "Fddel WebSocket",
-            (Locale::Ar, "browser_prefer_ws") => "تفضيل WebSocket",
-            (_, "browser_prefer_ws") => "Prefer WebSocket",
             (Locale::Fr, "browser_min_image") => "Plus petite image (Ko)",
             (Locale::Darija, "browser_min_image") => "Sghira image (KB)",
             (Locale::Ar, "browser_min_image") => "أصغر صورة (ك.ب)",
@@ -535,10 +531,6 @@ impl Locale {
             (Locale::Darija, "browser_take_local") => "Khoud hta localhost w les adresses privées",
             (Locale::Ar, "browser_take_local") => "التقاط localhost والعناوين الخاصة",
             (_, "browser_take_local") => "Also take localhost and private addresses",
-            (Locale::Fr, "browser_try_ws") => "Essayer le WebSocket avant la messagerie native",
-            (Locale::Darija, "browser_try_ws") => "Jerreb WebSocket qbel native messaging",
-            (Locale::Ar, "browser_try_ws") => "تجربة WebSocket قبل المراسلة الأصلية",
-            (_, "browser_try_ws") => "Try the WebSocket before native messaging",
             (Locale::Fr, "browser_intro") => {
                 "L'extension envoie les liens cliqués à cette application."
             }

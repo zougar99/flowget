@@ -3415,6 +3415,12 @@ impl FlowGetApp {
     /// or whose ffmpeg is not there, waits for the next frame — nothing is
     /// lost and nothing spins.
     fn start_dash_merges(&mut self) {
+        // The switch is in Preferences ("Join the tracks of a stream
+        // automatically"); with it off the pair of rows stays as it is, and
+        // "Join into MP4" is still there for a single pair, by hand.
+        if !self.prefs.merge_dash {
+            return;
+        }
         let halves: Vec<(u64, crate::model::DashHalf)> = self
             .rows
             .iter()
@@ -4451,9 +4457,6 @@ impl FlowGetApp {
                         }
                         if let Some(v) = value.get("imageExts").and_then(|v| v.as_str()) {
                             settings.image_exts = v.to_string();
-                        }
-                        if let Some(v) = value.get("preferWebsocket").and_then(|v| v.as_bool()) {
-                            settings.prefer_websocket = v;
                         }
                         if let Some(v) = value.get("captureDelayMs").and_then(|v| v.as_u64()) {
                             settings.capture_delay_ms = v.min(u32::MAX as u64) as u32;
@@ -8617,9 +8620,6 @@ impl FlowGetApp {
                         ui.end_row();
                         ui.label(self.tr("browser_capture_local"));
                         ui.checkbox(&mut settings.capture_local, self.tr("browser_take_local"));
-                        ui.end_row();
-                        ui.label(self.tr("browser_prefer_ws"));
-                        ui.checkbox(&mut settings.prefer_websocket, self.tr("browser_try_ws"));
                         ui.end_row();
                     });
 

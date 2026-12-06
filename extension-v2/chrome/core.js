@@ -171,7 +171,6 @@
         .split(/[\s,]+/)
         .filter(Boolean)
         .map(function (value) { return value.toLowerCase().replace(/^\./, ""); }),
-      preferWebsocket: !!pick(raw, ["preferWebsocket", "prefer_websocket"], false),
       blocklist: blockedSites(raw)
     };
   }

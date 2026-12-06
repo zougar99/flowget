@@ -875,7 +875,6 @@ pub struct BrowserSettings {
     /// The image extensions collected by "Download all images".
     pub image_exts: String,
     /// Try the local WebSocket before native messaging.
-    pub prefer_websocket: bool,
     /// Milliseconds to wait for the app's WebSocket before native fallback.
     pub capture_delay_ms: u32,
     /// Send the referrer of the page with a captured link.
@@ -916,7 +915,6 @@ impl Default for BrowserSettings {
             panel_max_links: 50,
             min_image_kb: 100,
             image_exts: DEFAULT_IMAGE_EXTS.to_string(),
-            prefer_websocket: true,
             capture_delay_ms: 700,
             send_referrer: true,
             capture_local: false,
@@ -1730,7 +1728,6 @@ mod tests {
         assert!(settings.alt_click);
         assert!(settings.panel);
         assert!(settings.notify_complete);
-        assert!(settings.prefer_websocket);
         assert!(settings.send_referrer);
         assert!(!settings.capture_local);
         assert_eq!(settings.panel_max_links, 50);
