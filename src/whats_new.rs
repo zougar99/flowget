@@ -105,8 +105,11 @@ mod tests {
     #[test]
     fn a_version_without_notes_says_nothing() {
         // A version newer than the sheet has no entry: it stays quiet rather
-        // than showing the notes of an older one.
-        assert!(notes_for("0.7.0", "0.6.0").is_none());
+        // than showing the notes of an older one. The example must be a
+        // version no release will ever carry, or this test fails the day its
+        // number is used - which is what happened to the 0.7.0 that used to
+        // stand here.
+        assert!(notes_for("0.9.99-future", "0.6.0").is_none());
     }
 
     #[test]
