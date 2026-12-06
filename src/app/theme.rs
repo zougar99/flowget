@@ -7,7 +7,11 @@
 //! grow.
 
 use crate::design;
-use eframe::egui::Color32;
+use crate::model::Theme;
+use eframe::egui::{Color32, Rect, Vec2};
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 /// The accent in force (the one the user picked in Preferences). It is a
 /// function and not a constant since Prism's six presets arrived: the painters
@@ -163,3 +167,20 @@ pub(super) fn save_png(path: &Path, image: &egui::ColorImage) -> Result<(), Stri
         .ok_or_else(|| "the picture had an unexpected size".to_string())?;
     rgba.save(path).map_err(|e| e.to_string())
 }
+
+// ---------------------------------------------------------------- the palette
+
+/// True when the dark theme is on. The painted parts of the window follow it.
+pub(super) static DARK_MODE: AtomicBool = AtomicBool::new(false);
+
+/// The window behind everything: the canvas the glass sits on.
+pub(super) const BG: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEE);
+/// A raised sheet (the light theme's cards are white porcelain).
+pub(super) const WHITE: Color32 = Color32::WHITE;
+
+pub(super) const SIDEBAR: Color32 = Color32::from_rgb(0xF8, 0xF9, 0xFC); // --glass-tint, light
+pub(super) const MENU_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF); // --surface-overlay
+pub(super) const BORDER: Color32 = Color32::from_rgb(0xE3, 0xE5, 0xEB); // --border-default, light
+pub(super) const GRID: Color32 = Color32::from_rgb(0xF0, 0xF1, 0xF5); // --divider, light
+pub(super) const TEXT: Color32 = Color32::from_rgb(0x11, 0x13, 0x18); // --text-primary, light
+pub(super) const MUTED: Color32 = Color32::from_rgb(0x5E, 0x63, 0x73); // --text-tertiary, light

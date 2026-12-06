@@ -3568,6 +3568,10 @@ pub struct GrabLink {
     pub name: String,
     pub category: Category,
     pub selected: bool,
+    /// `Referer` + `User-Agent` the page (or yt-dlp) needs for this URL. A
+    /// googlevideo or CDN link answers 403 to a request without them, and a
+    /// row that looks right in the list then fails in the engine.
+    pub headers: Vec<(String, String)>,
 }
 
 pub fn scan_links(page_url: &str, filter: GrabFilter) -> Result<Vec<GrabLink>, String> {
@@ -3648,7 +3652,8 @@ pub fn scan_links(page_url: &str, filter: GrabFilter) -> Result<Vec<GrabLink>, S
                 name,
                 category,
                 selected: !dashed,
-            });
+            headers: Vec::new(),
+                });
         }
     }
 

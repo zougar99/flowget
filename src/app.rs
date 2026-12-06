@@ -1,8 +1,9 @@
 mod theme;
 
 use theme::{
-    accent, amber, dark_mode, describe_ago, domain_of, green, muted_color, paint_accent_gradient,
-    red, save_png, short_bytes, text_color,
+    accent, accent_soft_color, accent_text_color, amber, dark_mode, describe_ago, domain_of, green,
+    muted_color, paint_accent_gradient, red, save_png, short_bytes, text_color, BG, BORDER, GRID,
+    DARK_MODE, MENU_BG, MUTED, SIDEBAR, TEXT, WHITE,
 };
 
 use crate::design;
@@ -178,9 +179,6 @@ impl ClipboardMonitor {
     }
 }
 
-/// True when the dark theme is on. The painted parts of the window follow it.
-static DARK_MODE: AtomicBool = AtomicBool::new(false);
-
 
 
 
@@ -268,11 +266,6 @@ fn extract_folder(path: &Path) -> PathBuf {
 // raised card, a quiet line), so the two themes can move together and a third
 // one would only be a new block.
 // ---------------------------------------------------------------------------
-
-/// The window behind everything: the canvas the glass sits on.
-const BG: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEE);
-/// A raised sheet (the light theme's cards are white porcelain).
-const WHITE: Color32 = Color32::WHITE;
 
 fn panel_fill(theme: Theme) -> Color32 {
     match theme {
@@ -367,13 +360,6 @@ fn grid_fill(theme: Theme) -> Color32 {
         Theme::Dark => Color32::from_rgb(0x1A, 0x1B, 0x23), // --surface-overlay
     }
 }
-
-const SIDEBAR: Color32 = Color32::from_rgb(0xF8, 0xF9, 0xFC); // --glass-tint, light
-const MENU_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF); // --surface-overlay
-const BORDER: Color32 = Color32::from_rgb(0xE3, 0xE5, 0xEB); // --border-default, light
-const GRID: Color32 = Color32::from_rgb(0xF0, 0xF1, 0xF5); // --divider, light
-const TEXT: Color32 = Color32::from_rgb(0x11, 0x13, 0x18); // --text-primary, light
-const MUTED: Color32 = Color32::from_rgb(0x5E, 0x63, 0x73); // --text-tertiary, light
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
