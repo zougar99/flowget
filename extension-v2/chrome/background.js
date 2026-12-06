@@ -213,13 +213,31 @@ function onDownloadCreated(item) {
 /** How long a paused browser copy waits for the app before it is resumed. */
 const DECISION_WAIT_MS = 20000;
 
+/** How often the row of the capture is read while a copy is held. */
+const DECISION_POLL_MS = 2000;
+
+/**
+ * How long a copy is held for a capture the app has seen but has not answered
+ * on. The user may leave the decision for hours: the browser's copy is the only
+ * thing that keeps the download, so the hold is long by design.
+ */
+const DECISION_PENDING_LIMIT_MS = DECISION_WAIT_MS * 15;
+
 /**
  * Watches the app's answer for one paused browser download.
  *
- * `pending` (or no answer at all) means the app is still asking the user, or
- * is not running: the browser's copy is resumed, because an unapproved
- * download must never be lost. `started` means FlowGet fetched the file
- * itself, so the browser's copy is cancelled and its row erased.
+ * The answer is `FG.copyDecision(row)`:
+ *   "wait"    the app is asking the user: the copy stays paused.
+ *   "take"    the app owns the bytes: the copy is cancelled and erased.
+ *   "release" the app said no: the copy is resumed, so the user keeps the file.
+ *
+ * Two deadlines keep this from holding a file for ever:
+ *   - the app never answered at all (closed, or the host is gone): the copy is
+ *     resumed after `DECISION_WAIT_MS`, so a download is never lost to a
+ *     bridge that is not there;
+ *   - the app saw the capture and still says "waiting" after
+ *     `DECISION_PENDING_LIMIT_MS`: the app is not going to take it, so the
+ *     browser gets the file back instead of holding it with no explanation.
  */
 function waitForDecision(capture, downloadId) {
   var started = Date.now();
@@ -264,7 +282,7 @@ function waitForDecision(capture, downloadId) {
             // Rejected or removed: no byte was ever written.
             resumeBrowserCopy(downloadId);
             clearInterval(timer);
-          } else if (Date.now() - started > DECISION_WAIT_MS * 15) {
+          } else if (Date.now() - started > DECISION_PENDING_LIMIT_MS) {
             // Still asking the user: the copy stays paused, and the watcher
             // keeps waiting. A long wait is not a failure: the user may
             // approve the file an hour later, and the browser's copy is the
@@ -272,6 +290,11 @@ function waitForDecision(capture, downloadId) {
             // minutes with no answer means the app is not going to take it:
             // hand the file back to the browser rather than hold it for ever
             // with no window on screen to explain why.
+            //
+            // The waiting row goes with it. Leaving it would download the
+            // same file twice the day the user pressed "Download" on a row
+            // whose bytes the browser already fetched.
+            sendNative({ action: "reject", id: row.id }).catch(function () {});
             resumeBrowserCopy(downloadId);
             clearInterval(timer);
           }
@@ -284,7 +307,7 @@ function waitForDecision(capture, downloadId) {
       clearInterval(timer);
       resumeBrowserCopy(downloadId);
     }
-  }, 2000);
+  }, DECISION_POLL_MS);
 }
 
 /**

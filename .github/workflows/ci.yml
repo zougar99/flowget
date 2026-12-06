@@ -36,8 +36,20 @@ jobs:
               grep -E "^(error|warning: unused)" build.log | head -40
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            grep -E "^error" build.log | head -10 | while IFS= read -r line; do
-              echo "::error title=cargo::${line//$'\n'/ }"
+            # `--message-format=short` writes `path:line:col: error[E0308]: ...`:
+            # the old filter looked for a line that *starts* with `error`, so
+            # it never matched and a red job had no visible reason. The path is
+            # lifted into the annotation, so the error lands on the line itself.
+            grep -E ": error(\[|:)" build.log | head -20 | while IFS= read -r line; do
+              loc=${line%%: error*}
+              file=${loc%%:*}
+              rest=${loc#*:}
+              lineno=${rest%%:*}
+              if [ -n "$file" ] && [ -n "$lineno" ]; then
+                echo "::error file=$file,line=$lineno,title=cargo::${line//$'\n'/ }"
+              else
+                echo "::error title=cargo::${line//$'\n'/ }"
+              fi
             done
             # The whole output becomes a comment on the pull request: a log
             # that nobody can open is the same as no log at all.
@@ -62,13 +74,13 @@ jobs:
             {
               echo "## cargo test failed"
               echo '```'
-              grep -E "^(error|test .* FAILED|---- .* stdout)" test.log | head -60
+              grep -E "(: error(\[|:)|test .* FAILED|---- .* stdout)" test.log | head -60
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
             # A failed test is also an annotation and a comment on the pull
             # request: the job log lives in a blob store that some sandboxes
             # cannot open.
-            grep -E "^(error|test .* FAILED|---- .* stdout|assertion|left:|right:)" test.log | head -10 | while IFS= read -r line; do
+            grep -E "(: error(\[|:)|test .* FAILED|---- .* stdout|assertion|left:|right:)" test.log | head -10 | while IFS= read -r line; do
               echo "::error title=cargo test::${line//$'\n'/ }"
             done
             if [ -n "$PR" ]; then

@@ -2443,8 +2443,10 @@ impl FlowGetApp {
         if self.rows[index].d.status != Status::PendingApproval {
             return;
         }
-        self.remove_row(id);
+        // The note is built before the row goes: `remove_row` takes `&mut self`,
+        // and a `self.tr(..)` that is still borrowed cannot survive it.
         let note = format!("{}: {}", self.tr("reject"), self.tr("pending_help"));
+        self.remove_row(id);
         self.set_note(note);
     }
 
@@ -4579,14 +4581,22 @@ impl FlowGetApp {
                             "running": true
                         });
                     }
-                    let Some(row) = self.rows.iter().find(|r| r.d.id == id) else {
+                    // A bool, not the row: the answer below takes `&mut self`,
+                    // and a row borrowed from `self.rows` cannot survive it.
+                    if self.index_of(id).is_none() {
                         return serde_json::json!({
                             "status": "error",
                             "message": format!("there is no download with the number {id}"),
                             "running": true
                         });
-                    };
-                    if row.d.status != Status::PendingApproval {
+                    }
+                    let is_pending = self
+                        .rows
+                        .iter()
+                        .find(|r| r.d.id == id)
+                        .map(|row| row.d.status == Status::PendingApproval)
+                        .unwrap_or(false);
+                    if !is_pending {
                         return serde_json::json!({
                             "status": "error",
                             "message": "this download is not waiting for approval",
@@ -4629,13 +4639,13 @@ impl FlowGetApp {
                             // A resume of a capture that waits for approval is
                             // the approval: the extension and the CLI mean "the
                             // user said yes" when they ask for a pending row.
-                            if self
+                            let pending = self
                                 .rows
                                 .iter()
                                 .find(|r| r.d.id == id)
                                 .map(|r| r.d.status == Status::PendingApproval)
-                                .unwrap_or(false)
-                            {
+                                .unwrap_or(false);
+                            if pending {
                                 self.approve_row(id);
                             } else {
                                 self.start_specific(id, false);
