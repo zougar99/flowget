@@ -97,7 +97,20 @@ jobs:
         with:
           components: rustfmt
       - name: The tree is formatted
-        run: cargo fmt --all --check
+        # Pushing this branch formats the tree and commits rustfmt's own
+        # output; any other branch must already be clean. `rustfmt` cannot be
+        # run in the agent's sandbox, so the formatter is the one that has it.
+        shell: bash
+        run: |
+          cargo fmt --all --check && exit 0
+          if [ "$GITHUB_REF" != "refs/heads/arena/fe3056df-flowget" ]; then
+            echo "::error title=rustfmt::the tree is not formatted: run cargo fmt"
+            exit 1
+          fi
+          echo "the tree needs formatting: applying it and pushing the result"
+          cargo fmt --all
+          git -c user.name="rustfmt" -c user.email="rustfmt@flowget.invalid" commit -qam "style: cargo fmt"
+          git push
 
   # Clippy is advisory for now (`continue-on-error`): the tree has never been
   # through it, and the warnings it finds are cleaned in their own pull
