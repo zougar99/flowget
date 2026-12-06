@@ -181,6 +181,8 @@ jobs:
             echo
             echo "**Linux** — \`sudo apt install ./FlowGet*.deb\`, or \`chmod +x FlowGet*.AppImage && ./FlowGet*.AppImage\`."
             echo
+            echo "Every file above has a line in \`SHA256SUMS\` — \`sha256sum -c SHA256SUMS --ignore-missing\` before you run it."
+            echo
             echo "A capture from the browser always lands in **Pending approval** and does not start until you say so."
           } > notes.md
           cat notes.md
@@ -211,6 +213,11 @@ jobs:
             exit 1
           fi
           printf 'uploading %s\n' "${files[@]}"
+          # The checksums are part of the release, not a nicety: a file that
+          # arrived wrong, or from somewhere else, is caught before it runs.
+          ( cd artifacts && sha256sum $(printf '%s\n' "${files[@]}" | sed 's|^artifacts/||')) > SHA256SUMS
+          cat SHA256SUMS
+          files+=(SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" \
             --title "FlowGet ${{ needs.version.outputs.version }}" \
             --notes-file notes.md \
