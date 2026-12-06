@@ -72,6 +72,8 @@ function renderDownloads(rows) {
     name.textContent = row.filename || row.url;
     name.title = row.url;
     var percent = row.size > 0 ? Math.round((row.downloaded / row.size) * 100) + "%" : "";
+    var pending = row.pending === true ||
+      /approval|atente|انتظار/i.test(String(row.status || ""));
     var kind = document.createElement("span");
     // Prism's status tokens in the popup too: the same green, amber, red and
     // blue as the row of the app.
@@ -83,6 +85,22 @@ function renderDownloads(rows) {
     );
     kind.textContent = (status || "") + (percent ? " · " + percent : "");
     li.append(name, kind);
+    // A capture that waits for the user has its answer here too: clicking
+    // Download is the same yes as the button in the app, and Reject gives the
+    // file back to the browser without downloading anything.
+    if (pending) {
+      var yes = document.createElement("button");
+      yes.textContent = "Download";
+      yes.addEventListener("click", function () {
+        send({ action: "approve", id: row.id }).then(refreshList);
+      });
+      var no = document.createElement("button");
+      no.textContent = "Reject";
+      no.addEventListener("click", function () {
+        send({ action: "reject", id: row.id }).then(refreshList);
+      });
+      li.append(yes, no);
+    }
     // A running row carries its bar: the number is not the only thing the eye
     // can read at a glance.
     if (row.size > 0 && row.downloaded > 0 && row.downloaded < row.size) {

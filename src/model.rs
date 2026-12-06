@@ -9,6 +9,11 @@ pub const APP_NAME: &str = "FlowGet";
 pub enum Status {
     #[default]
     Queued,
+    /// A capture from a browser (or any automatic source) that has not been
+    /// approved yet: no byte is fetched while a row is here. It exists so the
+    /// app can say "this is waiting for you" instead of "paused", which is
+    /// what an unapproved download used to look like.
+    PendingApproval,
     Downloading,
     Paused,
     Complete,
@@ -19,6 +24,7 @@ impl Status {
     pub fn label(self) -> &'static str {
         match self {
             Status::Queued => "Queued",
+            Status::PendingApproval => "Waiting for approval",
             Status::Downloading => "Downloading",
             Status::Paused => "Paused",
             Status::Complete => "Complete",
@@ -29,19 +35,31 @@ impl Status {
     pub fn is_unfinished(self) -> bool {
         matches!(
             self,
-            Status::Queued | Status::Downloading | Status::Paused | Status::Error
+            Status::Queued
+                | Status::PendingApproval
+                | Status::Downloading
+                | Status::Paused
+                | Status::Error
         )
     }
 
     /// Sort order used by the download table: active work first, finished last.
+    /// A row that waits for the user comes before the queue: it is the only
+    /// thing in the list that cannot make progress on its own.
     pub fn rank(self) -> u8 {
         match self {
-            Status::Downloading => 0,
-            Status::Queued => 1,
-            Status::Paused => 2,
-            Status::Error => 3,
-            Status::Complete => 4,
+            Status::PendingApproval => 0,
+            Status::Downloading => 1,
+            Status::Queued => 2,
+            Status::Paused => 3,
+            Status::Error => 4,
+            Status::Complete => 5,
         }
+    }
+
+    /// True for the one state where the engine must not be started.
+    pub fn waits_for_the_user(self) -> bool {
+        self == Status::PendingApproval
     }
 }
 
@@ -931,6 +949,13 @@ pub struct Prefs {
     /// way IDM does it): the window shows the details, the bytes are already
     /// coming.
     pub start_while_asking: bool,
+    /// Start a **captured** download (browser, watched folder) without asking.
+    ///
+    /// Off by default: a capture lands in `PendingApproval` and waits. It is
+    /// the one switch that turns the old behaviour back on, and it is a
+    /// separate decision from `auto_start`, which is about the queue.
+    #[serde(default)]
+    pub auto_start_captures: bool,
     /// The transfer window (the progress of one download) opens when it starts.
     pub show_transfer_window: bool,
     pub scheduler: Scheduler,
@@ -1035,6 +1060,7 @@ impl Default for Prefs {
             auto_organize: false,
             dont_show_complete: false,
             start_while_asking: true,
+            auto_start_captures: false,
             show_transfer_window: true,
             scheduler: Scheduler::default(),
             theme: Theme::Light,
@@ -2087,5 +2113,65 @@ mod tests {
         // A note alone is not a referrer.
         d.referrer.clear();
         assert_eq!(d.referrer(), "");
+    }
+
+    #[test]
+    fn a_capture_waits_for_approval_by_default() {
+        // The bug that started this work: a captured link was started with
+        // nobody's consent. The default must be "ask", and only the explicit
+        // switch can change it.
+        let prefs = Prefs::default();
+        assert!(
+            !prefs.auto_start_captures,
+            "a fresh install must never start a capture on its own"
+        );
+        // And the switch must survive a save/load round trip.
+        let mut prefs = prefs;
+        prefs.auto_start_captures = true;
+        let json = serde_json::to_string(&prefs).expect("prefs serialize");
+        let back: Prefs = serde_json::from_str(&json).expect("prefs load");
+        assert!(back.auto_start_captures);
+    }
+
+    #[test]
+    fn an_old_state_file_waits_for_approval_too() {
+        // A state.json written before the switch existed has no
+        // `auto_start_captures` key: it must load as "ask", not as "take".
+        let prefs: Prefs = serde_json::from_str("{}").expect("empty prefs must load");
+        assert!(!prefs.auto_start_captures);
+    }
+
+    #[test]
+    fn a_waiting_capture_is_unfinished_and_sorts_first() {
+        // It is not a failure and not an idle row: it waits for the user, and
+        // it belongs at the top of the list, before the paused and queued ones.
+        assert!(Status::PendingApproval.is_unfinished());
+        assert!(Status::PendingApproval.waits_for_the_user());
+        assert!(!Status::Complete.waits_for_the_user());
+        assert!(!Status::Error.waits_for_the_user());
+        assert!(!Status::Paused.waits_for_the_user());
+        assert!(
+            Status::PendingApproval.rank() < Status::Queued.rank(),
+            "a row that waits for a yes/no is the first thing the eye must find"
+        );
+        assert_eq!(Status::PendingApproval.label(), "Waiting for approval");
+    }
+
+    #[test]
+    fn the_new_status_round_trips_and_nothing_else_becomes_it() {
+        // A state file written by this build reads back as the same state, and
+        // no other word is read as "waiting": an unknown status is an error,
+        // never a silent "start it" or a silent "ask".
+        let json = serde_json::to_string(&Status::PendingApproval).expect("status serialize");
+        let back: Status = serde_json::from_str(&json).expect("the status loads");
+        assert_eq!(back, Status::PendingApproval);
+        assert_eq!(json, "\"PendingApproval\"");
+
+        let unknown: Result<Status, _> = serde_json::from_str("\"Something else\"");
+        assert!(unknown.is_err(), "an unknown status must not be invented");
+        // The older states are untouched: a file written before this variant
+        // existed loads exactly as it did.
+        let old: Status = serde_json::from_str("\"Queued\"").expect("old status loads");
+        assert_eq!(old, Status::Queued);
     }
 }

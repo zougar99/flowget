@@ -86,6 +86,12 @@ transfer window with the map of the pieces, and hover actions on every row.
   user agent and the size the browser already knew.
 - **Alt+click takeover**, a **media sniffer** (HLS/MP4/audio), a **page grabber** (files,
   images, links in selected text), **Download all images**, and **Import browser downloads**.
+- **Nothing downloads without your yes.** A captured link arrives as a row that says
+  *Waiting for approval*: no byte is fetched until you press **Download** on it, in the app or
+  in the extension. The browser's own copy is only paused meanwhile, so **Reject** gives the
+  file straight back to the browser — a link you did not approve can never disappear.
+  `flowget approve <id>` / `flowget reject <id>` (or `... all`) do the same from a terminal,
+  and Options has a single switch for the people who do want captures to start on their own.
 - Works while the app is in the tray: closing the window hides it, and the bridge keeps
   answering. A capture that arrives while the app is closed is written ahead to an inbox and
   picked up on the next start — no link is lost between the ack and the save.

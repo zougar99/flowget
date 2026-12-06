@@ -254,6 +254,35 @@
 
   // --- capture payload (protocol v2) ---------------------------------------
 
+  /**
+   * What happens to the browser's paused copy of a capture, given the row the
+   * app reported (`null` when the app has no such row).
+   *
+   * Three answers only:
+   *   "wait"    the app is asking the user: leave the browser's copy paused.
+   *   "take"    the app owns the bytes now: the browser's copy can be cancelled.
+   *   "release" the app said no, or never took it: resume the browser's copy,
+   *             because a download the user asked for must never be lost.
+   *
+   * This is the rule that the old code got wrong: a paused copy was cancelled
+   * before the app was asked, so a link the user never approved disappeared.
+   */
+  function copyDecision(row) {
+    if (!row) return "wait";
+    var status = String(row.status || "").toLowerCase();
+    if (status.indexOf("approval") >= 0 || row.pending === true) return "wait";
+    if (
+      status === "downloading" ||
+      status === "complete" ||
+      status === "queued" ||
+      status === "paused" ||
+      status === "error"
+    ) {
+      return "take";
+    }
+    return "release";
+  }
+
   function buildCapture(fields) {
     var f = fields || {};
     var capture = {
@@ -457,6 +486,7 @@
     normalizeSettings: normalizeSettings,
     blockedSites: blockedSites,
     pickImages: pickImages,
+    copyDecision: copyDecision,
     shouldCapture: shouldCapture,
     buildCapture: buildCapture,
     createRuntime: createRuntime

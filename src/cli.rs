@@ -42,6 +42,10 @@ pub enum Command {
     Pause(u64),
     /// Resumes a download.
     Resume(u64),
+    /// Approves a download that waits for approval.
+    Approve(u64),
+    /// Rejects a download that waits for approval.
+    Reject(u64),
     /// Removes a download from the list.
     Remove(u64),
     /// Opens the folder of a download.
@@ -64,6 +68,10 @@ Usage:
   flowget status                  Shows the state of the app
   flowget pause <id>              Pauses a download
   flowget resume <id>             Resumes a download
+  flowget approve <id>            Starts a capture that waits for your approval
+  flowget reject <id>             Throws a capture away; the browser keeps the file
+  flowget approve all             Approves every capture that waits
+  flowget reject all              Throws every waiting capture away
   flowget remove <id>             Removes a download from the list
   flowget open <id>               Opens the folder of a download
   flowget token                   Prints the token the local API asks for
@@ -160,6 +168,24 @@ pub fn parse(args: &[String]) -> Command {
             "resume" => {
                 if let Some(id) = args.get(index + 1).and_then(|v| v.parse::<u64>().ok()) {
                     return Command::Resume(id);
+                }
+                return Command::Help;
+            }
+            "approve" => {
+                if args.get(index + 1).and_then(|v| v.as_str()) == Some("all") {
+                    return Command::Approve(0);
+                }
+                if let Some(id) = args.get(index + 1).and_then(|v| v.parse::<u64>().ok()) {
+                    return Command::Approve(id);
+                }
+                return Command::Help;
+            }
+            "reject" => {
+                if args.get(index + 1).and_then(|v| v.as_str()) == Some("all") {
+                    return Command::Reject(0);
+                }
+                if let Some(id) = args.get(index + 1).and_then(|v| v.parse::<u64>().ok()) {
+                    return Command::Reject(id);
                 }
                 return Command::Help;
             }
@@ -271,6 +297,10 @@ pub fn run(command: &Command) -> i32 {
         },
         Command::Pause(id) => simple(&json!({ "action": "pause", "id": id })),
         Command::Resume(id) => simple(&json!({ "action": "resume", "id": id })),
+        // `0` is "all of them" for approve and reject, the same word the menu
+        // uses; a real download never has the number 0.
+        Command::Approve(id) => simple(&json!({ "action": "approve", "id": id })),
+        Command::Reject(id) => simple(&json!({ "action": "reject", "id": id })),
         Command::Remove(id) => simple(&json!({ "action": "remove", "id": id })),
         Command::Open(id) => simple(&json!({ "action": "open", "id": id })),
     }

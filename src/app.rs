@@ -362,6 +362,8 @@ fn grid_fill(theme: Theme) -> Color32 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
     All,
+    /// Captures that wait for a yes/no: the screen the user asked for.
+    PendingApproval,
     Unfinished,
     Finished,
     Queued,
@@ -409,6 +411,7 @@ impl Filter {
     fn title(self) -> &'static str {
         match self {
             Filter::All => "All Downloads",
+            Filter::PendingApproval => "Waiting for approval",
             Filter::Unfinished => "Unfinished",
             Filter::Finished => "Finished",
             Filter::Queued => "Queued",
@@ -424,6 +427,7 @@ impl Filter {
     fn matches(self, d: &Download) -> bool {
         match self {
             Filter::All => true,
+            Filter::PendingApproval => d.status == Status::PendingApproval,
             Filter::Unfinished => d.status.is_unfinished(),
             Filter::Finished => d.status == Status::Complete,
             Filter::Queued => d.status == Status::Queued,
@@ -462,6 +466,12 @@ enum Action {
     About,
     Quit,
     SetFilter(Filter),
+    /// A capture was approved from its row.
+    Approve(u64),
+    /// A capture was rejected from its row.
+    Reject(u64),
+    ApproveAll,
+    RejectAll,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1232,6 +1242,9 @@ struct NewDownload {
     description: String,
     category: Category,
     start_now: bool,
+    /// The row is created in `PendingApproval`: it exists, it is visible, and
+    /// no byte is fetched until the user says yes (`approve_row`).
+    pending_approval: bool,
     /// A download that arrives from the browser must not move the view of the
     /// user.
     quiet: bool,
@@ -2196,6 +2209,17 @@ impl FlowGetApp {
     }
 
     fn launch_row(&mut self, index: usize) {
+        // A row that waits for the user is not a queued row: no scheduler, no
+        // free slot and no "start all" may fetch a byte of it. This is the
+        // single gate every start path goes through.
+        if self
+            .rows
+            .get(index)
+            .map(|r| r.d.status.waits_for_the_user())
+            .unwrap_or(false)
+        {
+            return;
+        }
         // The scheduler window gates every start path; refusing changes nothing.
         let now = chrono::Local::now();
         let minutes = now.hour() * 60 + now.minute();
@@ -2391,11 +2415,61 @@ impl FlowGetApp {
         }
     }
 
+    /// The user said yes to a capture that was waiting for approval.
+    ///
+    /// It is the only transition out of `PendingApproval`: the row becomes a
+    /// normal queued download, and the usual gates (schedule, the concurrent
+    /// limit, a duplicate file) apply from there.
+    fn approve_row(&mut self, id: u64) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        if self.rows[index].d.status != Status::PendingApproval {
+            return;
+        }
+        self.rows[index].d.status = Status::Paused;
+        self.dirty = true;
+        self.start_specific(id, false);
+    }
+
+    /// The user said no: the row is removed and nothing was fetched.
+    ///
+    /// A rejected capture is not "deleted file": no byte was ever written,
+    /// because a pending row never reaches the engine.
+    fn reject_row(&mut self, id: u64) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        if self.rows[index].d.status != Status::PendingApproval {
+            return;
+        }
+        self.remove_row(id);
+        let note = format!("{}: {}", self.tr("reject"), self.tr("pending_help"));
+        self.set_note(note);
+    }
+
+    /// The captures that wait for a yes/no, oldest first.
+    fn pending_approvals(&self) -> Vec<u64> {
+        self.rows
+            .iter()
+            .filter(|r| r.d.status == Status::PendingApproval)
+            .map(|r| r.d.id)
+            .collect()
+    }
+
     fn start_specific(&mut self, id: u64, force_overwrite: bool) {
         let Some(index) = self.index_of(id) else {
             return;
         };
         if self.rows[index].d.status == Status::Downloading {
+            return;
+        }
+        // A capture that waits for a yes/no is not started by "play", by the
+        // tray, by `resume` or by a queue pump: the one door is `approve_row`,
+        // so that a download nobody said yes to cannot begin by accident.
+        if self.rows[index].d.status == Status::PendingApproval {
+            let note = self.tr("pending_help").to_string();
+            self.set_note(note);
             return;
         }
         // The file may already be in the folder: the user is asked before
@@ -2502,6 +2576,9 @@ impl FlowGetApp {
         };
         match self.rows[index].d.status {
             Status::Downloading => self.pause_specific(id),
+            // The two buttons of a waiting row are yes and no: a double click
+            // (play) is a yes, exactly like the button of the banner.
+            Status::PendingApproval => self.approve_row(id),
             Status::Complete => {
                 let path = self.rows[index].d.path();
                 if let Err(message) = engine::open_file(&path) {
@@ -2737,6 +2814,8 @@ impl FlowGetApp {
     }
 
     fn start_all(&mut self) {
+        // "Start all" is not an approval: a capture that waits for a yes/no is
+        // left waiting, so the queue of a user can never answer for them.
         for row in &mut self.rows {
             if matches!(
                 row.d.status,
@@ -2824,6 +2903,7 @@ impl FlowGetApp {
             description,
             category,
             start_now,
+            pending_approval,
             quiet,
         } = request;
         let url = url.trim().to_string();
@@ -2919,7 +2999,9 @@ impl FlowGetApp {
             folder,
             description,
             category,
-            status: if start_now {
+            status: if pending_approval {
+                Status::PendingApproval
+            } else if start_now {
                 Status::Queued
             } else {
                 Status::Paused
@@ -2990,7 +3072,9 @@ impl FlowGetApp {
             self.search.clear();
         }
         self.dirty = true;
-        if start_now {
+        // `start_now` and `pending_approval` are contradictory by construction;
+        // if both arrive, the user wins: the row waits.
+        if start_now && !pending_approval {
             self.start_specific(id, false);
         }
         Ok(id)
@@ -3939,6 +4023,7 @@ impl FlowGetApp {
                     description: String::new(),
                     category,
                     start_now,
+                    pending_approval: false,
                     quiet: true,
                 },
                 overrides,
@@ -4086,6 +4171,11 @@ impl FlowGetApp {
                                 "category": row.d.category.label(),
                                 "mirrors": row.d.mirrors,
                                 "error": row.d.error,
+                                // The capture the extension sent: it uses this
+                                // to find the row of the download its browser
+                                // copy was held for.
+                                "source_id": row.d.source_id,
+                                "pending": row.d.status == Status::PendingApproval,
                             })
                         })
                         .collect();
@@ -4461,6 +4551,61 @@ impl FlowGetApp {
                         "running": true
                     })
                 }
+                "approve" | "reject" => {
+                    // The two answers to a capture that waits for approval, so
+                    // the extension, the CLI and a script can give them without
+                    // guessing with "resume".
+                    let id = request
+                        .payload
+                        .get("id")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    if id == 0 {
+                        // The CLI says `flowget approve all` with a zero.
+                        let ids: Vec<u64> = self.pending_approvals();
+                        for id in &ids {
+                            if action == "approve" {
+                                self.approve_row(*id);
+                            } else {
+                                self.reject_row(*id);
+                            }
+                        }
+                        return serde_json::json!({
+                            "status": "ok",
+                            "action": action,
+                            "id": 0,
+                            "count": ids.len(),
+                            "pending_left": self.pending_approvals().len(),
+                            "running": true
+                        });
+                    }
+                    let Some(row) = self.rows.iter().find(|r| r.d.id == id) else {
+                        return serde_json::json!({
+                            "status": "error",
+                            "message": format!("there is no download with the number {id}"),
+                            "running": true
+                        });
+                    };
+                    if row.d.status != Status::PendingApproval {
+                        return serde_json::json!({
+                            "status": "error",
+                            "message": "this download is not waiting for approval",
+                            "running": true
+                        });
+                    }
+                    if action == "approve" {
+                        self.approve_row(id);
+                    } else {
+                        self.reject_row(id);
+                    }
+                    serde_json::json!({
+                        "status": "ok",
+                        "action": action,
+                        "id": id,
+                        "pending_left": self.pending_approvals().len(),
+                        "running": true
+                    })
+                }
                 "pause" | "resume" | "remove" | "open" => {
                     // The commands of the command line and of the API.
                     let id = request
@@ -4481,7 +4626,20 @@ impl FlowGetApp {
                             serde_json::json!({ "status": "ok", "action": "pause", "id": id, "running": true })
                         }
                         "resume" => {
-                            self.start_specific(id, false);
+                            // A resume of a capture that waits for approval is
+                            // the approval: the extension and the CLI mean "the
+                            // user said yes" when they ask for a pending row.
+                            if self
+                                .rows
+                                .iter()
+                                .find(|r| r.d.id == id)
+                                .map(|r| r.d.status == Status::PendingApproval)
+                                .unwrap_or(false)
+                            {
+                                self.approve_row(id);
+                            } else {
+                                self.start_specific(id, false);
+                            }
                             serde_json::json!({ "status": "ok", "action": "resume", "id": id, "running": true })
                         }
                         "remove" => {
@@ -4752,13 +4910,31 @@ impl FlowGetApp {
                     .find(|r| r.d.id == id)
                     .map(|r| r.d.filename.clone())
                     .unwrap_or_default();
-                self.notice(NoticeKind::Info, format!("Captured {name}"));
+                // The extension has to know whether the app took the download
+                // over or is still asking: `pending` means the browser's own
+                // copy must be left alone (or restored), `started` means it can
+                // be cancelled. Before this field existed, "ok" meant "stolen".
+                let pending = self
+                    .rows
+                    .iter()
+                    .find(|r| r.d.id == id)
+                    .map(|r| r.d.status == Status::PendingApproval)
+                    .unwrap_or(false);
+                self.notice(
+                    NoticeKind::Info,
+                    if pending {
+                        format!("Captured {name} - waiting for your approval")
+                    } else {
+                        format!("Captured {name}")
+                    },
+                );
                 serde_json::json!({
                     "status": "ok",
                     "action": "download",
                     "id": id,
                     "filename": name,
                     "capture_id": capture_id,
+                    "pending": pending,
                     "running": true
                 })
             }
@@ -4802,6 +4978,13 @@ impl FlowGetApp {
         if overrides.referrer.is_none() && !referrer.trim().is_empty() {
             overrides.referrer = Some(referrer.to_string());
         }
+        // A capture from the browser waits for the user. The old formula,
+        // `auto_start && (!ask || start_while_asking)`, started the bytes while
+        // the File Info window was still asking -- which is exactly the
+        // "downloads start by themselves" the user complained about. The
+        // explicit switch `auto_start_captures` is the only way to skip the
+        // hand-off, and it is off by default.
+        let trust_capture = self.prefs.auto_start && self.prefs.auto_start_captures;
         let id = self.insert_download(
             NewDownload {
                 url,
@@ -4809,7 +4992,8 @@ impl FlowGetApp {
                 filename,
                 description: String::new(),
                 category,
-                start_now: self.prefs.auto_start && (!ask || self.prefs.start_while_asking),
+                start_now: trust_capture,
+                pending_approval: !trust_capture,
                 quiet: true,
             },
             overrides,
@@ -4819,8 +5003,11 @@ impl FlowGetApp {
         if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
             row.d.source_id = Some(capture_id.to_string());
         }
-        if ask {
-            // The file info window opens on the file the browser sent.
+        if ask && !trust_capture {
+            // The File Info window opens on the file the browser sent -- but
+            // only when the download is actually going to run. A pending row
+            // has its own line in the approval strip, and a dialog on top of it
+            // would be a second, contradictory question.
             self.open_file_info(id);
             self.bring_front = true;
         }
@@ -4904,6 +5091,7 @@ impl FlowGetApp {
                     description: description.to_string(),
                     category: Category::Video,
                     start_now,
+                    pending_approval: false,
                     quiet: true,
                 },
                 track_overrides,
@@ -5052,8 +5240,26 @@ impl FlowGetApp {
                     self.set_note("Select a download first.");
                 } else {
                     for d in chosen {
+                        // A row that waits for approval is approved by the
+                        // button of the row, not by "start": Start must not be
+                        // a way to skip the question.
+                        if d.status == Status::PendingApproval {
+                            continue;
+                        }
                         self.start_specific(d.id, false);
                     }
+                }
+            }
+            Action::Approve(id) => self.approve_row(id),
+            Action::Reject(id) => self.reject_row(id),
+            Action::ApproveAll => {
+                for id in self.pending_approvals() {
+                    self.approve_row(id);
+                }
+            }
+            Action::RejectAll => {
+                for id in self.pending_approvals() {
+                    self.reject_row(id);
                 }
             }
             Action::PauseSelected => {
@@ -5232,6 +5438,22 @@ impl FlowGetApp {
                             .clicked()
                         {
                             action = Some(Action::SetFilter(Filter::All));
+                            ui.close_menu();
+                        }
+                        let waiting = self.pending_approvals().len();
+                        let waiting_label = if waiting > 0 {
+                            format!("{} ({waiting})", locale.tr("pending_approval"))
+                        } else {
+                            locale.tr("pending_approval").to_string()
+                        };
+                        if ui
+                            .selectable_label(
+                                self.filter == Filter::PendingApproval,
+                                waiting_label,
+                            )
+                            .clicked()
+                        {
+                            action = Some(Action::SetFilter(Filter::PendingApproval));
                             ui.close_menu();
                         }
                         if ui
@@ -6958,6 +7180,97 @@ impl FlowGetApp {
                 );
                 ui.add_space(1.0);
 
+                // The captures that wait for a yes/no. They come first, they
+                // say where they came from, and neither Start All nor the
+                // queue can touch them: this strip is the only way in.
+                let waiting = self.pending_approvals();
+                if !waiting.is_empty() {
+                    let mut approve: Option<u64> = None;
+                    let mut reject: Option<u64> = None;
+                    let mut approve_all = false;
+                    let mut reject_all = false;
+                    egui::Frame::NONE
+                        .fill(design::fade(amber(), 0.10))
+                        .stroke(Stroke::new(1.0_f32, design::fade(amber(), 0.35)))
+                        .corner_radius(8.0)
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} ({})",
+                                        self.tr("pending_approval"),
+                                        waiting.len()
+                                    ))
+                                    .strong()
+                                    .color(amber()),
+                                );
+                                ui.label(
+                                    RichText::new(self.tr("pending_help"))
+                                        .size(11.0)
+                                        .color(muted_color()),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.button(self.tr("approve_all")).clicked() {
+                                        approve_all = true;
+                                    }
+                                    if ui.button(self.tr("reject_all")).clicked() {
+                                        reject_all = true;
+                                    }
+                                });
+                            });
+                            // One line per capture, with its own two buttons:
+                            // the decision stays per file unless the user
+                            // presses "approve all" above. The lines are a
+                            // snapshot, so the buttons do not borrow the list
+                            // that the answer is about to change.
+                            let lines: Vec<(u64, String, String)> = waiting
+                                .iter()
+                                .take(5)
+                                .filter_map(|id| {
+                                    self.rows.iter().find(|r| r.d.id == *id).map(|row| {
+                                        (row.d.id, row.d.filename.clone(), row.d.url.clone())
+                                    })
+                                })
+                                .collect();
+                            for (id, filename, url) in lines {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(ellipsize(&filename, 48))
+                                            .size(11.5)
+                                            .color(text_color()),
+                                    );
+                                    ui.label(
+                                        RichText::new(ellipsize(&url, 60))
+                                            .size(10.0)
+                                            .color(muted_color()),
+                                    );
+                                    if ui.small_button(self.tr("approve")).clicked() {
+                                        approve = Some(id);
+                                    }
+                                    if ui.small_button(self.tr("reject")).clicked() {
+                                        reject = Some(id);
+                                    }
+                                });
+                            }
+                        });
+                    if approve_all {
+                        for id in &waiting {
+                            self.approve_row(*id);
+                        }
+                    } else if let Some(id) = approve {
+                        self.approve_row(id);
+                    }
+                    if reject_all {
+                        for id in &waiting {
+                            self.reject_row(*id);
+                        }
+                    } else if let Some(id) = reject {
+                        self.reject_row(id);
+                    }
+                    ui.add_space(6.0);
+                }
+
                 if self.rows.is_empty() {
                     draw_empty_state(ui, &mut add_clicked, self.prefs.theme, self.prefs.locale);
                     return;
@@ -8149,6 +8462,7 @@ impl FlowGetApp {
                     description: "Copied to the clipboard".to_string(),
                     category,
                     start_now: true,
+                    pending_approval: false,
                     quiet: true,
                 },
                 AddOverrides::default(),
@@ -9809,6 +10123,7 @@ impl FlowGetApp {
                         description: form.description,
                         category: form.category,
                         start_now: true,
+                        pending_approval: false,
                         quiet: false,
                     },
                     AddOverrides::default(),
@@ -9834,6 +10149,7 @@ impl FlowGetApp {
                         description: form.description,
                         category: form.category,
                         start_now: false,
+                        pending_approval: false,
                         quiet: false,
                     },
                     AddOverrides::default(),
@@ -9882,6 +10198,7 @@ impl FlowGetApp {
                                 description: String::new(),
                                 category,
                                 start_now,
+                                pending_approval: false,
                                 quiet: false,
                             },
                             AddOverrides::default(),
@@ -10323,6 +10640,23 @@ impl FlowGetApp {
                         );
                         ui.add_space(6.0);
                         ui.checkbox(&mut prefs.auto_start, "Start queued downloads automatically");
+                        ui.add_space(4.0);
+                        // The switch that decides whether a captured link is
+                        // fetched at once or waits for the user. It is off by
+                        // default: a download nobody asked for must not start.
+                        ui.checkbox(
+                            &mut prefs.auto_start_captures,
+                            self.tr("auto_start_captures"),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} - {}",
+                                self.tr("pending_approval"),
+                                self.tr("pending_help")
+                            ))
+                            .size(10.0)
+                            .color(muted_color()),
+                        );
                         ui.add_space(4.0);
                         // The IDM way: the details of the file are shown while
                         // the bytes are already coming.
@@ -11497,6 +11831,7 @@ impl FlowGetApp {
                             description: String::new(),
                             category: item.category,
                             start_now: true,
+                            pending_approval: false,
                             quiet: false,
                         },
                         AddOverrides::default(),
@@ -11787,6 +12122,7 @@ impl FlowGetApp {
                             description: stream.referrer,
                             category: stream_type.category(),
                             start_now: true,
+                            pending_approval: false,
                             quiet: false,
                         },
                         AddOverrides::default(),
@@ -11816,6 +12152,7 @@ impl FlowGetApp {
                             description: String::new(),
                             category: stream.stream_type.category(),
                             start_now: true,
+                            pending_approval: false,
                             quiet: false,
                         },
                         AddOverrides::default(),
@@ -13048,6 +13385,9 @@ fn status_color(status: Status) -> Color32 {
     let dark = DARK_MODE.load(Ordering::Relaxed);
     match status {
         Status::Queued => status_tone(StatusTone::Idle, dark),
+        // A capture that waits for a yes/no is not idle: the user has a
+        // decision in front of them, and the row must say so.
+        Status::PendingApproval => status_tone(StatusTone::Waiting, dark),
         // A transfer that runs is the accent of the user, not a fixed blue:
         // the speed card, the bar and the dot of the row say the same thing.
         Status::Downloading => accent(),
@@ -13532,7 +13872,7 @@ fn paint_progress(
         Status::Complete => green(),
         Status::Error => red(),
         Status::Paused => amber(),
-        Status::Queued => Color32::from_rgb(0x9A, 0xA6, 0xB6),
+        Status::Queued | Status::PendingApproval => Color32::from_rgb(0x9A, 0xA6, 0xB6),
         Status::Downloading => accent(),
     };
     if fraction <= 0.0 {

@@ -313,6 +313,8 @@ pub fn help() -> Value {
             "POST /add": "url=... &name=... &folder=... &checksum=... &remote_time=true — adds a download",
             "POST /pause": "id=... — pauses a download",
             "POST /resume": "id=... — resumes a download",
+            "POST /approve": "id=... — starts a capture that waits for approval (id=0: every one of them)",
+            "POST /reject": "id=... — throws a waiting capture away; nothing is downloaded (id=0: every one)",
             "POST /remove": "id=... — removes a download from the list",
             "POST /open": "id=... — opens the folder of a download"
         }
