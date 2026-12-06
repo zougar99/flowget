@@ -200,7 +200,12 @@ jobs:
           set -euo pipefail
           # The globs are expanded by the shell, not by gh: an empty one has to
           # be a message and not a release with no files.
-          mapfile -t files < <(find artifacts -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.deb" -o -name "*.AppImage" -o -name "*linux-x86_64" \) | sort)
+          # Only the app's own files go on the release. Tauri's bundler leaves
+          # its helpers (`linuxdeploy*.AppImage`) in the output folder, and a
+          # pattern that matched every AppImage would publish them too.
+          mapfile -t files < <(find artifacts -type f \
+            \( -name "FlowGet*.exe" -o -name "FlowGet*.msi" -o -name "FlowGet*.deb" \
+               -o -name "FlowGet*.AppImage" -o -name "FlowGet-*linux-x86_64" \) | sort)
           if [ "${#files[@]}" -eq 0 ]; then
             echo "::error::no installer was found in the artifacts"
             exit 1
