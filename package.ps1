@@ -11,7 +11,7 @@
 #>
 
 param(
-    [string]$Version = "0.7.0",
+    [string]$Version = "0.7.1",
     [switch]$SkipBuild
 )
 
