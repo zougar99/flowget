@@ -463,10 +463,12 @@ mod tests {
     #[test]
     fn every_letter_of_a_caption_has_a_glyph() {
         // A missing letter draws a box; the caption is data, not a copy.
-        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -+./:".chars() {
+        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+./:".chars() {
             let glyph = glyph(ch);
             assert!(glyph.iter().any(|row| *row != 0), "no pixels for {ch:?}");
         }
+        // The space is the one glyph that is meant to be empty.
+        assert!(glyph(' ').iter().all(|row| *row == 0));
     }
 
     #[test]
