@@ -264,12 +264,13 @@ jobs:
       # `tests/`, so a test that never ran used to look like a test that
       # passed. This step runs it, and the run is the evidence.
       - name: The download reaches the disk (B2)
+        id: e2e
         working-directory: app/src-tauri
         shell: bash
         run: |
           set +e
           cargo test --test download_e2e -- --nocapture 2>&1 | tee e2e.log
-          code=${PIPESTATUS[0]}
+          echo "code=$?" >> "$GITHUB_OUTPUT"
           {
             echo "## download_e2e"
             echo '```'
@@ -280,7 +281,34 @@ jobs:
             grep -E "^(test |running |test result)|^error|^  -->|^   =|^note:|unresolved|cannot find|no function" e2e.log | head -60
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          exit "$code"
+
+      # The job log lives in a blob store this sandbox cannot read. A pull
+      # request comment is the readable channel, so the failure is posted
+      # there before the step is allowed to fail the job.
+      - name: Say why, on the pull request
+        if: always() && steps.e2e.outputs.code != '0'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### download_e2e — the B2 test"
+            echo
+            echo '```'
+            grep -E "^(test |running |test result)|^error|^  -->|^   =|^note:|unresolved|cannot find|no function|warning: unused"               app/src-tauri/e2e.log | head -80
+            echo '```'
+          } > comment.md
+          cat comment.md
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file comment.md
+
+      - name: Fail if the test failed
+        working-directory: app/src-tauri
+        shell: bash
+        run: |
+          code="${{ steps.e2e.outputs.code }}"
+          echo "cargo test exit: $code"
+          test "$code" = "0"
 
   # The style of the code is not a matter of taste once more than one person
   # touches it: a line over the width of `rustfmt.toml` is a diff nobody can
