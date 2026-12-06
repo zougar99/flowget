@@ -1,3 +1,10 @@
+[workspace]
+# The setup program has its own build and its own lock file: it is not part of
+# this workspace, and joining it would change the artifacts the installer job
+# builds without anyone asking.
+members = ["domain"]
+exclude = ["installer"]
+
 [package]
 name = "flowget"
 version = "0.6.0"
@@ -5,6 +12,7 @@ edition = "2021"
 description = "A desktop download manager inspired by classic Windows download managers"
 
 [dependencies]
+flowget-domain = { path = "domain" }
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

@@ -1,5 +1,5 @@
 use crate::i18n::Locale;
-use crate::update::UpdateSettings;
+use crate::settings::UpdateSettings;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 

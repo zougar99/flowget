@@ -833,6 +833,7 @@ dependencies = [
  "cbc",
  "chrono",
  "eframe",
+ "flowget-domain",
  "image",
  "serde",
  "serde_json",
@@ -840,6 +841,15 @@ dependencies = [
  "tray-icon",
  "ureq",
  "zip",
+]
+
+[[package]]
+name = "flowget-domain"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
