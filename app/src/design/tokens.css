@@ -1,0 +1,122 @@
+/* ==========================================================================
+   FlowGet — Design Tokens
+   One source of truth for colour, type, spacing, radii and motion.
+   Themes and accent are attributes on <html>:
+     data-theme="dark|light"   data-accent="flow|violet|cyan|emerald|amber|rose"
+   Semantic tokens only in components: --text-secondary, --surface-raised, ...
+   The vocabulary follows Prism's design language; the palette is FlowGet's.
+   ========================================================================== */
+
+:root {
+  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --text-2xs: 10px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 26px;
+  --text-3xl: 34px;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 680;
+
+  --space-1: 4px;  --space-2: 8px;  --space-3: 12px;
+  --space-4: 16px; --space-5: 20px; --space-6: 24px;
+  --space-8: 32px; --space-10: 40px; --space-12: 48px;
+
+  --radius-xs: 4px;  --radius-sm: 6px;  --radius-md: 10px;
+  --radius-lg: 14px; --radius-xl: 20px; --radius-full: 999px;
+
+  --dur-instant: 80ms; --dur-fast: 140ms; --dur-base: 200ms;
+  --dur-slow: 320ms;   --dur-slower: 480ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  --sidebar-w: 236px;
+  --row-h: 46px;
+  --row-h-compact: 34px;
+  --titlebar-h: 40px;
+  --statusbar-h: 26px;
+
+  --accent: #4f7cff;
+  --accent-hover: #6b91ff;
+  --accent-ink: #ffffff;
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --accent-glow: color-mix(in srgb, var(--accent) 42%, transparent);
+  --spectrum-1: #7c5cff; --spectrum-2: #4f7cff; --spectrum-3: #22d3ee;
+  --spectrum-4: #34d399; --spectrum-5: #fbbf24; --spectrum-6: #fb7185;
+  --spectrum-7: #a78bfa; --spectrum-8: #38bdf8;
+
+  --ok: #34d399; --warn: #fbbf24; --danger: #fb7185; --info: #38bdf8;
+}
+
+[data-accent="violet"]  { --accent: #7c5cff; --accent-hover: #957dff; }
+[data-accent="cyan"]    { --accent: #22d3ee; --accent-hover: #4be0f7; }
+[data-accent="emerald"] { --accent: #34d399; --accent-hover: #5ee6b1; }
+[data-accent="amber"]   { --accent: #fbbf24; --accent-hover: #fccd54; --accent-ink: #201a06; }
+[data-accent="rose"]    { --accent: #fb7185; --accent-hover: #fca0ae; }
+
+/* ---- dark (default) ------------------------------------------------------- */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b0e15;
+  --bg-sunken: #070910;
+  --surface: #11151f;
+  --surface-raised: #161b28;
+  --surface-hover: #1c2231;
+  --surface-active: #222a3c;
+  --glass: rgba(17, 21, 31, 0.72);
+  --glass-rim: rgba(255, 255, 255, 0.07);
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text-primary: #eef1f8;
+  --text-secondary: #9aa4bb;
+  --text-tertiary: #6b7488;
+  --text-inverse: #0b0e15;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-3: 0 18px 48px rgba(0, 0, 0, 0.55);
+  --scroll: rgba(255, 255, 255, 0.10);
+  --row-stripe: rgba(255, 255, 255, 0.018);
+}
+
+/* ---- light ---------------------------------------------------------------- */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f6fb;
+  --bg-sunken: #e9edf5;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-hover: #eef1f8;
+  --surface-active: #e3e8f3;
+  --glass: rgba(255, 255, 255, 0.78);
+  --glass-rim: rgba(11, 14, 21, 0.08);
+  --border: rgba(11, 14, 21, 0.09);
+  --border-strong: rgba(11, 14, 21, 0.16);
+  --text-primary: #11151f;
+  --text-secondary: #4b5568;
+  --text-tertiary: #7b8497;
+  --text-inverse: #ffffff;
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --shadow-2: 0 8px 24px rgba(16, 24, 40, 0.08);
+  --shadow-3: 0 18px 48px rgba(16, 24, 40, 0.12);
+  --scroll: rgba(11, 14, 21, 0.16);
+  --row-stripe: rgba(11, 14, 21, 0.016);
+}
+
+/* Accent swatches for the settings picker (raw palette, not semantic). */
+:root {
+  --swatch-flow: #4f7cff;
+  --swatch-violet: #7c5cff;
+  --swatch-cyan: #22d3ee;
+  --swatch-emerald: #34d399;
+  --swatch-amber: #fbbf24;
+  --swatch-rose: #fb7185;
+}

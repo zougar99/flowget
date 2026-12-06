@@ -34,3 +34,9 @@ Desktop.ini
 
 # A read-only copy of Prism for the audit (not built here: no toolchain).
 .reference/
+
+# The desktop app: dependencies and the build output are not sources.
+app/node_modules/
+app/dist/
+app/src-tauri/target/
+site/.cache/

@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DeveloApp — we build software that earns its place</title>
+    <meta name="description" content="DeveloApp is a small software studio. We build tools with a spine: clear rules, honest progress, no surprises. FlowGet is our download manager." />
+    <meta property="og:title" content="DeveloApp" />
+    <meta property="og:description" content="A small software studio. FlowGet is our download manager." />
+    <meta property="og:image" content="./assets/social-card.png" />
+    <link rel="icon" href="./assets/develoapp-32.png" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="./">
+        <img src="./assets/develoapp-64.png" alt="" width="28" height="28" />
+        <span>DeveloApp</span>
+      </a>
+      <nav>
+        <a href="#work">Work</a>
+        <a href="#principles">Principles</a>
+        <a class="cta" href="#flowget">FlowGet</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <p class="eyebrow">Software studio · Agadir, Morocco</p>
+        <h1>We build tools with a spine.</h1>
+        <p class="lede">
+          Clear rules, honest progress, no surprises. DeveloApp is a small studio; every product
+          ships with the part most apps skip — the part that says <em>no</em> when it should.
+        </p>
+        <div class="hero-actions">
+          <a class="btn primary" href="#flowget">Meet FlowGet</a>
+          <a class="btn" href="#principles">How we work</a>
+        </div>
+        <div class="glow" aria-hidden="true"></div>
+      </section>
+
+      <section id="work" class="work">
+        <h2>Work</h2>
+        <article id="flowget" class="product">
+          <div class="product__mark">
+            <img src="./assets/flowget-256.png" alt="FlowGet" width="104" height="104" />
+          </div>
+          <div class="product__body">
+            <p class="eyebrow">Desktop · Rust + Tauri · MIT</p>
+            <h3>FlowGet</h3>
+            <p>
+              A download manager that asks before it acts. Browser captures land in
+              <strong>Pending approval</strong> and stay there until a person says yes. The engine
+              does HTTP/2, segmented transfers, resume, HLS and DASH; the window stays honest about
+              speed and time left.
+            </p>
+            <ul class="facts">
+              <li><span>Engine</span><span>HTTP/2 · segmented · resume · HLS/DASH</span></li>
+              <li><span>Rule</span><span>a capture is a request, not a download</span></li>
+              <li><span>Platforms</span><span>Windows · Linux</span></li>
+              <li><span>Licence</span><span>MIT</span></li>
+            </ul>
+            <div class="product__actions">
+              <a class="btn primary" href="https://github.com/zougar99/flowget/releases">Download</a>
+              <a class="btn" href="https://github.com/zougar99/flowget">Source</a>
+            </div>
+          </div>
+        </article>
+        <article class="product skip">
+          <div class="product__mark">✳</div>
+          <div class="product__body">
+            <p class="eyebrow">Next</p>
+            <h3>Something with the same spine</h3>
+            <p>We are not announcing what we have not shipped. When it exists, it will be here.</p>
+          </div>
+        </article>
+      </section>
+
+      <section id="principles" class="principles">
+        <h2>How we work</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>The rule first</h3>
+            <p>Every product has one rule it will not break. For FlowGet it is: a capture is a request, not a download. The rule is a state in the machine, with a test.</p>
+          </div>
+          <div class="card">
+            <h3>Honest numbers</h3>
+            <p>If the speed is unknown, it says unknown. No animated progress, no invented ETA. A number you cannot trust is worse than no number.</p>
+          </div>
+          <div class="card">
+            <h3>Rust where it counts</h3>
+            <p>The engine is Rust, tested against a real test server. The window is a thin shell over commands with contracts — so the rules survive a redesign.</p>
+          </div>
+          <div class="card">
+            <h3>Nothing to hide</h3>
+            <p>MIT licence, no telemetry, no account. The source is the documentation.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <img src="./assets/develoapp-32.png" alt="" width="20" height="20" />
+      <span>© 2026 DeveloApp</span>
+      <span class="dot">·</span>
+      <a href="mailto:hello@develoapp.com">hello@develoapp.com</a>
+      <span class="spacer"></span>
+      <a href="https://github.com/zougar99">GitHub</a>
+    </footer>
+  </body>
+</html>

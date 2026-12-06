@@ -1,0 +1,11 @@
+[package]
+name = "flowget-rules"
+version = "0.8.0"
+edition = "2021"
+description = "The downloads' rules: states, transitions, the store. No window."
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

@@ -3,7 +3,12 @@
 # this workspace, and joining it would change the artifacts the installer job
 # builds without anyone asking.
 members = ["domain", "engine"]
-exclude = ["installer"]
+exclude = [
+  "installer",
+  # The desktop app is its own workspace: it builds with the Tauri toolchain,
+  # and a `cargo test` at the root must not try to compile a webview.
+  "app",
+]
 
 [package]
 name = "flowget"
