@@ -280,8 +280,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Windows, like the app and clippy jobs: `make-extension` is a binary of the
+  # app crate, and building it builds the window (`tray-icon` wants GTK on
+  # Linux, which the runner does not have). The generator is a reader and a
+  # writer of files; the platform that runs the checks is the one that can
+  # build them.
   extension:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - name: Setup Node
@@ -299,10 +304,13 @@ jobs:
         with:
           workspaces: . -> target
       - name: The browser folders match shared/
-        # `--check` prints one line per file whose bytes differ, and on Linux
-        # it runs against a checkout that has no CRLF (the `.gitattributes`
-        # keeps every file as it was committed): the folder is compared to
-        # what `shared/` would build, not to a line-ending of the day.
+        # `--check` compares bytes: the file `shared/` holds and the file the
+        # browser folder has. A line ending is a byte, so the checkout has to
+        # be the one the folders were committed in - `windows-latest` checks
+        # out with `core.autocrlf` off for GitHub Actions, and this runs there
+        # for the same reason the app and clippy jobs do: building a binary of
+        # this crate needs the window's toolchain.
+        shell: bash
         run: |
           set +e
           cargo run --bin make-extension -- --check 2>&1 | tee check.log
@@ -318,6 +326,7 @@ jobs:
           fi
           exit "$code"
       - name: Syntax check the generated scripts
+        shell: bash
         run: |
           for browser in chrome firefox; do
             for file in core.js background.js content.js popup.js; do
