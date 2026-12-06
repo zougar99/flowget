@@ -619,6 +619,14 @@ impl Locale {
             (Locale::Darija, "auto_start_captures") => "Bda t-tnzil l-mutqatad bla ma tsewwel",
             (Locale::Ar, "auto_start_captures") => "بدء التنزيلات الملتقطة دون سؤال",
             (_, "auto_start_captures") => "Start captured downloads without asking",
+            (Locale::Fr, "capture_log") => "Ce que le navigateur a demandé",
+            (Locale::Darija, "capture_log") => "Chno talb n-navigateur",
+            (Locale::Ar, "capture_log") => "ما طلبه المتصفح",
+            (_, "capture_log") => "What the browser asked for",
+            (Locale::Fr, "capture_log_empty") => "Rien pour l'instant : le pont n'a reçu aucune demande.",
+            (Locale::Darija, "capture_log_empty") => "Walu daba: l-jisr ma wselou hta talab.",
+            (Locale::Ar, "capture_log_empty") => "لا شيء بعد: لم يصل الجسر أي طلب.",
+            (_, "capture_log_empty") => "Nothing yet: the bridge has not been asked for anything.",
             (_, _) => key,
         }
     }

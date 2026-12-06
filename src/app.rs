@@ -8743,6 +8743,39 @@ impl FlowGetApp {
                         ui.end_row();
                     });
 
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(self.tr("capture_log"))
+                        .size(13.0)
+                        .strong()
+                        .color(text_color()),
+                );
+                // The audit trail of the bridge: what the browser asked for and
+                // what the app decided. It is the only record of a capture that
+                // never became a row, so it is readable from here instead of
+                // being a file the user has to know about.
+                egui::ScrollArea::vertical()
+                    .id_salt("capture_log_scroll")
+                    .max_height(120.0)
+                    .show(ui, |ui| {
+                        let lines = capture_log_tail(40);
+                        if lines.is_empty() {
+                            ui.label(
+                                RichText::new(self.tr("capture_log_empty"))
+                                    .size(11.0)
+                                    .color(muted_color()),
+                            );
+                        }
+                        for line in lines {
+                            ui.label(
+                                RichText::new(line)
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(muted_color()),
+                            );
+                        }
+                    });
+
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if action_button(ui, "Reset to Defaults", false, 160.0) {
@@ -13548,6 +13581,21 @@ fn kind_mark(category: Category) -> &'static str {
         Category::Compressed => "Z",
         Category::Other => "?",
     }
+}
+
+/// The last `count` lines of the browser log, oldest first.
+///
+/// The file is small (the host rotates it at 64 KB) and read only while the
+/// Browser window is open, so it is read whole: a partial tail would cut a
+/// line in half and show half a URL, which is worse than no line.
+fn capture_log_tail(count: usize) -> Vec<String> {
+    let path = crate::model::browser_log_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let all: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+    let start = all.len().saturating_sub(count);
+    all[start..].iter().map(|line| line.to_string()).collect()
 }
 
 fn ellipsize(text: &str, max_chars: usize) -> String {

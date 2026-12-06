@@ -321,6 +321,64 @@ fn handle_set_settings(msg: &Value) -> Value {
     }
 }
 
+/// One line of the audit trail: what the browser asked for, and **what the
+/// app decided about it**.
+///
+/// Before this, every capture wrote `download -> ok`, which says nothing a
+/// user could act on: not the site, not the size, not whether the file was
+/// taken or is still waiting for a yes. The line is the only record of a
+/// capture that never became a row (a refusal, an app that was closed), so it
+/// has to stand on its own.
+///
+/// `url` carries a query string that may hold a session token: the line keeps
+/// only the host, the path and the file name. A cookie or an authorization
+/// header is never logged.
+fn describe_command(action: &str, msg: &Value, response: &Value) -> String {
+    let status = response
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("?");
+    if action != "download" {
+        return format!("{action} -> {status}");
+    }
+    let url = msg.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    let host = url
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or("?");
+    // The path is where the file name lives; the query is not kept.
+    let path = url
+        .split("://")
+        .nth(1)
+        .map(|rest| {
+            let mut parts = rest.split('/');
+            // The first part is the host, which has its own line above.
+            parts.next();
+            parts.collect::<Vec<_>>().join("/")
+        })
+        .unwrap_or_default();
+    let path: String = path
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(80)
+        .collect();
+    let name = response
+        .get("filename")
+        .and_then(|v| v.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("(no name)");
+    let decision = match response.get("pending").and_then(|v| v.as_bool()) {
+        Some(true) => "waiting for approval",
+        Some(false) => "started",
+        None => status,
+    };
+    let via = msg.get("via").and_then(|v| v.as_str()).unwrap_or("browser");
+    format!("download via {via}: {host}/{path} -> {name} [{decision}]")
+}
+
 /// Writes one line to the browser log, so the user can see what the browser
 /// asked for and what the answer was.
 fn log_command(line: &str) {
@@ -390,13 +448,7 @@ pub fn run_native_host() -> io::Result<()> {
             }),
         },
     };
-    log_command(&format!(
-        "{action} -> {}",
-        response
-            .get("status")
-            .and_then(|v| v.as_str())
-            .unwrap_or("?")
-    ));
+    log_command(&describe_command(action, &msg, &response));
     write_message(&mut writer, &response)?;
     writer.flush()?;
     Ok(())
@@ -405,6 +457,34 @@ pub fn run_native_host() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_audit_line_names_the_site_and_the_decision() {
+        let msg = json!({
+            "action": "download",
+            "url": "https://cdn.site.test/files/movie.mkv?token=SECRET",
+            "via": "downloads"
+        });
+        let waiting = json!({ "status": "ok", "pending": true, "filename": "movie.mkv" });
+        let line = describe_command("download", &msg, &waiting);
+        assert!(line.contains("cdn.site.test"), "the site is in the line: {line}");
+        assert!(line.contains("movie.mkv"), "the file is in the line: {line}");
+        assert!(
+            line.contains("waiting for approval"),
+            "the decision is in the line: {line}"
+        );
+        // A query string can carry a session token: it must not be written.
+        assert!(!line.contains("SECRET"), "a token is never logged: {line}");
+        assert!(!line.contains('?'), "the query is dropped: {line}");
+
+        let started = json!({ "status": "ok", "pending": false, "filename": "movie.mkv" });
+        assert!(describe_command("download", &msg, &started).contains("started"));
+
+        // A command the app does not know is still worth a line: the host is
+        // where a broken extension shows itself.
+        let other = describe_command("grab_page", &json!({}), &json!({ "status": "error" }));
+        assert_eq!(other, "grab_page -> error");
+    }
 
     #[test]
     fn native_messaging_framing_roundtrip() {
