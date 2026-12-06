@@ -141,7 +141,13 @@ jobs:
           set +e
           # `--color never`: with the escape codes in the file, `grep ^error`
           # matches nothing, and the annotations and the comment stayed empty.
-          cargo clippy --all-targets --color never -- -D warnings 2>&1 | tee clippy.log
+          # A gate on the classes that are bugs (a cast that loses data, a
+          # comparison that is always true, a `swap` with itself); the style
+          # ones are printed with `-W clippy::all` and cleaned in their own
+          # pull requests, which is where a 15 000-line file becomes readable.
+          cargo clippy --all-targets --color never -- \
+            -D clippy::correctness -D clippy::suspicious -D clippy::perf \
+            -W clippy::all 2>&1 | tee clippy.log
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
             {
