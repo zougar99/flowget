@@ -238,6 +238,12 @@ jobs:
   # The shell: Tauri + WebView2 on Windows, where the product ships.
   desktop-shell:
     runs-on: windows-latest
+    # `pull-requests: write` is for one step: posting the e2e result. Without
+    # it the comment step succeeds and posts nothing, which is worse than
+    # failing, because it looks like it worked.
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - name: Rust toolchain
