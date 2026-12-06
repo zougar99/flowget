@@ -4,7 +4,7 @@ Use this on a Windows machine with Chrome/Edge and optionally Firefox installed.
 The numbers move: the count below is the one of `main` on 2026-12-05, and
 `grep -rc '#\[test\]' src | awk -F: '{s+=$2} END {print s}'` gives the current one.
 Automated checks in this repo: `cargo fmt --check`, `cargo clippy`, `cargo build`,
-`cargo test` (161 passed), `pwsh -File extension-v2/build.ps1`,
+`cargo test` (162 passed), `pwsh -File extension-v2/build.ps1`,
 `node --test extension-v2/tests/core.test.mjs` (8 passed). `release.yml` runs
 `cargo test` before it builds, so a tag cannot ship untested code.
 
