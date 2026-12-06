@@ -17,6 +17,17 @@ pub struct Release {
 
 pub const RELEASES: &[Release] = &[
     Release {
+        version: "0.7.0",
+        notes: &[
+            "A download link waits for your decision: the browser companion asks, the window shows it, and nothing is fetched until you say so.",
+            "The program is cut in two: the engine (the transfers, the playlists, the tools, the archives) builds and tests on its own, with no window anywhere in it.",
+            "The browser's copy of a file you are downloading is no longer taken from under you.",
+            "Pause and resume: pressing Pause a moment before the end no longer publishes a file that is not finished, and a resume no longer re-opens the pieces that are complete.",
+            "Fixed: two Preferences switches that had no effect (the WebSocket preference, now removed with the WebSocket, and the automatic join of a stream's tracks).",
+            "Removed: the optional WebSocket on port 1002, which no companion of this version used.",
+        ],
+    },
+    Release {
         version: "0.6.0",
         notes: &[
             "The Aria2 / IDM engine: a free connection cuts the widest running piece in two, and a site that refuses a burst is remembered.",
