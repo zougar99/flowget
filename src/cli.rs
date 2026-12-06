@@ -172,7 +172,7 @@ pub fn parse(args: &[String]) -> Command {
                 return Command::Help;
             }
             "approve" => {
-                if args.get(index + 1).and_then(|v| v.as_str()) == Some("all") {
+                if args.get(index + 1).map(|v| v.as_str()) == Some("all") {
                     return Command::Approve(0);
                 }
                 if let Some(id) = args.get(index + 1).and_then(|v| v.parse::<u64>().ok()) {
@@ -181,7 +181,7 @@ pub fn parse(args: &[String]) -> Command {
                 return Command::Help;
             }
             "reject" => {
-                if args.get(index + 1).and_then(|v| v.as_str()) == Some("all") {
+                if args.get(index + 1).map(|v| v.as_str()) == Some("all") {
                     return Command::Reject(0);
                 }
                 if let Some(id) = args.get(index + 1).and_then(|v| v.parse::<u64>().ok()) {
@@ -437,6 +437,17 @@ mod tests {
             }
             other => panic!("wrong command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn approve_and_reject_take_a_number_or_all() {
+        assert_eq!(parse(&args(&["approve", "12"])), Command::Approve(12));
+        assert_eq!(parse(&args(&["approve", "all"])), Command::Approve(0));
+        assert_eq!(parse(&args(&["reject", "7"])), Command::Reject(7));
+        assert_eq!(parse(&args(&["reject", "all"])), Command::Reject(0));
+        // A missing or broken number is the help, not a command that guesses.
+        assert_eq!(parse(&args(&["approve"])), Command::Help);
+        assert_eq!(parse(&args(&["reject", "soon"])), Command::Help);
     }
 
     #[test]
