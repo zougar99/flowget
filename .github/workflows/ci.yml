@@ -1,5 +1,18 @@
 name: CI
 
+# The tree is cut in two, and the jobs follow the cut.
+#
+# The backend carries no window: `flowget-domain` (the model, the settings,
+# the languages) and `flowget-engine` (the transfers, the HLS reader, the
+# tools, the archive, the browser history). The `backend` job builds and tests
+# those two alone on Linux and reads the engine's dependency tree: a window
+# crate appearing there is a red job, not a review comment.
+#
+# The front half is what a person touches: `flowget` (the egui window, the
+# native host, the local API, the tray and the icons) and the browser
+# companion (`extension-v2/shared/`, built into the two browser folders). The
+# `app` job builds the first on Windows, the `extension` job the second.
+
 on:
   push:
     branches: ["**"]
@@ -96,6 +109,43 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
       - name: Build installer
         run: cargo build --release --manifest-path installer/Cargo.toml
+
+  # The backend, on its own, with no window anywhere in its dependency graph.
+  #
+  # This is the point of the split, and until now it was an assertion in a
+  # document. `cargo tree` on the engine is a fact: if `egui`, `eframe`,
+  # `tray-icon` or `winit` ever appears under `flowget-engine`, the job fails
+  # and names the crate that dragged it in. The domain and the engine build
+  # and test with no feature of the window, on Linux, which the window itself
+  # cannot do here (GTK) - a backend that cannot be built without a display is
+  # not a backend.
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+      - name: The backend builds with no window
+        shell: bash
+        run: |
+          set -e
+          cargo build -p flowget-domain -p flowget-engine
+          cargo test -p flowget-domain -p flowget-engine
+      - name: No window crate is under the engine
+        shell: bash
+        run: |
+          tree=$(cargo tree -p flowget-engine -e normal --prefix none)
+          echo "$tree" | head -40
+          if echo "$tree" | grep -Eq '^(egui|eframe|egui-|tray-icon|winit|glutin|wgpu)'; then
+            echo "::error title=boundary::a window crate is in the engine's dependency tree"
+            echo "$tree" | grep -E '^(egui|eframe|egui-|tray-icon|winit|glutin|wgpu)' || true
+            exit 1
+          fi
+          echo "the engine has no window"
 
   # The style of the code is not a matter of taste once more than one person
   # touches it: a line over the width of `rustfmt.toml` is a diff nobody can

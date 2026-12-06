@@ -336,9 +336,9 @@ After the split, add what Prism has and FlowGet lacks:
 
 | Step | Work | Ends when |
 |---|---|---|
-| 0 | **§5 approval flow** (status + screen + extension handshake + audit) | a click never starts a download; tests 1–8 pass |
-| 1 | `flowget-domain` extracted from `model.rs` (pure types, no I/O) | 0 files import `app::`; domain tests |
-| 2 | `flowget-engine` crate: move `engine.rs`+`hls.rs`+`transfer.rs` as-is | engine tests run in the new crate |
+| 0 | ✅ **§5 approval flow** (status + screen + extension handshake + audit) | done: a click never starts a download; tests 1–8 pass |
+| 1 | ✅ `flowget-domain` extracted from `model.rs` (pure types, no I/O) | done: 0 files import `app::`; 34 domain tests |
+| 2 | ✅ `flowget-engine` crate: `engine.rs`+`hls.rs`+`transfer.rs`+`tools.rs`+`media_merge.rs`+`torrent.rs` | done: the engine's 121 tests run in the new crate; `backend` job builds it on Linux with no window in `cargo tree` |
 | 3 | `flowget-application`: `handle_command` + queue/scheduler out of `app.rs` | app.rs < 10 k lines |
 | 4 | `flowget-api`: command/event enum, app talks only through it | `cargo tree` boundary test |
 | 5 | Transport upgrade: ureq → reqwest/tokio, HTTP/2, dynamic split, If‑Range, FTP | the §3 table flips |
