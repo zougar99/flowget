@@ -172,13 +172,11 @@ test("the settings the app offers all reach the extension", () => {
     panelMaxLinks: 120,
     minImageKb: 40,
     imageExts: "png jpg",
-    preferWebsocket: true,
     menuOpen: true
   });
   assert.equal(s.panelMaxLinks, 120);
   assert.equal(s.minImageKb, 40);
   assert.deepEqual(s.imageExts, ["png", "jpg"]);
-  assert.equal(s.preferWebsocket, true);
   assert.equal(s.menuOpen, true);
   // Nonsense is clamped, never trusted: a page cannot ask for 10 000 links.
   assert.equal(FG.normalizeSettings({ panelMaxLinks: 100000 }).panelMaxLinks, 500);
@@ -204,4 +202,31 @@ test("all images keeps the visible ones the user asked for", () => {
   ];
   const picked = FG.pickImages(images, FG.normalizeSettings({ minImageKb: 10, imageExts: "jpg png" }));
   assert.deepEqual(picked.map((i) => i.name), ["1.jpg"], "the pixel, the gif, the text file and the repeat go");
+});
+
+test("the browser copy is released, never stolen", () => {
+  // The rule the old extension broke: a paused copy was cancelled before the
+  // app was asked. Now the answer comes from the app's row.
+  const { copyDecision } = FG;
+  assert.equal(copyDecision(null), "wait", "no row yet is not a yes");
+  assert.equal(copyDecision({ status: "Waiting for approval", pending: true }), "wait");
+  assert.equal(copyDecision({ status: "PendingApproval", pending: true }), "wait");
+  assert.equal(copyDecision({ status: "Downloading" }), "take");
+  assert.equal(copyDecision({ status: "Complete" }), "take");
+  assert.equal(copyDecision({ status: "Queued" }), "take");
+  assert.equal(copyDecision({ status: "Paused" }), "take");
+  assert.equal(copyDecision({ status: "Error" }), "take");
+  // A rejected row is removed from the app, so the row arrives as null above;
+  // anything the app does not call a real state is released to the user.
+  assert.equal(copyDecision({ status: "" }), "release");
+  assert.equal(copyDecision({ status: "Removed" }), "release");
+});
+
+test("a capture that waits is never a captured file in the notice", () => {
+  // `buildCapture` itself must not say the file was taken: the flag that the
+  // app returns decides, and it is `pending` until the user says yes.
+  const capture = FG.buildCapture({ url: "https://a.test/f.zip", filename: "f.zip" });
+  assert.equal(capture.action, "download");
+  assert.equal(capture.pending, undefined, "the capture is a question, not a claim");
+  assert.ok(capture.capture_id);
 });

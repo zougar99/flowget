@@ -7,7 +7,7 @@
 //! grow.
 
 use crate::design;
-use crate::model::Theme;
+use crate::model::{Category, Theme};
 use eframe::egui;
 use eframe::egui::{Color32, Rect, Vec2};
 use std::path::Path;
@@ -45,6 +45,17 @@ pub(super) fn text_color() -> Color32 {
     }
 }
 /// The soft accent (the chosen row, the chosen category).
+/// The colour of a category, from the plain bytes the domain keeps.
+///
+/// `model::Category` carries `rgb()` and not a `Color32`: the model is the
+/// part of the tree that a build with no window must still be able to use
+/// (the tests, a future head-less server), and a colour of `egui` there would
+/// drag the whole toolkit in. The palette itself has not moved.
+pub(super) fn category_color(category: Category) -> Color32 {
+    let [r, g, b] = category.rgb();
+    Color32::from_rgb(r, g, b)
+}
+
 pub(super) fn accent_soft_color(theme: Theme) -> Color32 {
     match theme {
         Theme::Light => design::accent_soft(),

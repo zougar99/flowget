@@ -89,26 +89,10 @@ const SOUNDS: &[Sound] = &[
     },
 ];
 
-impl SoundChoice {
-    /// The file of this choice in [`SOUNDS`]. The list of the choices itself
-    /// lives in `itunes_like` (the settings of Prefs are there); this is the
-    /// half that knows what the files are called.
-    pub fn slug(self) -> &'static str {
-        match self {
-            SoundChoice::Classic => "complete",
-            SoundChoice::Prism => "complete-prism",
-            SoundChoice::Pop => "complete-pop",
-            SoundChoice::Kalimba => "complete-kalimba",
-            SoundChoice::Snap => "complete-snap",
-            SoundChoice::Cascade => "complete-cascade",
-            SoundChoice::Glide => "complete-glide",
-            SoundChoice::Harp => "complete-harp",
-            SoundChoice::Droplet => "complete-droplet",
-            SoundChoice::MusicBox => "complete-music-box",
-            SoundChoice::Sparkle => "complete-sparkle",
-        }
-    }
-}
+// The `slug` of a choice is the name of its file, which is data and lives
+// with the type in the domain crate (`model::SoundChoice::slug`). An inherent
+// `impl` here would be an impl for a type of another crate, which Rust does
+// not allow - the split is what made that visible.
 
 fn bytes_for(slug: &str) -> Option<&'static [u8]> {
     SOUNDS

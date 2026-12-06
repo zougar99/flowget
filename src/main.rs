@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use flowget::{api, app, cli, ipc, native_host, ws};
+use flowget::{api, app, cli, ipc, native_host};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -9,7 +9,6 @@ use std::time::Duration;
 
 /// The port the extension connects to (the browser integration module uses 1001;
 /// 1001 belongs to FlowGet itself when it is installed).
-const WS_PORT: u16 = 1002;
 
 fn main() {
     let mut screenshot: Option<PathBuf> = None;
@@ -19,7 +18,6 @@ fn main() {
     let mut sniff_media: Option<String> = None;
     let mut show_window = false;
     let mut portable = false;
-    let mut ws_enabled = false;
     let mut theme: Option<flowget::model::Theme> = None;
     let mut locale: Option<flowget::i18n::Locale> = None;
     let mut api_port: u16 = api::API_PORT;
@@ -93,13 +91,6 @@ fn main() {
                 // server.
                 portable = true;
             }
-            "--ws" => {
-                // The WebSocket door is off by default: the browser companion
-                // of v2 talks through the native messaging host, and an open
-                // port on the loopback interface is an attack surface nothing
-                // needs. Kept for the old tooling and the tests.
-                ws_enabled = true;
-            }
             "--api-port" => {
                 if let Some(value) = args.get(index + 1).and_then(|v| v.parse::<u16>().ok()) {
                     api_port = value;
@@ -135,7 +126,6 @@ fn main() {
 
     // The local command channel for the browser extension.
     let (ipc_tx, ipc_rx) = mpsc::channel::<ipc::IpcRequest>();
-    let ws_tx = ipc_tx.clone();
     // A copy of the sender, so the port can be opened again if another
     // program takes it.
     let ipc_tx_keepalive = ipc_tx.clone();
@@ -169,7 +159,6 @@ fn main() {
         match ipc::start_server(ipc_tx) {
             Ok(port) => (Some(port), None),
             Err(err) => {
-                // The extension still has the WebSocket: the app goes on.
                 eprintln!("flowget ipc server error: {err}");
                 (None, None)
             }
@@ -200,21 +189,10 @@ fn main() {
             .ok();
     }
 
-    let mut ws_hub = None;
     if !ephemeral {
         // The token of the local API is created now, so `flowget token` and a
         // script can use it from the first moment.
         let _ = flowget::model::bridge_token();
-    }
-    if !ephemeral && ws_enabled {
-        // Only with `--ws`: the companion of v2 uses the native messaging
-        // host, so nothing listens on the loopback interface by default.
-        match ws::start(WS_PORT, ws_tx) {
-            Ok(hub) => ws_hub = Some(hub),
-            Err(err) => {
-                eprintln!("flowget websocket server: {err}");
-            }
-        }
     }
     if !ephemeral {
         // The local API: a script or another program can drive the app
@@ -265,7 +243,6 @@ fn main() {
                 sniff_media.clone(),
                 ipc_rx,
                 api_rx,
-                ws_hub.clone(),
                 theme,
                 locale,
             )))

@@ -1,5 +1,18 @@
 name: CI
 
+# The tree is cut in two, and the jobs follow the cut.
+#
+# The backend carries no window: `flowget-domain` (the model, the settings,
+# the languages) and `flowget-engine` (the transfers, the HLS reader, the
+# tools, the archive, the browser history). The `backend` job builds and tests
+# those two alone on Linux and reads the engine's dependency tree: a window
+# crate appearing there is a red job, not a review comment.
+#
+# The front half is what a person touches: `flowget` (the egui window, the
+# native host, the local API, the tray and the icons) and the browser
+# companion (`extension-v2/shared/`, built into the two browser folders). The
+# `app` job builds the first on Windows, the `extension` job the second.
+
 on:
   push:
     branches: ["**"]
@@ -33,11 +46,23 @@ jobs:
             {
               echo "## cargo check failed"
               echo '```'
-              grep -E "^(error|warning: unused)" build.log | head -40
+              grep -E ": (error|warning: unused)" build.log | head -40
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            grep -E "^error" build.log | head -10 | while IFS= read -r line; do
-              echo "::error title=cargo::${line//$'\n'/ }"
+            # `--message-format=short` writes `path:line:col: error[E0308]: ...`:
+            # the old filter looked for a line that *starts* with `error`, so
+            # it never matched and a red job had no visible reason. The path is
+            # lifted into the annotation, so the error lands on the line itself.
+            grep -E ": error(\[|:)" build.log | head -20 | while IFS= read -r line; do
+              loc=${line%%: error*}
+              file=${loc%%:*}
+              rest=${loc#*:}
+              lineno=${rest%%:*}
+              if [ -n "$file" ] && [ -n "$lineno" ]; then
+                echo "::error file=$file,line=$lineno,title=cargo::${line//$'\n'/ }"
+              else
+                echo "::error title=cargo::${line//$'\n'/ }"
+              fi
             done
             # The whole output becomes a comment on the pull request: a log
             # that nobody can open is the same as no log at all.
@@ -62,13 +87,13 @@ jobs:
             {
               echo "## cargo test failed"
               echo '```'
-              grep -E "^(error|test .* FAILED|---- .* stdout)" test.log | head -60
+              grep -E "(: error(\[|:)|test .* FAILED|---- .* stdout)" test.log | head -60
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
             # A failed test is also an annotation and a comment on the pull
             # request: the job log lives in a blob store that some sandboxes
             # cannot open.
-            grep -E "^(error|test .* FAILED|---- .* stdout|assertion|left:|right:)" test.log | head -10 | while IFS= read -r line; do
+            grep -E "(: error(\[|:)|test .* FAILED|---- .* stdout|assertion|left:|right:)" test.log | head -10 | while IFS= read -r line; do
               echo "::error title=cargo test::${line//$'\n'/ }"
             done
             if [ -n "$PR" ]; then
@@ -84,6 +109,78 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
       - name: Build installer
         run: cargo build --release --manifest-path installer/Cargo.toml
+
+  # The backend, on its own, with no window anywhere in its dependency graph.
+  #
+  # This is the point of the split, and until now it was an assertion in a
+  # document. `cargo tree` on the engine is a fact: if `egui`, `eframe`,
+  # `tray-icon` or `winit` ever appears under `flowget-engine`, the job fails
+  # and names the crate that dragged it in. The domain and the engine build
+  # and test with no feature of the window, on Linux, which the window itself
+  # cannot do here (GTK) - a backend that cannot be built without a display is
+  # not a backend.
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+      - name: The backend builds with no window
+        # Same rule as the `app` job: the log lives in a blob store some
+        # sandboxes cannot open, so the reason a test failed goes to the run
+        # summary and to an annotation as well.
+        shell: bash
+        run: |
+          set +e
+          cargo build -p flowget-domain -p flowget-engine 2>&1 | tee backend-build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            {
+              echo "## the backend does not build"
+              echo '```'
+              grep -E ": error" backend-build.log | head -30
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -E ": error" backend-build.log | head -10 | while IFS= read -r line; do
+              echo "::error title=backend::${line//$'\n'/ }"
+            done
+            exit "$code"
+          fi
+          cargo test -p flowget-domain -p flowget-engine 2>&1 | tee backend-test.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            {
+              echo "## the backend tests fail"
+              echo '```'
+              grep -E "FAILED|panicked|assertion|^---- |left:|right:|^(error|warning)" \
+                backend-test.log | head -60
+              echo '```'
+              echo 'The tests that failed:'
+              echo '```'
+              grep -E "^test .* FAILED" backend-test.log | head -30
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -E "^test .* FAILED" backend-test.log | head -10 | while IFS= read -r line; do
+              echo "::error title=backend test::${line//$'\n'/ }"
+            done
+            exit "$code"
+          fi
+          echo "the backend builds and its tests pass on Linux, with no window" >> "$GITHUB_STEP_SUMMARY" 
+      - name: No window crate is under the engine
+        shell: bash
+        run: |
+          tree=$(cargo tree -p flowget-engine -e normal --prefix none)
+          echo "$tree" | head -40
+          if echo "$tree" | grep -Eq '^(egui|eframe|egui-|tray-icon|winit|glutin|wgpu)'; then
+            echo "::error title=boundary::a window crate is in the engine's dependency tree"
+            echo "$tree" | grep -E '^(egui|eframe|egui-|tray-icon|winit|glutin|wgpu)' || true
+            exit 1
+          fi
+          echo "the engine has no window"
 
   # The style of the code is not a matter of taste once more than one person
   # touches it: a line over the width of `rustfmt.toml` is a diff nobody can

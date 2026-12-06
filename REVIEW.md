@@ -220,7 +220,7 @@ Hna l-asas 9wi, walakin kayn fra9 mohim.
 - ✅ `bridge.token`: 40 hex mn SHA-256(clock, pid, 2× RandomState), atomic write (`tmp` + rename) — mzyan.
 - ✅ `safe_download_folder` (app.rs:229): kayrefus `\\server`, `..`, `\windows\system32`, `startup` — mzyan (ma kayrefusch `SysWOW64` walakin hada acceptable).
 - ✅ `extract_archive` kayrefus l-paths li kaykhrjo mn l-folder.
-- ✅ WS off by default + origin allowlist (`ws.rs:200`) — 7it off, hada 7el s7i7.
+- ✅ L-WebSocket tne77a (`ws.rs`) — ma kan 7ta wa7ed kayst3mlo, w daba ma kaynch 7ta port m7lol.
 - ⚠️ `-ExecutionPolicy Bypass` f 3-4 blayes (folder picker, toast, install). Ma kaynch executable payload, walakin ila shi wa7ed 3ndo write 3la had l-scripts... normal f PowerShell ecosystem; note ghir.
 
 ---

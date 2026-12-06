@@ -80,7 +80,7 @@ Local control (app must be running):
 
   Use --api-port <port> if 1004 is taken (e.g. on a shared VPS).
 
-Ports (loopback only): 1003 native IPC, 1004 HTTP API (token), 1002 WebSocket only with --ws.
+Ports (loopback only): 1003 native IPC, 1004 HTTP API (token).
 "@
 $note | Out-File -FilePath (Join-Path $PackageDir "README.txt") -Encoding utf8
 

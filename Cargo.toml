@@ -1,3 +1,10 @@
+[workspace]
+# The setup program has its own build and its own lock file: it is not part of
+# this workspace, and joining it would change the artifacts the installer job
+# builds without anyone asking.
+members = ["domain", "engine"]
+exclude = ["installer"]
+
 [package]
 name = "flowget"
 version = "0.6.0"
@@ -5,17 +12,15 @@ edition = "2021"
 description = "A desktop download manager inspired by classic Windows download managers"
 
 [dependencies]
-aes = "0.9"
-cbc = { version = "0.2", features = ["alloc"] }
+flowget-domain = { path = "domain" }
+flowget-engine = { path = "engine" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.11"
 ureq = { version = "2.12", features = ["tls"] }
 tray-icon = "0.12"
-zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = 2

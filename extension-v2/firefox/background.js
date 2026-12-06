@@ -139,8 +139,10 @@ if (chrome.downloads.onDeterminingFilename) {
   });
 }
 
-/// A takeover that never finished (the worker was killed) must not hold a
-/// Save As dialog for ever: after ten seconds the item is forgotten.
+/// The hold on the filename dialog is short-lived, but the copy itself is
+/// still watched by `waitForDecision`: forgetting the hold after ten seconds
+/// (a worker that was killed) must never cancel the browser's file, only let
+/// Chrome name it if it ever needs to.
 function pruneTakeovers() {
   var now = Date.now();
   for (var id in takingOver) {
@@ -149,15 +151,21 @@ function pruneTakeovers() {
 }
 
 /**
- * A download the browser started. The browser copy is stopped *before* any
- * `await`, so a fast file cannot finish first and be downloaded twice.
+ * A download the browser started.
  *
- * Why pause and then cancel (the trick of IDM and FLEX): Chrome runs target
- * determination — and, when "Ask where to save each file" is on, shows its own
- * Save As dialog — right after the item is created. A cancel from an async
- * handler comes too late for that dialog. Pausing the item synchronously in
- * `onCreated` and holding the `onDeterminingFilename` callback (see
- * `holdFilename` below) keeps Chrome from ever opening the dialog.
+ * The old rule was "never let the browser keep a copy of a download the app
+ * accepted": it was paused and cancelled before the app was even asked, so a
+ * download the user never approved was already gone from the browser. The
+ * rule now is the opposite one: the browser's copy is paused and its Save As
+ * dialog is held, the app is asked, and the copy is cancelled only when the
+ * app answers that it fetches the file itself (`waitForDecision` below). A
+ * capture that waits for the user leaves the browser's copy paused, so that a
+ * "reject" in the app simply resumes it: the user never loses a file.
+ *
+ * Pausing synchronously (before any `await`) is still right: Chrome runs
+ * target determination right after the item is created, and holding the
+ * `onDeterminingFilename` callback (see `holdFilename`) keeps it from opening
+ * its own Save As dialog while the app decides.
  */
 function onDownloadCreated(item) {
   if (!item || !item.url) return;
@@ -166,12 +174,15 @@ function onDownloadCreated(item) {
   var decision = rt.shouldCapture(item);
   if (!decision.capture) return;
 
-  // 1. stop the browser copy immediately (synchronous, no await above this):
-  //    the id is registered first, so the `onDeterminingFilename` that follows
-  //    holds the target determiner and no dialog opens; then pause and cancel.
+  // 1. Hold the browser's copy, do not cancel it yet. The old code paused and
+  //    cancelled here, before the app was even asked: a capture was a theft,
+  //    and a download the user had not approved was already erased from the
+  //    browser. Now the copy is paused (it keeps its bytes and its progress),
+  //    and it is cancelled only when the app answers that it started the file
+  //    itself. A row waiting for approval leaves the browser's copy paused, so
+  //    "reject" in the app still gives the user their file.
   takingOver[item.id] = Date.now();
   try { chrome.downloads.pause(item.id, function () { void chrome.runtime.lastError; }); } catch (_) {}
-  try { chrome.downloads.cancel(item.id); } catch (_) {}
 
   // 2. hand the link to the app, with everything the session has.
   var capture = FG.buildCapture({
@@ -191,12 +202,126 @@ function onDownloadCreated(item) {
   rt.enqueue(capture).then(function () {
     if (rt.settings.notifyComplete) notifyCaptured(capture);
   }).catch(function () {});
-  // The item is cancelled: its row is erased on the next tick (an erase in the
-  // same tick as the cancel can throw while the download still holds it).
-  setTimeout(function () {
-    try { chrome.downloads.erase({ id: item.id }); } catch (_) {}
-    delete takingOver[item.id];
-  }, 0);
+
+  // The app's answer decides what happens to the browser's copy. It arrives
+  // as a status row (the same answer the queue already reads), so this is a
+  // small watcher with a deadline: if the app is not there, the copy resumes
+  // and the user keeps their download.
+  waitForDecision(capture, item.id);
+}
+
+/** How long a paused browser copy waits for the app before it is resumed. */
+const DECISION_WAIT_MS = 20000;
+
+/** How often the row of the capture is read while a copy is held. */
+const DECISION_POLL_MS = 2000;
+
+/**
+ * How long a copy is held for a capture the app has seen but has not answered
+ * on. The user may leave the decision for hours: the browser's copy is the only
+ * thing that keeps the download, so the hold is long by design.
+ */
+const DECISION_PENDING_LIMIT_MS = DECISION_WAIT_MS * 15;
+
+/**
+ * Watches the app's answer for one paused browser download.
+ *
+ * The answer is `FG.copyDecision(row)`:
+ *   "wait"    the app is asking the user: the copy stays paused.
+ *   "take"    the app owns the bytes: the copy is cancelled and erased.
+ *   "release" the app said no: the copy is resumed, so the user keeps the file.
+ *
+ * Two deadlines keep this from holding a file for ever:
+ *   - the app never answered at all (closed, or the host is gone): the copy is
+ *     resumed after `DECISION_WAIT_MS`, so a download is never lost to a
+ *     bridge that is not there;
+ *   - the app saw the capture and still says "waiting" after
+ *     `DECISION_PENDING_LIMIT_MS`: the app is not going to take it, so the
+ *     browser gets the file back instead of holding it with no explanation.
+ */
+function waitForDecision(capture, downloadId) {
+  var started = Date.now();
+  var seen = false;
+  var timer = setInterval(function () {
+    // A copy that no longer exists (the user erased it, or it expired) needs
+    // no decision: stop watching instead of resuming an id that is dead.
+    chrome.downloads.search({ id: downloadId }, function (items) {
+      void chrome.runtime.lastError;
+      if (!items || !items.length) {
+        clearInterval(timer);
+        delete takingOver[downloadId];
+        return;
+      }
+      appStatus().then(function (state) {
+        if (!state.running) return;
+        return sendNative({ action: "list" }).then(function (answer) {
+          var rows = (answer && answer.downloads) || [];
+          var row = null;
+          for (var i = 0; i < rows.length; i++) {
+            if (capture.captureId && rows[i].source_id === capture.captureId) { row = rows[i]; break; }
+          }
+          if (!row) return;
+          seen = true;
+          // The rule itself lives in core.js, where the tests can reach it:
+          // one function, three answers, no fourth way for a file to vanish.
+          var decision = FG.copyDecision(row);
+          if (decision === "take") {
+            // The app took this file: it is in the queue, or it was fetched,
+            // or it failed while trying. In every one of those cases the
+            // browser's paused copy is no longer the user's file, and keeping
+            // it would download the same thing twice. (A "paused" row here is
+            // a row the user stopped in the app: resuming the browser copy
+            // would be a download they did not ask for.)
+            try { chrome.downloads.cancel(downloadId, function () { void chrome.runtime.lastError; }); } catch (_) {}
+            setTimeout(function () {
+              try { chrome.downloads.erase({ id: downloadId }); } catch (_) {}
+            }, 0);
+            clearInterval(timer);
+            delete takingOver[downloadId];
+          } else if (decision === "release") {
+            // Rejected or removed: no byte was ever written.
+            resumeBrowserCopy(downloadId);
+            clearInterval(timer);
+          } else if (Date.now() - started > DECISION_PENDING_LIMIT_MS) {
+            // Still asking the user: the copy stays paused, and the watcher
+            // keeps waiting. A long wait is not a failure: the user may
+            // approve the file an hour later, and the browser's copy is the
+            // only thing that keeps the download from being lost. Fifteen
+            // minutes with no answer means the app is not going to take it:
+            // hand the file back to the browser rather than hold it for ever
+            // with no window on screen to explain why.
+            //
+            // The waiting row goes with it. Leaving it would download the
+            // same file twice the day the user pressed "Download" on a row
+            // whose bytes the browser already fetched.
+            sendNative({ action: "reject", id: row.id }).catch(function () {});
+            resumeBrowserCopy(downloadId);
+            clearInterval(timer);
+          }
+        }).catch(function () {});
+      }).catch(function () {});
+    });
+    // The app was never reached at all (it is closed, or the host is gone):
+    // after the deadline the browser gets its file back.
+    if (!seen && Date.now() - started > DECISION_WAIT_MS) {
+      clearInterval(timer);
+      resumeBrowserCopy(downloadId);
+    }
+  }, DECISION_POLL_MS);
+}
+
+/**
+ * Gives the paused browser copy back to the user.
+ *
+ * `resume` alone is not enough: the copy was paused before the app was asked,
+ * so its progress is real; resuming continues it. The hold on the Save As
+ * dialog is dropped too, so a later cancel cannot leave a dialog behind.
+ */
+function resumeBrowserCopy(downloadId) {
+  try {
+    chrome.downloads.resume(downloadId, function () { void chrome.runtime.lastError; });
+  } catch (_) {}
+  delete takingOver[downloadId];
 }
 
 function notifyCaptured(capture) {
@@ -614,6 +739,16 @@ chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
           return await sendNative({ action: "list" });
         } catch (err) {
           return { status: "error", downloads: [], message: String(err.message || err) };
+        }
+      }
+      case "approve":
+      case "reject": {
+        // The answer of the user to a capture, from the popup. It is the same
+        // native command the app's own banner and `flowget approve` send.
+        try {
+          return await sendNative({ action: action, id: message.id });
+        } catch (err) {
+          return { status: "error", message: String(err.message || err) };
         }
       }
       case "flush":

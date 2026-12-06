@@ -883,10 +883,42 @@ impl End {
 }
 
 impl Plan {
+    /// The plan of a fresh download: every piece is open.
+    ///
+    /// Only the tests use it; a real download goes through [`Plan::for_resume`]
+    /// so that a run that starts again on an existing set of part files does
+    /// not re-fetch the pieces that are already there.
+    #[cfg(test)]
     fn new(ranges: &[SegRange]) -> Self {
+        Self::new_at(ranges, None)
+    }
+
+    /// The same plan, with the piece files already on disk taken out of the
+    /// open queue.
+    ///
+    /// A piece whose part file already has its full length has nothing to
+    /// fetch: marking it open made a resumed download hand it to a worker that
+    /// then wrote nothing (the worker sees `have >= length_now` and returns at
+    /// once), and, worse, made "the widest running piece" a piece that was
+    /// already done, which is a cut that cannot happen. The file is read to
+    /// decide - a resume already trusts these part files, the merge checks
+    /// their length before the file is built.
+    fn for_resume(ranges: &[SegRange], target: &Path) -> Self {
+        Self::new_at(ranges, Some(target))
+    }
+
+    fn new_at(ranges: &[SegRange], target: Option<&Path>) -> Self {
         let mut open = std::collections::BTreeSet::new();
-        for index in 0..ranges.len() {
-            open.insert(index);
+        for (index, range) in ranges.iter().enumerate() {
+            // Without a target every piece is open (a fresh download, and the
+            // tests); with one, a piece whose part file already has its full
+            // length has nothing to fetch.
+            let done = target
+                .map(|target| part_len(target, index) >= range.len())
+                .unwrap_or(false);
+            if !done {
+                open.insert(index);
+            }
         }
         Self {
             start: ranges.iter().map(|range| range.start).collect(),
@@ -1914,7 +1946,7 @@ fn run_segmented(
     // FlowGet shows which part of the file is already there). A piece that is
     // cut while the download runs does not redraw here: the map is read once
     // per 200 ms from the files on disk, and a tail is one more of them.
-    let shared = Arc::new(Plan::new(&ranges));
+    let shared = Arc::new(Plan::for_resume(&ranges, &path));
     rt.set_segments(SegmentPlan::Cut {
         plan: shared.clone(),
         target: path.clone(),
@@ -2096,6 +2128,21 @@ fn run_segmented(
             });
             return false;
         }
+    }
+
+    // A pause that arrives once every byte is on the disk but before the file
+    // is joined is still a pause: the old code merged and published
+    // `Complete` without looking at the flag, so `pause` on a download that
+    // was a millisecond from the end did nothing, and the caller was told the
+    // file was finished while it was still being joined. The user's click is
+    // the answer here: the parts are kept and the next start merges them.
+    if rt.pause.load(Ordering::SeqCst) {
+        update_live(rt, |p| {
+            p.status = LiveStatus::Paused;
+            p.speed = 0.0;
+            p.downloaded = done.load(Ordering::Relaxed);
+        });
+        return false;
     }
 
     // Every piece is here: join them into the real file.
@@ -4329,6 +4376,74 @@ mod tests {
     }
 
     #[test]
+    fn a_resume_does_not_reopen_the_pieces_that_are_already_on_the_disk() {
+        // The bug: `Plan::new` put every piece in the open queue, so a start
+        // after a pause handed the finished pieces out again. A worker that
+        // got one wrote nothing (it sees the full part file and returns), but
+        // the piece was "running", and "the widest running piece" is what the
+        // plan cuts: a resume could pick a piece with nothing left to fetch.
+        let dir = test_dir("plan-resume");
+        let target = dir.join("file.bin");
+        let ranges = vec![
+            SegRange { start: 0, end: 999 },
+            SegRange {
+                start: 1000,
+                end: 1999,
+            },
+            SegRange {
+                start: 2000,
+                end: 2999,
+            },
+        ];
+        // The first piece is complete, the second is half there, the third
+        // was never started.
+        fs::write(part_path(&target, 0), vec![0u8; 1000]).expect("the finished piece");
+        fs::write(part_path(&target, 1), vec![0u8; 500]).expect("the half piece");
+        let plan = Plan::for_resume(&ranges, &target);
+        assert_eq!(
+            plan.parts().len(),
+            3,
+            "every piece is still part of the file"
+        );
+        let mut opened = 0;
+        while next_piece(&plan, &target).is_some() {
+            opened += 1;
+            if opened > 10 {
+                break;
+            }
+        }
+        assert_eq!(
+            opened, 2,
+            "only the half piece and the empty one are handed to a worker"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pause_is_read_before_the_parts_are_merged() {
+        // The other half of the same flake: every byte of the file was on the
+        // disk, a pause came in, and the old code joined the parts and
+        // published `Complete` without ever looking at the flag - so a click
+        // on Pause a millisecond before the end did nothing, and the caller
+        // was told the file was finished while it was still being joined.
+        //
+        // The race itself cannot be written without a hook inside the
+        // function, so the order is what the test pins: the pause is read
+        // before the merge is called.
+        let source = include_str!("engine.rs");
+        let pause = source
+            .find("// A pause that arrives once every byte is on the disk but before the file")
+            .expect("the pause check before the merge is gone");
+        let merge = source
+            .find("merge_parts_hashed(&path, &parts, total)")
+            .expect("the merge call is gone");
+        assert!(
+            pause < merge,
+            "the pause must be read before the parts are merged"
+        );
+    }
+
+    #[test]
     fn a_paused_segmented_download_resumes_and_matches_the_file() {
         let body = sample_bytes(12 * 1024 * 1024);
         let served = body.clone();
@@ -4337,18 +4452,26 @@ mod tests {
             // middle (a local server is otherwise faster than the test).
             thread::sleep(Duration::from_millis(40));
             match range_of(headers, served.len()) {
-                Some((start, end)) => respond(
-                    stream,
-                    "206 Partial Content",
-                    &[
-                        (
-                            "Content-Range",
-                            format!("bytes {start}-{end}/{}", served.len()),
-                        ),
-                        ("ETag", "\"v1\"".to_string()),
-                    ],
-                    &served[start..=end],
-                ),
+                Some((start, end)) => {
+                    // No open-ended answer: the whole file on one connection
+                    // can arrive before the pause does, and then the test is
+                    // measuring the scheduler, not the pause. Every answer is
+                    // a slice, so the file is always several answers away from
+                    // the end when the pause is asked for.
+                    let end = end.min(start + 512 * 1024 - 1).min(served.len() - 1);
+                    respond(
+                        stream,
+                        "206 Partial Content",
+                        &[
+                            (
+                                "Content-Range",
+                                format!("bytes {start}-{end}/{}", served.len()),
+                            ),
+                            ("ETag", "\"v1\"".to_string()),
+                        ],
+                        &served[start..=end],
+                    )
+                }
                 None => respond(stream, "200 OK", &[], &served),
             }
         });

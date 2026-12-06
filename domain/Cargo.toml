@@ -1,0 +1,13 @@
+[package]
+name = "flowget-domain"
+version = "0.1.0"
+edition = "2021"
+description = "FlowGet domain: the types of a download, its preferences and its strings, with no window and no network"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The bridge token is a SHA-256 of the machine and the moment (`bridge_token`):
+# a hash is not a window and not a network, so it belongs here.
+sha2 = "0.11"

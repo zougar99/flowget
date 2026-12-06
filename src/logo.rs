@@ -153,11 +153,10 @@ fn inside_triangle(x: f32, y: f32, points: [(f32, f32); 3]) -> bool {
     !(negative && positive)
 }
 
-/// The mark as an egui image, for the window of the app.
-pub fn logo_color_image(size: u32) -> eframe::egui::ColorImage {
-    let rgba = logo_rgba(size);
-    eframe::egui::ColorImage::from_rgba_unmultiplied([size as usize, size as usize], &rgba)
-}
+// The mark as a picture for the window is not here: `ColorImage` belongs to
+// `egui`, and this file is the raster of the logo, which a build with no
+// window (a setup program, a test) must still be able to draw. The window
+// wraps `logo_rgba` into its own image (`app::logo_image`).
 
 #[cfg(test)]
 mod tests {

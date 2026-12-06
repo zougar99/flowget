@@ -13,42 +13,14 @@
 //! personal access token in the settings (Preferences → Updates → Access
 //! token); it is only sent to the URL above and stored in the local state.
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The endpoint used by default (the latest release of this project).
-pub const DEFAULT_CHECK_URL: &str = "https://api.github.com/repos/zougar99/flowget/releases/latest";
-
-/// The settings of the update check, stored in `Prefs`.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct UpdateSettings {
-    /// Check for a new version when the window opens.
-    pub check_on_start: bool,
-    /// The URL that answers with the latest release.
-    pub check_url: String,
-    /// An optional token for a private repository.
-    pub token: String,
-    /// The version the last check found (empty when none).
-    pub found_version: String,
-    /// The page where the new version can be downloaded.
-    pub found_url: String,
-    /// A short note shown in the app (error or "up to date").
-    pub note: String,
-}
-
-impl Default for UpdateSettings {
-    fn default() -> Self {
-        Self {
-            check_on_start: true,
-            check_url: DEFAULT_CHECK_URL.to_string(),
-            token: String::new(),
-            found_version: String::new(),
-            found_url: String::new(),
-            note: String::new(),
-        }
-    }
-}
+// The settings of the check and the default address are data, and they live
+// in the domain crate (`domain/src/settings.rs`): `Prefs` holds them, and
+// `Prefs` must be buildable with no window and no network. The names stay
+// here, so `update::UpdateSettings` and `update::DEFAULT_CHECK_URL` keep
+// working for every caller.
+pub use flowget_domain::settings::{UpdateSettings, DEFAULT_CHECK_URL};
 
 /// A version written as `x.y.z` (a leading `v` is allowed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

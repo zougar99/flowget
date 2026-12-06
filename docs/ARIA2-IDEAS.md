@@ -218,8 +218,8 @@ f koulchi:
   l-fikra dyal FlowGet (l-defaults l-mzyanin).
 - **BitTorrent / Metalink**: kharij men scope; FlowGet kay7ett links dyal
   torrent l-client khareji (`torrent::open_externally`).
-- **`--enable-rpc` b JSON-RPC**: FlowGet 3ndo HTTP API + WebSocket
-  (`src/api.rs`, `src/ws.rs`) — l-format mokhtalef, walakin l-fikra (control
+- **`--enable-rpc` b JSON-RPC**: FlowGet 3ndo HTTP API
+  (`src/api.rs`) — l-format mokhtalef, walakin l-fikra (control
   mn bra) mawjouda.
 - **Split statique 5**: 3lach la — chouf §4.
 
