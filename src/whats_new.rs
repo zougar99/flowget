@@ -17,6 +17,12 @@ pub struct Release {
 
 pub const RELEASES: &[Release] = &[
     Release {
+        version: "0.7.1",
+        notes: &[
+            "The message the installer prints at the end no longer carries a quote PowerShell cannot read: the install script is syntax-checked before a release is built.",
+        ],
+    },
+    Release {
         version: "0.7.0",
         notes: &[
             "A download link waits for your decision: the browser companion asks, the window shows it, and nothing is fetched until you say so.",

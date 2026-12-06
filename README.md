@@ -13,7 +13,7 @@
 <p align="center">
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4">
   <img alt="Rust" src="https://img.shields.io/badge/rust-edition%202021-B7410E">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.7.0-4F46E5">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.7.1-4F46E5">
   <img alt="Tests" src="https://img.shields.io/badge/tests-115%20passing-0A7B54">
   <img alt="Clippy" src="https://img.shields.io/badge/clippy-0%20warnings-0A7B54">
   <img alt="Repository" src="https://img.shields.io/badge/repository-private-6B7280">
