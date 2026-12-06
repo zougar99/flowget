@@ -8,11 +8,14 @@
 //! program (`installer/`) did it too, from inside its own wizard, with its own
 //! copy of the extension id and the host name - two copies of one protocol.
 //!
-//! This module is that protocol once, in the program the browser talks to:
+//! This module is that protocol once, in the program the browser talks to.
+//! The three commands, as `flowget-host` reads them:
 //!
-//!     flowget-host --install [--dir <folder>] [--no-autostart]
-//!     flowget-host --uninstall
-//!     flowget-host --update            (the newest GitHub release, over this one)
+//! ```text
+//! flowget-host --install [--dir <folder>] [--no-autostart]
+//! flowget-host --uninstall
+//! flowget-host --update [--release <tag>]
+//! ```
 //!
 //! The PowerShell that preceded it is gone. Everything here is the same
 //! registry keys and the same JSON, so an install made by the old script and
