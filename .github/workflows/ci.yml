@@ -33,7 +33,7 @@ jobs:
             {
               echo "## cargo check failed"
               echo '```'
-              grep -E "^(error|warning: unused)" build.log | head -40
+              grep -E ": (error|warning: unused)" build.log | head -40
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
             # `--message-format=short` writes `path:line:col: error[E0308]: ...`:

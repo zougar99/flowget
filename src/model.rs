@@ -2120,13 +2120,12 @@ mod tests {
         // The bug that started this work: a captured link was started with
         // nobody's consent. The default must be "ask", and only the explicit
         // switch can change it.
-        let prefs = Prefs::default();
+        let mut prefs = Prefs::default();
         assert!(
             !prefs.auto_start_captures,
             "a fresh install must never start a capture on its own"
         );
         // And the switch must survive a save/load round trip.
-        let mut prefs = prefs;
         prefs.auto_start_captures = true;
         let json = serde_json::to_string(&prefs).expect("prefs serialize");
         let back: Prefs = serde_json::from_str(&json).expect("prefs load");
