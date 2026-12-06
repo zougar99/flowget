@@ -13,7 +13,7 @@
 <p align="center">
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4">
   <img alt="Rust" src="https://img.shields.io/badge/rust-edition%202021-B7410E">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.7.2-4F46E5">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.8.0-4F46E5">
   <img alt="Tests" src="https://img.shields.io/badge/tests-115%20passing-0A7B54">
   <img alt="Clippy" src="https://img.shields.io/badge/clippy-0%20warnings-0A7B54">
   <img alt="Repository" src="https://img.shields.io/badge/repository-private-6B7280">
@@ -137,22 +137,32 @@ letters yet, so **Darija in Latin characters is the comfortable choice** today.
 
 ## Install
 
-### The download (no toolchain needed)
+### From a release (no toolchain)
 
-Grab the two files from **[Releases](https://github.com/zougar99/flowget/releases/latest)**:
+Grab the file for your platform from **[Releases](https://github.com/zougar99/flowget/releases/latest)**:
 
-| File | What it is |
-|---|---|
-| `FlowGet-Setup.exe` | the setup program: the app, the browser bridge and the extension, in one file |
-| `flowget-portable-<version>.zip` | the same program without an installer: unzip anywhere, run `flowget.exe --portable` |
+| Platform | File | What it is |
+|---|---|---|
+| Windows | `FlowGet_<version>_x64-setup.exe` | the NSIS setup — recommended, installs per user |
+| Windows | `FlowGet_<version>_x64_en-US.msi` | an MSI, for a managed machine |
+| Windows | `FlowGet-<version>-portable.exe` | no install, no admin: download and double-click |
+| Linux | `FlowGet_<version>_amd64.deb` | `sudo apt install ./FlowGet_*.deb` |
+| Linux | `FlowGet_<version>_amd64.AppImage` | `chmod +x` then run |
 
-The two files are built by CI on a tag (`v0.6.0` → this page), so what is published is
+The installers are not code-signed, so SmartScreen shows *"Windows protected your
+PC"* on first run: **More info → Run anyway**. Every release also publishes a
+`SHA256SUMS`; `docs/release/INSTALL.md` explains how to check a file before
+running it, and what the program needs.
+
+The files are built by CI on a tag, on Windows and Ubuntu, so what is published is
 exactly what the repository says: no local build, no Rust, no trust in a stranger's zip.
 
-`FlowGet-Setup.exe` needs no administrator rights (it installs to `%LOCALAPPDATA%\FlowGet`),
-registers the browser bridge for Chrome, Edge and Firefox, makes the two shortcuts with the
-icon of the app, and writes the entry that *Apps & features* uninstalls. It can also be run
-unattended: `FlowGet-Setup.exe --silent --dir D:\Apps\FlowGet`.
+### The old program, and the new one
+
+Releases up to **v0.7.2** ship the egui program (`FlowGet-Setup.exe`,
+`flowget-portable-<version>.zip`). From **v0.8.0** the release carries the desktop
+app — a React front end on a Tauri 2 shell. The two are built by two workflows; the
+old one moved to the `legacy-v*` tag prefix when the new one took `v*`.
 
 ### The setup program (from source)
 
