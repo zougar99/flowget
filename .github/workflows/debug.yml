@@ -40,6 +40,8 @@ jobs:
               echo '```'
               echo "--- make-extension --check ---"
               cat check.txt | head -25
+              echo "--- build ---"
+              tail -20 build.txt
               echo "--- cargo check ---"
               grep -E ": error" errors.txt | head -40
               echo '```'
