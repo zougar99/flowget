@@ -375,3 +375,46 @@ fn make_shortcut(link: &Path, exe: &str, dir: &Path) {
 fn ps_quote(text: &str) -> String {
     text.replace('\'', "''")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chrome_manifest_names_the_pinned_extension() {
+        let text = chrome_manifest(Path::new("C:\\Apps\\FlowGet\\flowget-host.exe"));
+        assert!(text.contains("\"name\": \"com.flowget.host\""));
+        assert!(text.contains("chrome-extension://lipnnafdccpiiccngcfnmcadeapcolah/"));
+        assert!(text.contains("\"type\": \"stdio\""));
+        // The path is a JSON string: one backslash in it would break the file.
+        assert!(text.contains("C:\\\\Apps\\\\FlowGet\\\\flowget-host.exe"));
+    }
+
+    #[test]
+    fn the_firefox_manifest_names_the_addon() {
+        let text = firefox_manifest(Path::new("flowget-host.exe"));
+        assert!(text.contains("\"allowed_extensions\": [\"flowget@flowget.app\"]"));
+    }
+
+    #[test]
+    fn the_two_manifests_are_valid_json() {
+        for text in [
+            chrome_manifest(Path::new("/tmp/flowget-host.exe")),
+            firefox_manifest(Path::new("/tmp/flowget-host.exe")),
+        ] {
+            let value: serde_json::Value = serde_json::from_str(&text).expect(&text);
+            assert!(value.get("name").is_some());
+            assert!(value.get("path").is_some());
+        }
+    }
+
+    #[test]
+    fn a_window_path_survives_the_json_round_trip() {
+        let text = chrome_manifest(Path::new("C:\\Program Files\\FlowGet\\host.exe"));
+        let value: serde_json::Value = serde_json::from_str(&text).expect(&text);
+        assert_eq!(
+            value.get("path").and_then(|v| v.as_str()),
+            Some("C:\\Program Files\\FlowGet\\host.exe")
+        );
+    }
+}

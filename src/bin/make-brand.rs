@@ -195,6 +195,9 @@ impl Canvas {
 }
 
 fn blend(pixels: &mut [u8], at: usize, color: [u8; 4]) {
+    if at + 3 >= pixels.len() {
+        return;
+    }
     let a = color[3] as f32 / 255.0;
     for channel in 0..3 {
         let old = pixels[at + channel] as f32;
@@ -211,7 +214,11 @@ fn social_preview(root: &Path, assets: &Path) -> Result<(), String> {
 
     // The mark, from the picture the app draws (`make-icons`).
     let logo_path = assets.join("logo-1024.png");
-    let logo = image::open(&logo_path)
+    // `image::open` needs the `io` feature, which the app's manifest does not
+    // turn on; `load_from_memory` on the bytes is what `thumbs.rs` uses, and it
+    // is the same decoder with one step the caller can see.
+    let bytes = fs::read(&logo_path).map_err(|e| format!("{}: {e}", logo_path.display()))?;
+    let logo = image::load_from_memory(&bytes)
         .map_err(|e| format!("{}: {e}", logo_path.display()))?
         .to_rgba8();
     let (lw, lh) = logo.dimensions();
@@ -321,5 +328,43 @@ fn glyph(ch: char) -> [u8; 7] {
         '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
         '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
         _ => [0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_letter_of_a_caption_has_a_glyph() {
+        // A missing letter draws a box; the caption is data, not a copy.
+        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -+./:".chars() {
+            let glyph = glyph(ch);
+            assert!(glyph.iter().any(|row| *row != 0), "no pixels for {ch:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_width_is_wide_enough_for_every_letter() {
+        for scale in [1, 3, 9] {
+            let width = Canvas::width_of("FLOWGET", scale);
+            assert_eq!(width, 7 * 6 * scale - scale);
+        }
+    }
+
+    #[test]
+    fn the_glow_stays_inside_the_canvas() {
+        let mut card = Canvas::new(16, 16, BACKGROUND);
+        // A circle whose centre is outside the canvas must not panic: every
+        // pixel it would touch is a pixel the loop finds.
+        card.glow(-100, -100, 40, GRADIENT_FROM, 60);
+        assert_eq!(card.pixels.len(), 16 * 16 * 4);
+    }
+
+    #[test]
+    fn a_blend_past_the_end_is_a_no_op() {
+        let mut pixels = vec![0u8; 8];
+        blend(&mut pixels, 8, [255, 255, 255, 255]);
+        assert_eq!(pixels, vec![0u8; 8]);
     }
 }

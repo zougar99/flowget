@@ -190,3 +190,37 @@ fn run(check: bool, enterprise: bool) -> Result<ExitCode, String> {
         Err(format!("{} file(s) need attention", problems.len()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_shared_file_is_copied_and_the_worker_is_generated() {
+        // The two lists are the contract: a new file in shared/ that nobody
+        // adds here is a file the browsers will not get.
+        assert!(COPIED.contains(&"core.js"));
+        assert!(COPIED.contains(&"background.js"));
+        assert!(WORKER.contains("importScripts(\"core.js\", \"background.js\")"));
+        assert!(WORKER.contains("use strict"));
+        for name in REQUIRED {
+            assert!(
+                COPIED.contains(&name) || name == "manifest.json",
+                "{name} is required but nothing writes it"
+            );
+        }
+    }
+
+    #[test]
+    fn the_copied_sources_are_what_the_folders_must_hold() {
+        // `shared/` is the only source of a script: a folder can add a
+        // manifest and an icon, not a fourth copy of core.js.
+        for name in COPIED {
+            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("extension-v2")
+                .join("shared")
+                .join(name);
+            assert!(source.is_file(), "{} is in COPIED and missing", source.display());
+        }
+    }
+}

@@ -163,3 +163,42 @@ fn replace_badge(text: &str, version: &str) -> Option<String> {
     }
     Some(format!("{}{}{}", &text[..at], version, &text[end..]))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_package_version_is_the_first_one() {
+        let text = "[package]\nname = \"flowget\"\nversion = \"0.7.2\"\n\n[dependencies]\nversion = \"9\"\n";
+        assert_eq!(package_version(text).as_deref(), Some("0.7.2"));
+    }
+
+    #[test]
+    fn the_lock_line_of_the_flowget_package_moves_and_nothing_else() {
+        let text = "[[package]]\nname = \"flowget\"\nversion = \"0.7.2\"\n\n[[package]]\nname = \"zip\"\nversion = \"9.0.0\"\n";
+        let replaced = replace_lock_version(text, "0.8.0").expect("the package is there");
+        assert!(replaced.contains("name = \"flowget\"\nversion = \"0.8.0\""));
+        assert!(replaced.contains("name = \"zip\"\nversion = \"9.0.0\""));
+    }
+
+    #[test]
+    fn a_lock_already_at_the_version_is_left_alone() {
+        let text = "[[package]]\nname = \"flowget\"\nversion = \"0.8.0\"\n";
+        assert!(replace_lock_version(text, "0.8.0").is_none());
+    }
+
+    #[test]
+    fn the_badge_moves_and_nothing_else_on_the_line() {
+        let text = "src=\"https://img.shields.io/badge/version-0.7.2-4F46E5\">";
+        let replaced = replace_badge(text, "0.8.0").expect("the badge");
+        assert!(replaced.contains("badge/version-0.8.0-4F46E5"));
+    }
+
+    #[test]
+    fn the_note_version_is_read_from_the_release_tool() {
+        let text = "FlowGet portable 0.7.2\n===================\n";
+        assert_eq!(note_version(text).as_deref(), Some("0.7.2"));
+        assert!(note_version("nothing here").is_none());
+    }
+}
