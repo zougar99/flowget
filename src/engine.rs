@@ -5049,9 +5049,16 @@ mod tests {
             live.downloaded,
             live.total
         );
+        // The server closes the socket: ureq reports the cut body, or the read
+        // loop reports it, or (a server that ends cleanly at EOF) the count
+        // says the file is short. All three are an error -- what must never
+        // happen is Complete.
+        let error = live.error.unwrap_or_default();
         assert!(
-            live.error.unwrap_or_default().contains("stopped short"),
-            "the error says what happened"
+            error.contains("stopped short")
+                || error.contains("Could not connect")
+                || error.contains("The download stopped"),
+            "the error says what happened: {error:?}"
         );
         let _ = fs::remove_dir_all(&dir);
     }

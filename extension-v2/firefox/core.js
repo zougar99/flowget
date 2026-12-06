@@ -161,8 +161,60 @@
       sendReferrer: !!pick(raw, ["sendReferrer", "send_referrer"], true),
       captureLocal: !!pick(raw, ["captureLocal", "capture_local"], false),
       menuDownload: !!pick(raw, ["menuDownload", "menu_download"], true),
-      menuSniff: !!pick(raw, ["menuSniff", "menu_sniff"], true)
+      menuSniff: !!pick(raw, ["menuSniff", "menu_sniff"], true),
+      menuOpen: !!pick(raw, ["menuOpen", "menu_open"], true),
+      // The page panel and "download all images" are driven by these three:
+      // they were offered in Preferences and went nowhere before.
+      panelMaxLinks: Math.max(10, Math.min(500, Number(pick(raw, ["panelMaxLinks", "panel_max_links"], 60)) || 60)),
+      minImageKb: Math.max(0, Number(pick(raw, ["minImageKb", "min_image_kb"], 20)) || 0),
+      imageExts: String(pick(raw, ["imageExts", "image_exts"], "jpg jpeg png gif webp bmp avif svg") || "")
+        .split(/[\s,]+/)
+        .filter(Boolean)
+        .map(function (value) { return value.toLowerCase().replace(/^\./, ""); }),
+      preferWebsocket: !!pick(raw, ["preferWebsocket", "prefer_websocket"], false),
+      blocklist: blockedSites(raw)
     };
+  }
+
+  /** The excluded sites of the settings, as a function of a host name. */
+  function blockedSites(raw) {
+    var list = pick(raw, ["excludedSites", "excluded_sites"], DEFAULT_EXCLUDED);
+    if (typeof list === "string") list = list.split(/[\s\n,]+/);
+    var patterns = (list || []).filter(Boolean).map(function (value) {
+      return String(value).trim().toLowerCase();
+    });
+    return function (hostName) {
+      var host = String(hostName || "").toLowerCase();
+      return patterns.some(function (pattern) {
+        if (!pattern) return false;
+        var re = new RegExp("^" + pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$");
+        return re.test(host);
+      });
+    };
+  }
+
+  /**
+   * The images of a page that are worth taking: the ones a reader can see, of
+   * an extension the user kept, at least `minImageKb` large. A tracker pixel is
+   * not a download.
+   */
+  function pickImages(images, settings) {
+    var s = settings || normalizeSettings(null);
+    var minBytes = s.minImageKb * 1024;
+    var seen = {};
+    var picked = [];
+    (images || []).forEach(function (image) {
+      var url = String((image && image.url) || "");
+      if (!url || seen[url]) return;
+      seen[url] = true;
+      var name = String(image.name || "");
+      var ext = (name.split(".").pop() || "").toLowerCase();
+      if (s.imageExts.length && s.imageExts.indexOf(ext) < 0) return;
+      if (Number(image.width || 0) > 0 && Number(image.width) < 100) return;
+      if (minBytes > 0 && Number(image.bytes || 0) > 0 && Number(image.bytes) < minBytes) return;
+      picked.push({ url: url, name: name || "image." + ext, bytes: Number(image.bytes || 0) });
+    });
+    return picked;
   }
 
   /**
@@ -403,6 +455,8 @@
     isPrivateHost: isPrivateHost,
     siteMatches: siteMatches,
     normalizeSettings: normalizeSettings,
+    blockedSites: blockedSites,
+    pickImages: pickImages,
     shouldCapture: shouldCapture,
     buildCapture: buildCapture,
     createRuntime: createRuntime

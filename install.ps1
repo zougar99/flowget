@@ -219,23 +219,12 @@ New-ItemProperty -Path $runKey -Name "FlowGet" `
 Write-Host "Start with Windows enabled (tray only)." -ForegroundColor Green
 
 # --- Update token (private GitHub repo) -------------------------------------
-# The app checks GitHub for new releases. A private repo needs a token; get it
-# from the GitHub CLI the user is already logged into, and store it beside the
-# state file. No manual step, no token in the source code.
+# The app checks GitHub for new releases. The repository is private today, so
+# that check needs a token -- but the token of the user's GitHub CLI is the
+# user's credential, and copying it into a text file without asking is not how
+# to get one. Set it in Preferences > Updates, or in FLOWGET_UPDATE_TOKEN.
 if (-not $NoToken) {
-    try {
-        $ghToken = & gh auth token 2>$null
-        if ($LASTEXITCODE -eq 0 -and $ghToken) {
-            if (-not (Test-Path $DataDir)) { New-Item -ItemType Directory -Path $DataDir -Force | Out-Null }
-            $tokenFile = Join-Path $DataDir "update-token.txt"
-            $ghToken.Trim() | Out-File -FilePath $tokenFile -Encoding utf8 -NoNewline
-            Write-Host "Update token saved (private repo updates will work)." -ForegroundColor Green
-        } else {
-            Write-Host "gh not logged in  you can paste a token in Preferences > Updates." -ForegroundColor Yellow
-        }
-    } catch {
-        Write-Host "Could not read the GitHub token (set one in Preferences > Updates)." -ForegroundColor Yellow
-    }
+    Write-Host "Updates: paste a token in Preferences > Updates (private repository)." -ForegroundColor Cyan
 }
 
 # --- Start menu / desktop shortcut ------------------------------------------

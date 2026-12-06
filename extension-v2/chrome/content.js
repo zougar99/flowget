@@ -192,10 +192,34 @@ chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
     case "getLinkAtCursor":
       sendResponse({ url: lastHoveredLink || "" });
       return true;
+    case "getImages": {
+      var images = [];
+      var all = document.images || [];
+      for (var k = 0; k < all.length; k++) {
+        var image = all[k];
+        var src = image.currentSrc || image.src;
+        if (!src || !/^https?:/i.test(src)) continue;
+        var box = image.getBoundingClientRect();
+        images.push({
+          url: src,
+          name: nameOf(src.split("?")[0]) || "",
+          width: Math.round(image.naturalWidth || box.width || 0),
+          height: Math.round(image.naturalHeight || box.height || 0),
+          // Only a page that loaded the image can say its size: 0 means
+          // "unknown", and `pickImages` says yes when it cannot know.
+          bytes: 0
+        });
+      }
+      sendResponse({ items: images });
+      return true;
+    }
     case "getPageLinks": {
+      // The cap of the panel is a setting in the app (`panel_max_links`); a
+      // page with a thousand links must not send all of them.
+      var cap = Math.max(10, Math.min(500, Number(message.limit) || 60));
       var links = [];
       var anchors = document.querySelectorAll("a[href]");
-      for (var i = 0; i < anchors.length && links.length < 300; i++) {
+      for (var i = 0; i < anchors.length && links.length < cap; i++) {
         var href = anchors[i].href;
         if (!/^https?:/i.test(href)) continue;
         if (!/\.(zip|rar|7z|tar|gz|iso|exe|msi|apk|pdf|docx?|xlsx?|pptx?|mp4|mkv|avi|mov|webm|mp3|m4a|flac|wav)$/i.test(href)) continue;

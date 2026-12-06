@@ -138,6 +138,12 @@ urlBox.addEventListener("keydown", function (event) {
 });
 
 document.getElementById("scan").addEventListener("click", scanTab);
+document.getElementById("images").addEventListener("click", async function () {
+  say("Sending the images of the page…");
+  var answer = await send({ action: "captureImages" });
+  say((answer && answer.message) || "Could not send the images.");
+  refreshList();
+});
 document.getElementById("open").addEventListener("click", function () {
   send({ action: "openApp" });
 });

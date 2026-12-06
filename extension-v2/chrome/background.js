@@ -253,6 +253,105 @@ function onMenuClicked(info, tab) {
   }
 }
 
+/* -------------------------------------------------------------- the sniffer */
+
+/**
+ * The media a tab has requested, by tab id (Prism's sniffer, without the
+ * TypeScript: `webRequest.onHeadersReceived` sees the manifest of a stream and
+ * its content type, which the page hides).
+ *
+ * It is what makes "Download this video" work on the sites where the player
+ * keeps its `.m3u8` in a blob: the content script only sees `<video src>`, the
+ * background sees the request.
+ */
+var sniffed = {};
+var requestHeaders = {};
+/// The newest request id for an address (the download API gives no headers).
+var requestUrls = {};
+
+function sniffTab(tabId) {
+  if (!sniffed[tabId]) sniffed[tabId] = [];
+  return sniffed[tabId];
+}
+
+function rememberRequest(id, url, headers) {
+  var referer = "";
+  var origin = "";
+  var cookie = "";
+  for (var i = 0; i < (headers || []).length; i++) {
+    var name = String(headers[i].name || "").toLowerCase();
+    if (name === "referer") referer = headers[i].value || "";
+    if (name === "origin") origin = headers[i].value || "";
+    if (name === "cookie") cookie = headers[i].value || "";
+  }
+  requestHeaders[id] = { referer: referer, origin: origin, cookie: cookie, at: Date.now() };
+  requestUrls[url] = id;
+  // The map is small: a request older than a minute cannot be the one a
+  // download is being made from.
+  if (Object.keys(requestHeaders).length > 300) {
+    var cutoff = Date.now() - 60000;
+    for (var key in requestHeaders) {
+      if (requestHeaders[key].at < cutoff) delete requestHeaders[key];
+    }
+    for (var address in requestUrls) {
+      if (!requestHeaders[requestUrls[address]]) delete requestUrls[address];
+    }
+  }
+}
+
+function sniffHeaders(details) {
+  if (!details || details.tabId < 0) return;
+  if (details.statusCode < 200 || details.statusCode >= 300) return;
+  var type = "";
+  var length = 0;
+  for (var i = 0; i < (details.responseHeaders || []).length; i++) {
+    var name = String(details.responseHeaders[i].name || "").toLowerCase();
+    if (name === "content-type") type = String(details.responseHeaders[i].value || "").toLowerCase();
+    if (name === "content-length") length = Number(details.responseHeaders[i].value) || 0;
+  }
+  var url = details.url || "";
+  var stream = /\.m3u8(\?|$)/i.test(url) ? "hls" : /\.mpd(\?|$)/i.test(url) ? "dash" : "";
+  var mediaType = type.indexOf("video/") === 0 || type.indexOf("audio/") === 0;
+  // A segment is not worth a row: only a file or a manifest is.
+  var segment = /\.(ts|m4s|aac|mp4)(\?|$)/i.test(url) && !mediaType;
+  if (!stream && !mediaType) return;
+  if (segment) return;
+  var list = sniffTab(details.tabId);
+  for (var j = 0; j < list.length; j++) {
+    if (list[j].url === url) return;
+  }
+  list.push({
+    url: url,
+    kind: stream || (mediaType ? "file" : "media"),
+    mime: type.split(";")[0],
+    size: length,
+    documentUrl: details.documentUrl || details.initiator || "",
+    at: Date.now()
+  });
+  if (list.length > 40) list.shift();
+}
+
+if (chrome.webRequest) {
+  var sniffFilter = { urls: ["<all_urls>"], types: ["media", "xmlhttprequest", "other", "object", "main_frame", "sub_frame"] };
+  chrome.webRequest.onHeadersReceived.addListener(sniffHeaders, sniffFilter, ["responseHeaders"]);
+  var sendSpec = ["requestHeaders"];
+  if (!isFirefox() && chrome.webRequest.OnSendHeadersOptions) {
+    sendSpec.push("extraHeaders");
+  }
+  chrome.webRequest.onSendHeaders.addListener(function (details) {
+    if (details && details.tabId >= 0) rememberRequest(details.requestId, details.url, details.requestHeaders);
+  }, sniffFilter, sendSpec);
+}
+
+if (chrome.tabs && chrome.tabs.onRemoved) {
+  chrome.tabs.onRemoved.addListener(function (tabId) { delete sniffed[tabId]; });
+}
+if (chrome.tabs && chrome.tabs.onUpdated) {
+  chrome.tabs.onUpdated.addListener(function (tabId, change) {
+    if (change && change.status === "loading") delete sniffed[tabId];
+  });
+}
+
 /* --------------------------------------------------------- capture helpers */
 
 async function captureUrl(url, tab, options) {
@@ -262,10 +361,20 @@ async function captureUrl(url, tab, options) {
     return { ok: false, message: "not a web link" };
   }
   var decision = rt.shouldCapture({ url: url }, { force: opts.force === true });
+  // What the browser sent for this request (a cookie wall, a hotlink check)
+  // is what the download needs to answer: the download API exposes no
+  // headers, the sniffer does.
+  var seen = opts.requestId ? requestHeaders[opts.requestId] : null;
+  if (!seen && requestUrls[url]) {
+    // The same address: the most recent request for it (kept by the sniffer)
+    // is the one the page made.
+    seen = requestHeaders[requestUrls[url]];
+  }
   var capture = FG.buildCapture({
     url: url,
     filename: opts.filename || (FG.fileExtension(url) ? nameFromUrl(url) : ""),
-    referrer: opts.referrer || (tab && tab.url) || "",
+    referrer: opts.referrer || (seen && seen.referer) || (tab && tab.url) || "",
+    cookies: (seen && seen.cookie) || "",
     pageUrl: (tab && tab.url) || "",
     contentType: opts.contentType || "",
     contentLength: opts.contentLength || 0,
@@ -303,6 +412,23 @@ async function captureMediaOfTab(tabId) {
     var answer = await chrome.tabs.sendMessage(tabId, { action: "getMedia" });
     if (answer && Array.isArray(answer.items)) media = answer.items;
   } catch (_) { /* no content script on that page */ }
+  // The requests the browser saw are the second source, and on the sites that
+  // hide their manifest in a blob they are the only one.
+  var seen = sniffTab(tabId);
+  for (var index = 0; index < seen.length; index++) {
+    var entry = seen[index];
+    var known = false;
+    for (var j = 0; j < media.length; j++) if (media[j].url === entry.url) known = true;
+    if (known) continue;
+    media.push({
+      url: entry.url,
+      kind: entry.kind,
+      filename: "",
+      stream: entry.kind === "hls" || entry.kind === "dash"
+        ? { kind: entry.kind, manifestUrl: entry.url }
+        : null
+    });
+  }
 
   if (!media.length) {
     var tab = await new Promise(function (resolve) { chrome.tabs.get(tabId, resolve); });
@@ -327,6 +453,37 @@ async function captureMediaOfTab(tabId) {
     stream: first.stream || null,
     pair: first.pair || null
   });
+}
+
+/* ---------------------------------------------------------------- images  */
+
+/**
+ * "Download all images": the visible images of the tab, filtered by the two
+ * settings of the app (`minImageKb`, `imageExts`), sent one by one. The count
+ * of what was taken and what was skipped comes back to the popup.
+ */
+async function captureImagesOfTab(tabId) {
+  if (!tabId) return { ok: false, message: "no tab" };
+  var settings = runtimeNow().settings || {};
+  var answer;
+  try {
+    answer = await chrome.tabs.sendMessage(tabId, { action: "getImages" });
+  } catch (err) {
+    return { ok: false, message: "the page cannot be read (reload it)" };
+  }
+  var picked = FG.pickImages((answer && answer.items) || [], settings);
+  var tab = await new Promise(function (resolve) { chrome.tabs.get(tabId, resolve); });
+  var added = 0;
+  for (var i = 0; i < picked.length; i++) {
+    var result = await captureUrl(picked[i].url, tab, {
+      force: true,
+      isMedia: true,
+      via: "images",
+      filename: picked[i].name
+    });
+    if (result.ok) added++;
+  }
+  return { ok: added > 0, added: added, total: picked.length, message: added + " of " + picked.length + " images sent" };
 }
 
 /* --------------------------------------------------------------- YouTube  */
@@ -439,6 +596,8 @@ chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
         return captureUrl(message.url, sender && sender.tab, { force: true, via: "api", filename: message.filename });
       case "captureMedia":
         return captureMediaOfTab(sender && sender.tab ? sender.tab.id : message.tabId);
+      case "captureImages":
+        return captureImagesOfTab(sender && sender.tab ? sender.tab.id : message.tabId);
       case "captureSelection": {
         var urls = Array.isArray(message.urls) ? message.urls : [];
         var added = 0;

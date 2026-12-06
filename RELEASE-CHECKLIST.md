@@ -1,12 +1,18 @@
-# FlowGet release checklist (v0.4.x / extension v2.0.0)
+# FlowGet release checklist (0.6.x / extension v2.0.0)
 
-Use this on a Windows machine with Chrome/Edge and optionally Firefox installed. Automated checks in this repo: `cargo build`, `cargo test` (81 passed), `pwsh -File extension-v2/build.ps1`, `node --test extension-v2/tests/core.test.mjs` (8 passed).
+Use this on a Windows machine with Chrome/Edge and optionally Firefox installed.
+The numbers move: the count below is the one of `main` on 2026-12-05, and
+`grep -rc '#\[test\]' src | awk -F: '{s+=$2} END {print s}'` gives the current one.
+Automated checks in this repo: `cargo fmt --check`, `cargo clippy`, `cargo build`,
+`cargo test` (161 passed), `pwsh -File extension-v2/build.ps1`,
+`node --test extension-v2/tests/core.test.mjs` (8 passed). `release.yml` runs
+`cargo test` before it builds, so a tag cannot ship untested code.
 
 ## 1. Build and install
 
 - [ ] Build release binaries:
   ```powershell
-  cd "C:\Users\werlist99\Documents\Craft Anything\flowget"
+  cd <the checkout>
   cargo build --release
   ```
 - [ ] Install/register native host + manifests (or run portable exe):

@@ -8283,7 +8283,7 @@ impl FlowGetApp {
             .default_width(560.0)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("The extension sends the links you click to this app.")
+                    RichText::new(self.tr("browser_intro"))
                         .size(12.0)
                         .color(muted_color()),
                 );
@@ -8293,26 +8293,26 @@ impl FlowGetApp {
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("Automatic download capture");
-                        ui.checkbox(&mut settings.auto_capture, "Intercept the downloads of the browser");
+                        ui.label(self.tr("browser_auto_capture"));
+                        ui.checkbox(&mut settings.auto_capture, self.tr("browser_intercept"));
                         ui.end_row();
 
-                        ui.label("Show notifications");
-                        ui.checkbox(&mut settings.notifications, "Tell the browser to show a notification");
+                        ui.label(self.tr("browser_show_notifications"));
+                        ui.checkbox(&mut settings.notifications, self.tr("browser_tell_notify"));
                         ui.end_row();
 
-                        ui.label("Capture media streams");
-                        ui.checkbox(&mut settings.media, "Also take m3u8, mpd and other streams");
+                        ui.label(self.tr("browser_capture_media"));
+                        ui.checkbox(&mut settings.media, self.tr("browser_take_streams"));
                         ui.end_row();
 
-                        ui.label("Video button");
+                        ui.label(self.tr("browser_video_button"));
                         ui.checkbox(
                             &mut settings.video_button,
                             "Show \"Download this video\" over videos (YouTube MP4/MP3)",
                         );
                         ui.end_row();
 
-                        ui.label("Ask before downloading");
+                        ui.label(self.tr("browser_ask"));
                         ui.checkbox(
                             &mut settings.ask_before_download,
                             "Open the \"Download file info\" window for every link",
@@ -8321,9 +8321,9 @@ impl FlowGetApp {
                     });
 
                 ui.add_space(8.0);
-                ui.label(RichText::new("File types to auto-capture").size(13.0).strong().color(text_color()));
+                ui.label(RichText::new(self.tr("browser_file_types")).size(13.0).strong().color(text_color()));
                 ui.label(
-                    RichText::new("Extensions separated by spaces. Matches the default list.")
+                    RichText::new(self.tr("browser_file_types_hint"))
                         .size(11.0)
                         .color(muted_color()),
                 );
@@ -8339,13 +8339,13 @@ impl FlowGetApp {
 
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Excluded sites (no auto-capture)")
+                    RichText::new(self.tr("browser_excluded"))
                         .size(13.0)
                         .strong()
                         .color(text_color()),
                 );
                 ui.label(
-                    RichText::new("One pattern per line. Use * for wildcards.")
+                    RichText::new(self.tr("browser_excluded_hint"))
                         .size(11.0)
                         .color(muted_color()),
                 );
@@ -8361,15 +8361,15 @@ impl FlowGetApp {
 
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Context menu options").size(13.0).strong().color(text_color()),
+                    RichText::new(self.tr("browser_menu_options")).size(13.0).strong().color(text_color()),
                 );
-                ui.checkbox(&mut settings.menu_download, "Download link");
-                ui.checkbox(&mut settings.menu_sniff, "Sniff media on page");
-                ui.checkbox(&mut settings.menu_open, "Open FlowGet manager");
+                ui.checkbox(&mut settings.menu_download, self.tr("browser_download_link"));
+                ui.checkbox(&mut settings.menu_sniff, self.tr("browser_sniff"));
+                ui.checkbox(&mut settings.menu_open, self.tr("browser_menu_open"));
 
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Capture and panel")
+                    RichText::new(self.tr("browser_capture_panel"))
                         .size(13.0)
                         .strong()
                         .color(text_color()),
@@ -8378,23 +8378,23 @@ impl FlowGetApp {
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("Alt+click takeover");
-                        ui.checkbox(&mut settings.alt_click, "Take a link with Alt+click when the app is running");
+                        ui.label(self.tr("browser_alt_click"));
+                        ui.checkbox(&mut settings.alt_click, self.tr("browser_take_alt"));
                         ui.end_row();
-                        ui.label("Page panel");
-                        ui.checkbox(&mut settings.panel, "Show the panel of page links");
+                        ui.label(self.tr("browser_page_panel"));
+                        ui.checkbox(&mut settings.panel, self.tr("browser_show_panel"));
                         ui.end_row();
-                        ui.label("Notify on completion");
-                        ui.checkbox(&mut settings.notify_complete, "Browser notification when a file finishes");
+                        ui.label(self.tr("browser_notify_complete"));
+                        ui.checkbox(&mut settings.notify_complete, self.tr("browser_notify_file"));
                         ui.end_row();
-                        ui.label("Panel links");
+                        ui.label(self.tr("browser_panel_links"));
                         ui.add(
                             egui::DragValue::new(&mut settings.panel_max_links)
                                 .range(10..=500)
                                 .speed(10),
                         );
                         ui.end_row();
-                        ui.label("Socket wait");
+                        ui.label(self.tr("browser_socket_wait"));
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::DragValue::new(&mut settings.capture_delay_ms)
@@ -8404,26 +8404,26 @@ impl FlowGetApp {
                             ui.label("ms");
                         });
                         ui.end_row();
-                        ui.label("Send referrer");
-                        ui.checkbox(&mut settings.send_referrer, "Send the referrer of the page");
+                        ui.label(self.tr("browser_send_referrer"));
+                        ui.checkbox(&mut settings.send_referrer, self.tr("browser_send_page_referrer"));
                         ui.end_row();
-                        ui.label("Capture local links");
-                        ui.checkbox(&mut settings.capture_local, "Also take localhost and private addresses");
+                        ui.label(self.tr("browser_capture_local"));
+                        ui.checkbox(&mut settings.capture_local, self.tr("browser_take_local"));
                         ui.end_row();
-                        ui.label("Prefer WebSocket");
-                        ui.checkbox(&mut settings.prefer_websocket, "Try the WebSocket before native messaging");
+                        ui.label(self.tr("browser_prefer_ws"));
+                        ui.checkbox(&mut settings.prefer_websocket, self.tr("browser_try_ws"));
                         ui.end_row();
                     });
 
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("Download all images")
+                    RichText::new(self.tr("browser_all_images"))
                         .size(13.0)
                         .strong()
                         .color(text_color()),
                 );
                 ui.horizontal(|ui| {
-                    ui.label("Smallest image (KB)");
+                    ui.label(self.tr("browser_min_image"));
                     ui.add(
                         egui::DragValue::new(&mut settings.min_image_kb)
                             .range(0..=100_000)
@@ -8437,12 +8437,12 @@ impl FlowGetApp {
                 );
 
                 ui.add_space(8.0);
-                ui.label(RichText::new("Advanced").size(13.0).strong().color(text_color()));
+                ui.label(RichText::new(self.tr("browser_advanced")).size(13.0).strong().color(text_color()));
                 egui::Grid::new("browser_advanced")
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("Native host name");
+                        ui.label(self.tr("browser_host_name"));
                         ui.label(
                             RichText::new(crate::native_host::HOST_NAME)
                                 .size(12.0)
@@ -8450,7 +8450,7 @@ impl FlowGetApp {
                                 .color(text_color()),
                         );
                         ui.end_row();
-                        ui.label("Extension id");
+                        ui.label(self.tr("browser_extension_id"));
                         ui.label(
                             RichText::new(crate::native_host::EXTENSION_ID)
                                 .size(12.0)
