@@ -18,6 +18,12 @@ jobs:
           cargo check --all-targets --keep-going --message-format=short > errors.txt 2>&1
           echo "exit=$?"
           grep -E ": error" errors.txt | head -40
+          {
+            echo "## cargo check"
+            echo '```'
+            grep -E ": error" errors.txt | head -40
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           exit 0
       - name: upload
         if: always()
