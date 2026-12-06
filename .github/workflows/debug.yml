@@ -35,8 +35,17 @@ jobs:
           cat check.txt | head -20
           pr=$(gh pr list --head "$GITHUB_REF_NAME" --json number --jq '.[0].number' 2>/dev/null || true)
           if [ -n "$pr" ]; then
-            body=$(printf 'the compiler, on `%s`:\n\n```\n%s\n```\n' "${GITHUB_SHA:0:7}" "$(grep -E ': error' errors.txt | head -60)")
-            gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" -f body="$body" >/dev/null 2>&1 || true
+            {
+              echo "the compiler and the generator, on \`${GITHUB_SHA:0:7}\`:"
+              echo
+              echo '```'
+              echo "--- cargo check (errors) ---"
+              grep -E ': error' errors.txt | head -40 || true
+              echo "--- make-extension --check ---"
+              cat check.txt | head -20
+              echo '```'
+            } > body.md
+            gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" -F body=@body.md >/dev/null 2>&1 || true
           fi
           exit 0
         env:
