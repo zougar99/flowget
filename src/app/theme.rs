@@ -8,9 +8,10 @@
 
 use crate::design;
 use crate::model::Theme;
+use eframe::egui;
 use eframe::egui::{Color32, Rect, Vec2};
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// The accent in force (the one the user picked in Preferences). It is a
