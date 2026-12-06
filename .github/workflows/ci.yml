@@ -273,7 +273,11 @@ jobs:
           {
             echo "## download_e2e"
             echo '```'
-            grep -E "^(test |running |test result|error)" e2e.log | head -40
+            # Everything the compiler or the test said, not just the lines
+            # that start with "error": a missing module is reported as
+            # "error[E0432] ... unresolved import" AND the useful part is the
+            # note under it.
+            grep -E "^(test |running |test result)|^error|^  -->|^   =|^note:|unresolved|cannot find|no function" e2e.log | head -60
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
