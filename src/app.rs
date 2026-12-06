@@ -5447,10 +5447,7 @@ impl FlowGetApp {
                             locale.tr("pending_approval").to_string()
                         };
                         if ui
-                            .selectable_label(
-                                self.filter == Filter::PendingApproval,
-                                waiting_label,
-                            )
+                            .selectable_label(self.filter == Filter::PendingApproval, waiting_label)
                             .clicked()
                         {
                             action = Some(Action::SetFilter(Filter::PendingApproval));
