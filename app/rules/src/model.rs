@@ -115,6 +115,11 @@ pub struct Settings {
     pub capture_links: bool,
     pub capture_media: bool,
     pub require_approval: bool,
+    /// Where a download is saved when the row does not name a folder. Before
+    /// B2 this did not exist and every row carried a hard-coded
+    /// `C:\Users\you\Downloads`, which is not a path on anyone's machine.
+    #[serde(default)]
+    pub save_dir: String,
 }
 
 impl Default for Settings {
@@ -131,6 +136,7 @@ impl Default for Settings {
             capture_media: true,
             // The safe default, and the one the whole browser policy exists for.
             require_approval: true,
+            save_dir: default_save_dir(),
         }
     }
 }
@@ -226,5 +232,39 @@ mod tests {
     #[test]
     fn approval_is_on_by_default() {
         assert!(Settings::default().require_approval);
+    }
+}
+
+/// The folder downloads land in when the user has not chosen one.
+///
+/// It is resolved on the machine the app runs on: `$HOME/Downloads` on a Unix,
+/// `%USERPROFILE%\Downloads` on Windows. A path that does not exist on this
+/// computer is worse than none, so the environment decides and the caller is
+/// expected to `create_dir_all` before writing.
+pub fn default_save_dir() -> String {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from);
+    match home {
+        Some(home) => home.join("Downloads").to_string_lossy().to_string(),
+        None => std::env::temp_dir().to_string_lossy().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod save_dir_tests {
+    use super::*;
+
+    #[test]
+    fn the_default_folder_is_a_real_path_on_this_machine() {
+        let dir = default_save_dir();
+        assert!(!dir.is_empty());
+        assert!(!dir.contains("Users\\you"), "the placeholder path came back: {dir}");
+        // It names the platform's home, not a literal.
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(std::path::PathBuf::from)
+            .unwrap();
+        assert!(std::path::Path::new(&dir).starts_with(home));
     }
 }

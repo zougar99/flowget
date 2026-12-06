@@ -238,6 +238,12 @@ jobs:
   # The shell: Tauri + WebView2 on Windows, where the product ships.
   desktop-shell:
     runs-on: windows-latest
+    # `pull-requests: write` is for one step: posting the e2e result. Without
+    # it the comment step succeeds and posts nothing, which is worse than
+    # failing, because it looks like it worked.
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - name: Rust toolchain
@@ -259,6 +265,61 @@ jobs:
             exit "$code"
           fi
           echo "the shell compiles" >> "$GITHUB_STEP_SUMMARY"
+
+      # The end-to-end download test. `cargo check` above does not compile
+      # `tests/`, so a test that never ran used to look like a test that
+      # passed. This step runs it, and the run is the evidence.
+      - name: The download reaches the disk (B2)
+        id: e2e
+        working-directory: app/src-tauri
+        shell: bash
+        run: |
+          # `set -o pipefail` matters: without it the pipeline exits with tee's
+          # status and this step is green while the test is red. That bug shipped
+          # once in this very workflow and hid a failing test for a whole run.
+          set -euo pipefail
+          cargo test --test download_e2e -- --nocapture 2>&1 | tee e2e.log
+          # A negative control, so "the step is green" cannot mean "nothing
+          # ran". This asserts the log contains the four test names that must
+          # have executed; a build that silently skipped them fails here.
+          for name in start_download_writes_a_file an_unapproved_download_writes_nothing \
+                      a_failed_download_reports_an_error an_existing_file_is_not_overwritten; do
+            grep -q "test $name ... ok" e2e.log || {
+              echo "::error title=B2::the test $name did not run or did not pass"
+              exit 1
+            }
+          done
+          {
+            echo "## download_e2e"
+            echo '```'
+            grep -E "^test |^test result" e2e.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "four e2e tests ran, four passed" >> "$GITHUB_STEP_SUMMARY"
+
+      # The job log lives in a blob store this sandbox cannot read. A pull
+      # request comment is the readable channel: the test's own output, on a
+      # green run and on a red one alike.
+      - name: Post the test evidence
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          {
+            echo "### download_e2e — the B2 test evidence"
+            echo
+            echo '```'
+            grep -E "^(test |running |test result)|^error|^  -->|^   =|^note:|unresolved|cannot find|no function" \
+              app/src-tauri/e2e.log 2>/dev/null | head -80 || true
+            echo '```'
+            echo
+            echo "Run: \`${{ github.run_id }}\`"
+          } > comment.md
+          cat comment.md
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file comment.md || true
+
 
   # The style of the code is not a matter of taste once more than one person
   # touches it: a line over the width of `rustfmt.toml` is a diff nobody can
