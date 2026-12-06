@@ -5,6 +5,9 @@ on:
 jobs:
   errors:
     runs-on: windows-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -24,7 +27,14 @@ jobs:
             grep -E ": error" errors.txt | head -40
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          pr=$(gh pr list --head "$GITHUB_REF_NAME" --json number --jq '.[0].number' 2>/dev/null || true)
+          if [ -n "$pr" ]; then
+            body=$(printf 'the compiler, on `%s`:\n\n```\n%s\n```\n' "${GITHUB_SHA:0:7}" "$(grep -E ': error' errors.txt | head -60)")
+            gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" -f body="$body" >/dev/null 2>&1 || true
+          fi
           exit 0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: upload
         if: always()
         uses: actions/upload-artifact@v4
