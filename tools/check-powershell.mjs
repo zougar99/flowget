@@ -13,8 +13,7 @@
 // It also refuses a string left open at the end of the file, which is the
 // other half of the same failure.
 
-import { readFileSync } from "node:fs";
-import { globSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 
 const problems = [];
 
@@ -73,7 +72,7 @@ function scan(path) {
   }
 }
 
-const files = globSync("*.ps1");
+const files = readdirSync(".").filter((name) => name.endsWith(".ps1")).sort();
 if (files.length === 0) {
   console.error("no .ps1 in the tree: the check would pass on nothing");
   process.exit(1);
