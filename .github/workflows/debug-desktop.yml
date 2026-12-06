@@ -15,19 +15,16 @@ jobs:
         shell: bash
         run: |
           set +e
-          cd app/src-tauri
           {
-            echo "probe on \`${GITHUB_SHA:0:7}\`:"
+            echo "rules on \`${GITHUB_SHA:0:7}\`:"
             echo '```'
-            cargo test --message-format=short 2>&1 | tail -60
+            ( cd app/rules && cargo test --message-format=short 2>&1 | tail -50 )
             echo '```'
           } > /tmp/body.md
           cat /tmp/body.md
           pf=$(gh pr list --head "$GITHUB_REF_NAME" --json number --jq '.[0].number' 2>/dev/null || true)
           if [ -n "$pf" ]; then
             gh api "repos/$GITHUB_REPOSITORY/issues/$pf/comments" -F body=@/tmp/body.md >/dev/null 2>&1 || echo "comment failed"
-          else
-            echo "no pr found"
           fi
           exit 0
         env:

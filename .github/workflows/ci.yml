@@ -182,11 +182,14 @@ jobs:
           fi
           echo "the engine has no window"
 
-  # The desktop app: two languages, two proofs. The TypeScript side is
-  # type-checked and tested against the demo backend (the same state machine
-  # as Rust, so a rule that disagrees shows up here), and the Rust side is
-  # compiled and tested with **no webview** — that is what makes it possible to
-  # run this job on ubuntu without GTK.
+  # The desktop app is three proofs, and each runs where it can:
+  #  - the front end: type-checked and tested against the demo backend, which
+  #    enforces the same state machine as Rust, so two backends that disagree
+  #    fail here;
+  #  - the rules crate (`app/rules`): states, transitions, the guard, the
+  #    sources. No Tauri, no GTK, so it runs on ubuntu and is fast;
+  #  - the shell (`app/src-tauri`): it needs the platform webview (webkit2gtk on
+  #    Linux), so it is compiled on Windows, where the product ships.
   desktop:
     runs-on: ubuntu-latest
     steps:
@@ -211,8 +214,8 @@ jobs:
         run: npm run build
       - name: Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-      - name: The shell's rules, with no window
-        working-directory: app/src-tauri
+      - name: The rules, with no window
+        working-directory: app/rules
         shell: bash
         run: |
           set +e
@@ -220,14 +223,39 @@ jobs:
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
             {
-              echo "## the desktop shell's tests"
+              echo "## the rules"
               echo '```'
               grep -E "FAILED|panicked|^---- |assertion|left:|right:|: error" test.log | head -40
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
             exit "$code"
           fi
-          echo "the shell's rules pass with no webview" >> "$GITHUB_STEP_SUMMARY"
+          echo "the rules pass with no window" >> "$GITHUB_STEP_SUMMARY"
+
+  # The shell: Tauri + WebView2 on Windows, where the product ships.
+  desktop-shell:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: The shell compiles against the rules
+        working-directory: app/src-tauri
+        shell: bash
+        run: |
+          set +e
+          cargo check --message-format=short 2>&1 | tee shell.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            {
+              echo "## the shell does not compile"
+              echo '```'
+              grep -E ": error" shell.log | head -30
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$code"
+          fi
+          echo "the shell compiles" >> "$GITHUB_STEP_SUMMARY"
 
   # The style of the code is not a matter of taste once more than one person
   # touches it: a line over the width of `rustfmt.toml` is a diff nobody can

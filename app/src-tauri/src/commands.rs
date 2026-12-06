@@ -2,7 +2,7 @@
 //! transitions live in `store`, so the same rules hold for the CLI and the API
 //! when they are added.
 
-use crate::model::{Bootstrap, Download, Settings};
+use flowget_rules::model::{Bootstrap, Download, Settings, Status};
 use crate::App;
 use tauri::State;
 
@@ -20,37 +20,37 @@ pub fn get_downloads(app: State<'_, App>) -> Vec<Download> {
 
 #[tauri::command]
 pub async fn start_items(app: State<'_, App>, ids: Option<Vec<String>>) -> R {
-    app.store.transition(&ids, crate::model::Status::Starting)
+    app.store.transition(&ids, Status::Starting)
 }
 
 #[tauri::command]
 pub async fn pause_items(app: State<'_, App>, ids: Option<Vec<String>>) -> R {
-    app.store.transition(&ids, crate::model::Status::Paused)
+    app.store.transition(&ids, Status::Paused)
 }
 
 #[tauri::command]
 pub async fn resume_items(app: State<'_, App>, ids: Option<Vec<String>>) -> R {
-    app.store.transition(&ids, crate::model::Status::Starting)
+    app.store.transition(&ids, Status::Starting)
 }
 
 #[tauri::command]
 pub async fn cancel_items(app: State<'_, App>, ids: Option<Vec<String>>) -> R {
-    app.store.transition(&ids, crate::model::Status::Cancelled)
+    app.store.transition(&ids, Status::Cancelled)
 }
 
 #[tauri::command]
 pub async fn retry_items(app: State<'_, App>, ids: Option<Vec<String>>) -> R {
-    app.store.transition(&ids, crate::model::Status::Queued)
+    app.store.transition(&ids, Status::Queued)
 }
 
 #[tauri::command]
 pub async fn approve_items(app: State<'_, App>, ids: Option<Vec<String>>) -> R {
-    app.store.transition(&ids, crate::model::Status::Queued)
+    app.store.transition(&ids, Status::Queued)
 }
 
 #[tauri::command]
 pub async fn reject_items(app: State<'_, App>, ids: Option<Vec<String>>) -> R {
-    app.store.transition(&ids, crate::model::Status::Cancelled)
+    app.store.transition(&ids, Status::Cancelled)
 }
 
 #[tauri::command]
