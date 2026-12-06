@@ -299,7 +299,24 @@ jobs:
         with:
           workspaces: . -> target
       - name: The browser folders match shared/
-        run: cargo run -q --bin make-extension -- --check
+        # `--check` prints one line per file whose bytes differ, and on Linux
+        # it runs against a checkout that has no CRLF (the `.gitattributes`
+        # keeps every file as it was committed): the folder is compared to
+        # what `shared/` would build, not to a line-ending of the day.
+        run: |
+          set +e
+          cargo run --bin make-extension -- --check 2>&1 | tee check.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            {
+              echo "## make-extension --check"
+              echo '```'
+              tail -c 3000 check.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=make-extension::the browser folders do not match shared/"
+          fi
+          exit "$code"
       - name: Syntax check the generated scripts
         run: |
           for browser in chrome firefox; do
