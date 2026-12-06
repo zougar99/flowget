@@ -9,9 +9,10 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &pause, &quit])?;
 
-    // `include_image!` decodes at compile time: a PNG that is not there is a
-    // build error, not a tray that silently has no icon.
-    let icon = tauri::include_image!("../icons/icon.png");
+    // `include_image!` decodes at compile time, and it resolves the path from
+    // `CARGO_MANIFEST_DIR` - which is what makes it a build error when the PNG
+    // is not there, instead of a tray with no picture.
+    let icon = tauri::include_image!("icons/icon.png");
     tauri::tray::TrayIconBuilder::new()
         .icon(icon)
         .menu(&menu)
