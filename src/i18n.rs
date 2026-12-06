@@ -420,6 +420,177 @@ impl Locale {
             (_, "activity_title") => "Activity",
             (_, "nothing_downloading") => "Nothing is downloading yet",
             (_, "paste_hint") => "Paste a web address and FlowGet will take it from there.",
+            // ---- the browser page (the strings moved out of app.rs) ----
+            (Locale::Fr, "browser_auto_capture") => "Capture automatique des téléchargements",
+            (Locale::Darija, "browser_auto_capture") => "Khedma automatique dial t-tnzil",
+            (Locale::Ar, "browser_auto_capture") => "الالتقاط التلقائي للتنزيلات",
+            (_, "browser_auto_capture") => "Automatic download capture",
+            (Locale::Fr, "browser_show_notifications") => "Afficher les notifications",
+            (Locale::Darija, "browser_show_notifications") => "Wri l-notifications",
+            (Locale::Ar, "browser_show_notifications") => "إظهار الإشعارات",
+            (_, "browser_show_notifications") => "Show notifications",
+            (Locale::Fr, "browser_capture_media") => "Capturer les flux média",
+            (Locale::Darija, "browser_capture_media") => "Khoud l-flux dial l-media",
+            (Locale::Ar, "browser_capture_media") => "التقاط وسائط البث",
+            (_, "browser_capture_media") => "Capture media streams",
+            (Locale::Fr, "browser_video_button") => "Bouton vidéo",
+            (Locale::Darija, "browser_video_button") => "Bouton dial l-vidéo",
+            (Locale::Ar, "browser_video_button") => "زر الفيديو",
+            (_, "browser_video_button") => "Video button",
+            (Locale::Fr, "browser_ask") => "Demander avant de télécharger",
+            (Locale::Darija, "browser_ask") => "Sowwel qbel ma tnzzel",
+            (Locale::Ar, "browser_ask") => "السؤال قبل التنزيل",
+            (_, "browser_ask") => "Ask before downloading",
+            (Locale::Fr, "browser_alt_click") => "Prise en main par Alt+clic",
+            (Locale::Darija, "browser_alt_click") => "Khoud bi Alt+click",
+            (Locale::Ar, "browser_alt_click") => "الالتقاط بـ Alt+نقر",
+            (_, "browser_alt_click") => "Alt+click takeover",
+            (Locale::Fr, "browser_page_panel") => "Panneau de la page",
+            (Locale::Darija, "browser_page_panel") => "Panel dial s-sfha",
+            (Locale::Ar, "browser_page_panel") => "لوحة الصفحة",
+            (_, "browser_page_panel") => "Page panel",
+            (Locale::Fr, "browser_notify_complete") => "Notifier à la fin",
+            (Locale::Darija, "browser_notify_complete") => "3lemni melli ykml",
+            (Locale::Ar, "browser_notify_complete") => "الإشعار عند الإكمال",
+            (_, "browser_notify_complete") => "Notify on completion",
+            (Locale::Fr, "browser_panel_links") => "Liens du panneau",
+            (Locale::Darija, "browser_panel_links") => "Liens dial l-panel",
+            (Locale::Ar, "browser_panel_links") => "روابط اللوحة",
+            (_, "browser_panel_links") => "Panel links",
+            (Locale::Fr, "browser_socket_wait") => "Attente socket",
+            (Locale::Darija, "browser_socket_wait") => "Tsenna dial socket",
+            (Locale::Ar, "browser_socket_wait") => "انتظار المقبس",
+            (_, "browser_socket_wait") => "Socket wait",
+            (Locale::Fr, "browser_send_referrer") => "Envoyer le référent",
+            (Locale::Darija, "browser_send_referrer") => "Sift l-referrer",
+            (Locale::Ar, "browser_send_referrer") => "إرسال المُحيل",
+            (_, "browser_send_referrer") => "Send referrer",
+            (Locale::Fr, "browser_capture_local") => "Capturer les liens locaux",
+            (Locale::Darija, "browser_capture_local") => "Khoud liens locaux",
+            (Locale::Ar, "browser_capture_local") => "التقاط الروابط المحلية",
+            (_, "browser_capture_local") => "Capture local links",
+            (Locale::Fr, "browser_prefer_ws") => "Préférer WebSocket",
+            (Locale::Darija, "browser_prefer_ws") => "Fddel WebSocket",
+            (Locale::Ar, "browser_prefer_ws") => "تفضيل WebSocket",
+            (_, "browser_prefer_ws") => "Prefer WebSocket",
+            (Locale::Fr, "browser_min_image") => "Plus petite image (Ko)",
+            (Locale::Darija, "browser_min_image") => "Sghira image (KB)",
+            (Locale::Ar, "browser_min_image") => "أصغر صورة (ك.ب)",
+            (_, "browser_min_image") => "Smallest image (KB)",
+            (Locale::Fr, "browser_host_name") => "Nom de l'hôte natif",
+            (Locale::Darija, "browser_host_name") => "Smiya dial native host",
+            (Locale::Ar, "browser_host_name") => "اسم المضيف الأصلي",
+            (_, "browser_host_name") => "Native host name",
+            (Locale::Fr, "browser_extension_id") => "ID de l'extension",
+            (Locale::Darija, "browser_extension_id") => "ID dial l-extension",
+            (Locale::Ar, "browser_extension_id") => "معرف الإضافة",
+            (_, "browser_extension_id") => "Extension id",
+            (Locale::Fr, "browser_intercept") => "Intercepter les téléchargements du navigateur",
+            (Locale::Darija, "browser_intercept") => "Khoud t-tnzil dial l-navigateur",
+            (Locale::Ar, "browser_intercept") => "اعتراض تنزيلات المتصفح",
+            (_, "browser_intercept") => "Intercept the downloads of the browser",
+            (Locale::Fr, "browser_tell_notify") => {
+                "Demander au navigateur d'afficher une notification"
+            }
+            (Locale::Darija, "browser_tell_notify") => "Goul l-navigateur ywrik notification",
+            (Locale::Ar, "browser_tell_notify") => "اطلب من المتصفح إظهار إشعار",
+            (_, "browser_tell_notify") => "Tell the browser to show a notification",
+            (Locale::Fr, "browser_take_streams") => "Prendre aussi les flux m3u8, mpd et autres",
+            (Locale::Darija, "browser_take_streams") => "Khoud hta m3u8, mpd w streams khrin",
+            (Locale::Ar, "browser_take_streams") => "التقاط m3u8 وmpd وغيرها",
+            (_, "browser_take_streams") => "Also take m3u8, mpd and other streams",
+            (Locale::Fr, "browser_download_link") => "Télécharger le lien",
+            (Locale::Darija, "browser_download_link") => "Nzzel r-rabet",
+            (Locale::Ar, "browser_download_link") => "تنزيل الرابط",
+            (_, "browser_download_link") => "Download link",
+            (Locale::Fr, "browser_sniff") => "Détecter les médias de la page",
+            (Locale::Darija, "browser_sniff") => "Qelleb 3la l-media f s-sfha",
+            (Locale::Ar, "browser_sniff") => "اكتشاف الوسائط في الصفحة",
+            (_, "browser_sniff") => "Sniff media on page",
+            (Locale::Fr, "browser_menu_open") => "Ouvrir le gestionnaire FlowGet",
+            (Locale::Darija, "browser_menu_open") => "Hell FlowGet",
+            (Locale::Ar, "browser_menu_open") => "فتح مدير FlowGet",
+            (_, "browser_menu_open") => "Open FlowGet manager",
+            (Locale::Fr, "browser_take_alt") => "Prendre un lien avec Alt+clic quand l'app tourne",
+            (Locale::Darija, "browser_take_alt") => "Khoud rabet b Alt+click melli l-app khdama",
+            (Locale::Ar, "browser_take_alt") => "التقاط رابط بـ Alt+نقر عندما يعمل التطبيق",
+            (_, "browser_take_alt") => "Take a link with Alt+click when the app is running",
+            (Locale::Fr, "browser_show_panel") => "Afficher le panneau des liens de la page",
+            (Locale::Darija, "browser_show_panel") => "Wri panel dial liens s-sfha",
+            (Locale::Ar, "browser_show_panel") => "إظهار لوحة روابط الصفحة",
+            (_, "browser_show_panel") => "Show the panel of page links",
+            (Locale::Fr, "browser_notify_file") => {
+                "Notification du navigateur à la fin d'un fichier"
+            }
+            (Locale::Darija, "browser_notify_file") => {
+                "Notification f n-navigateur melli ykml l-fichier"
+            }
+            (Locale::Ar, "browser_notify_file") => "إشعار المتصفح عند انتهاء ملف",
+            (_, "browser_notify_file") => "Browser notification when a file finishes",
+            (Locale::Fr, "browser_send_page_referrer") => "Envoyer le référent de la page",
+            (Locale::Darija, "browser_send_page_referrer") => "Sift l-referrer dial s-sfha",
+            (Locale::Ar, "browser_send_page_referrer") => "إرسال مُحيل الصفحة",
+            (_, "browser_send_page_referrer") => "Send the referrer of the page",
+            (Locale::Fr, "browser_take_local") => "Prendre aussi localhost et les adresses privées",
+            (Locale::Darija, "browser_take_local") => "Khoud hta localhost w les adresses privées",
+            (Locale::Ar, "browser_take_local") => "التقاط localhost والعناوين الخاصة",
+            (_, "browser_take_local") => "Also take localhost and private addresses",
+            (Locale::Fr, "browser_try_ws") => "Essayer le WebSocket avant la messagerie native",
+            (Locale::Darija, "browser_try_ws") => "Jerreb WebSocket qbel native messaging",
+            (Locale::Ar, "browser_try_ws") => "تجربة WebSocket قبل المراسلة الأصلية",
+            (_, "browser_try_ws") => "Try the WebSocket before native messaging",
+            (Locale::Fr, "browser_intro") => {
+                "L'extension envoie les liens cliqués à cette application."
+            }
+            (Locale::Darija, "browser_intro") => {
+                "L-extension katsift lik les liens li kteklicki l had l-app."
+            }
+            (Locale::Ar, "browser_intro") => "تُرسل الإضافة الروابط التي تنقرها إلى هذا التطبيق.",
+            (_, "browser_intro") => "The extension sends the links you click to this app.",
+            (Locale::Fr, "browser_file_types") => "Types de fichiers à capturer automatiquement",
+            (Locale::Darija, "browser_file_types") => {
+                "Types dial les fichiers li ttkhod automatiquement"
+            }
+            (Locale::Ar, "browser_file_types") => "أنواع الملفات للالتقاط التلقائي",
+            (_, "browser_file_types") => "File types to auto-capture",
+            (Locale::Fr, "browser_file_types_hint") => {
+                "Extensions séparées par des espaces. Correspond à la liste par défaut."
+            }
+            (Locale::Darija, "browser_file_types_hint") => {
+                "Extensions mfsulin b l-faragh. Bhal la liste par défaut."
+            }
+            (Locale::Ar, "browser_file_types_hint") => {
+                "امتدادات مفصولة بمسافات. تطابق القائمة الافتراضية."
+            }
+            (_, "browser_file_types_hint") => {
+                "Extensions separated by spaces. Matches the default list."
+            }
+            (Locale::Fr, "browser_excluded") => "Sites exclus (pas de capture auto)",
+            (Locale::Darija, "browser_excluded") => "Sites msthenya (bla capture auto)",
+            (Locale::Ar, "browser_excluded") => "مواقع مستثناة (بدون التقاط تلقائي)",
+            (_, "browser_excluded") => "Excluded sites (no auto-capture)",
+            (Locale::Fr, "browser_excluded_hint") => "Un motif par ligne. Utilisez * comme joker.",
+            (Locale::Darija, "browser_excluded_hint") => {
+                "Motif f koull ster. Khdem b * bhal wildcard."
+            }
+            (Locale::Ar, "browser_excluded_hint") => "نمط لكل سطر. استخدم * كبديل.",
+            (_, "browser_excluded_hint") => "One pattern per line. Use * for wildcards.",
+            (Locale::Fr, "browser_menu_options") => "Options du menu contextuel",
+            (Locale::Darija, "browser_menu_options") => "Options dial menu contextuel",
+            (Locale::Ar, "browser_menu_options") => "خيارات قائمة السياق",
+            (_, "browser_menu_options") => "Context menu options",
+            (Locale::Fr, "browser_capture_panel") => "Capture et panneau",
+            (Locale::Darija, "browser_capture_panel") => "Capture w panel",
+            (Locale::Ar, "browser_capture_panel") => "الالتقاط واللوحة",
+            (_, "browser_capture_panel") => "Capture and panel",
+            (Locale::Fr, "browser_all_images") => "Télécharger toutes les images",
+            (Locale::Darija, "browser_all_images") => "Nzzel ga3 t-swar",
+            (Locale::Ar, "browser_all_images") => "تنزيل كل الصور",
+            (_, "browser_all_images") => "Download all images",
+            (Locale::Fr, "browser_advanced") => "Avancé",
+            (Locale::Darija, "browser_advanced") => "Motqaddem",
+            (Locale::Ar, "browser_advanced") => "متقدم",
+            (_, "browser_advanced") => "Advanced",
             (_, _) => key,
         }
     }
@@ -463,6 +634,35 @@ mod tests {
         assert!(!Locale::Fr.rtl());
         assert!(Locale::Ar.display("status").contains('\u{200F}'));
         assert!(!Locale::En.display("status").contains('\u{200F}'));
+    }
+
+    /// Every language answers every key it was given: a key translated in
+    /// French and forgotten in Darija is worse than no key at all, because it
+    /// shows a French word to a Darija reader (or the raw key to everybody).
+    #[test]
+    fn every_added_key_is_translated_in_every_language() {
+        let source = include_str!("i18n.rs");
+        let mut keys: Vec<&str> = Vec::new();
+        for line in source.lines() {
+            let Some(rest) = line.trim().strip_prefix("(Locale::Fr, \"") else {
+                continue;
+            };
+            let Some(key) = rest.split('"').next() else {
+                continue;
+            };
+            if keys.contains(&key) {
+                continue;
+            }
+            keys.push(key);
+        }
+        assert!(keys.len() > 100, "the table is read: {} keys", keys.len());
+        for key in keys {
+            for locale in Locale::ALL {
+                let text = locale.tr(key);
+                assert!(!text.is_empty(), "{locale:?} has no text for {key}");
+                assert_ne!(text, key, "{locale:?} answers {key} with the key itself");
+            }
+        }
     }
 
     #[test]

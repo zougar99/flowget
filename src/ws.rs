@@ -169,7 +169,13 @@ fn handle_connection(
         }
 
         let (reply_tx, reply_rx) = channel();
-        if tx.send(IpcRequest { payload, reply: reply_tx }).is_err() {
+        if tx
+            .send(IpcRequest {
+                payload,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
             break;
         }
         let response = match reply_rx.recv_timeout(Duration::from_secs(15)) {
@@ -314,9 +320,7 @@ pub fn accept_key(key: &str) -> String {
 
 /// SHA-1 (the hash the WebSocket handshake uses).
 fn sha1(data: &[u8]) -> [u8; 20] {
-    let mut state: [u32; 5] = [
-        0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0,
-    ];
+    let mut state: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
     let mut message = data.to_vec();
     let bit_length = (data.len() as u64) * 8;
     message.push(0x80);
@@ -336,9 +340,9 @@ fn sha1(data: &[u8]) -> [u8; 20] {
             ]);
         }
         for index in 16..80 {
-            words[index] = (words[index - 3] ^ words[index - 8] ^ words[index - 14]
-                ^ words[index - 16])
-                .rotate_left(1);
+            words[index] =
+                (words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16])
+                    .rotate_left(1);
         }
         let (mut a, mut b, mut c, mut d, mut e) =
             (state[0], state[1], state[2], state[3], state[4]);
@@ -377,8 +381,7 @@ fn sha1(data: &[u8]) -> [u8; 20] {
 
 /// Base64 (the encoding of the handshake answer).
 fn base64(data: &[u8]) -> String {
-    const ALPHABET: &[u8] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in data.chunks(3) {
         let b0 = chunk[0] as u32;

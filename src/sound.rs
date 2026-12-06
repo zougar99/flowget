@@ -35,19 +35,58 @@ struct Sound {
 /// The files, as in `app/public/sounds/` of Prism. `include_bytes!` is what
 /// makes a missing file a compile error instead of a silent no-op.
 const SOUNDS: &[Sound] = &[
-    Sound { slug: "complete", bytes: include_bytes!("../assets/sounds/complete.wav") },
-    Sound { slug: "complete-prism", bytes: include_bytes!("../assets/sounds/complete-prism.wav") },
-    Sound { slug: "complete-pop", bytes: include_bytes!("../assets/sounds/complete-pop.wav") },
-    Sound { slug: "complete-kalimba", bytes: include_bytes!("../assets/sounds/complete-kalimba.wav") },
-    Sound { slug: "complete-snap", bytes: include_bytes!("../assets/sounds/complete-snap.wav") },
-    Sound { slug: "complete-cascade", bytes: include_bytes!("../assets/sounds/complete-cascade.wav") },
-    Sound { slug: "complete-glide", bytes: include_bytes!("../assets/sounds/complete-glide.wav") },
-    Sound { slug: "complete-harp", bytes: include_bytes!("../assets/sounds/complete-harp.wav") },
-    Sound { slug: "complete-droplet", bytes: include_bytes!("../assets/sounds/complete-droplet.wav") },
-    Sound { slug: "complete-music-box", bytes: include_bytes!("../assets/sounds/complete-music-box.wav") },
-    Sound { slug: "complete-sparkle", bytes: include_bytes!("../assets/sounds/complete-sparkle.wav") },
-    Sound { slug: "failed", bytes: include_bytes!("../assets/sounds/failed.wav") },
-    Sound { slug: "queue", bytes: include_bytes!("../assets/sounds/queue.wav") },
+    Sound {
+        slug: "complete",
+        bytes: include_bytes!("../assets/sounds/complete.wav"),
+    },
+    Sound {
+        slug: "complete-prism",
+        bytes: include_bytes!("../assets/sounds/complete-prism.wav"),
+    },
+    Sound {
+        slug: "complete-pop",
+        bytes: include_bytes!("../assets/sounds/complete-pop.wav"),
+    },
+    Sound {
+        slug: "complete-kalimba",
+        bytes: include_bytes!("../assets/sounds/complete-kalimba.wav"),
+    },
+    Sound {
+        slug: "complete-snap",
+        bytes: include_bytes!("../assets/sounds/complete-snap.wav"),
+    },
+    Sound {
+        slug: "complete-cascade",
+        bytes: include_bytes!("../assets/sounds/complete-cascade.wav"),
+    },
+    Sound {
+        slug: "complete-glide",
+        bytes: include_bytes!("../assets/sounds/complete-glide.wav"),
+    },
+    Sound {
+        slug: "complete-harp",
+        bytes: include_bytes!("../assets/sounds/complete-harp.wav"),
+    },
+    Sound {
+        slug: "complete-droplet",
+        bytes: include_bytes!("../assets/sounds/complete-droplet.wav"),
+    },
+    Sound {
+        slug: "complete-music-box",
+        bytes: include_bytes!("../assets/sounds/complete-music-box.wav"),
+    },
+    Sound {
+        slug: "complete-sparkle",
+        bytes: include_bytes!("../assets/sounds/complete-sparkle.wav"),
+    },
+    Sound {
+        slug: "failed",
+        bytes: include_bytes!("../assets/sounds/failed.wav"),
+    },
+    Sound {
+        slug: "queue",
+        bytes: include_bytes!("../assets/sounds/queue.wav"),
+    },
 ];
 
 impl SoundChoice {
@@ -72,7 +111,10 @@ impl SoundChoice {
 }
 
 fn bytes_for(slug: &str) -> Option<&'static [u8]> {
-    SOUNDS.iter().find(|sound| sound.slug == slug).map(|sound| sound.bytes)
+    SOUNDS
+        .iter()
+        .find(|sound| sound.slug == slug)
+        .map(|sound| sound.bytes)
 }
 
 /// Plays the sound of `slug` and returns at once (the sound plays while the
@@ -124,8 +166,8 @@ mod tests {
     #[test]
     fn every_choice_has_a_file_and_the_file_is_a_wav() {
         for choice in SoundChoice::ALL {
-            let bytes = bytes_for(choice.slug())
-                .unwrap_or_else(|| panic!("no file for {:?}", choice));
+            let bytes =
+                bytes_for(choice.slug()).unwrap_or_else(|| panic!("no file for {:?}", choice));
             // "RIFF" …. "WAVE": the two stamps of the format PlaySoundW wants.
             assert_eq!(&bytes[0..4], b"RIFF", "the header of {:?}", choice);
             assert_eq!(&bytes[8..12], b"WAVE", "the format of {:?}", choice);
@@ -138,9 +180,15 @@ mod tests {
             SOUNDS.iter().map(|sound| sound.slug).collect();
         assert_eq!(slugs.len(), SOUNDS.len(), "two files share a slug");
         assert!(slugs.contains("failed"));
-        assert!(slugs.contains("queue"), "the file is kept for a queue that ends");
+        assert!(
+            slugs.contains("queue"),
+            "the file is kept for a queue that ends"
+        );
         // The eleven completion chimes, and nothing else with the prefix.
-        let chimes = slugs.iter().filter(|slug| slug.starts_with("complete")).count();
+        let chimes = slugs
+            .iter()
+            .filter(|slug| slug.starts_with("complete"))
+            .count();
         assert_eq!(chimes, SoundChoice::ALL.len());
     }
 
@@ -149,6 +197,9 @@ mod tests {
         assert!(bytes_for("does-not-exist").is_none());
         // `play` does not panic on it; the fallback is the same bytes as the
         // classic choice.
-        assert_eq!(bytes_for(SoundChoice::Classic.slug()), bytes_for("complete"));
+        assert_eq!(
+            bytes_for(SoundChoice::Classic.slug()),
+            bytes_for("complete")
+        );
     }
 }

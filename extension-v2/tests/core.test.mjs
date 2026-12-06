@@ -164,3 +164,44 @@ test("the queue survives a restart of the runtime", async () => {
   await second.flush();
   assert.equal(second.queueSize, 1, "still waiting for the app");
 });
+
+test("the settings the app offers all reach the extension", () => {
+  // These four were shown in Preferences and dropped here: the extension only
+  // read the names it knew, so changing them in the app did nothing.
+  const s = FG.normalizeSettings({
+    panelMaxLinks: 120,
+    minImageKb: 40,
+    imageExts: "png jpg",
+    preferWebsocket: true,
+    menuOpen: true
+  });
+  assert.equal(s.panelMaxLinks, 120);
+  assert.equal(s.minImageKb, 40);
+  assert.deepEqual(s.imageExts, ["png", "jpg"]);
+  assert.equal(s.preferWebsocket, true);
+  assert.equal(s.menuOpen, true);
+  // Nonsense is clamped, never trusted: a page cannot ask for 10 000 links.
+  assert.equal(FG.normalizeSettings({ panelMaxLinks: 100000 }).panelMaxLinks, 500);
+  assert.equal(FG.normalizeSettings({ panelMaxLinks: -5 }).panelMaxLinks, 10);
+});
+
+test("the excluded sites are patterns, and they match the host", () => {
+  const blocked = FG.blockedSites({ excludedSites: "*.bank.com\nexample.org\nlocalhost:3000" });
+  assert.equal(blocked("api.bank.com"), true);
+  assert.equal(blocked("bank.com"), false);
+  assert.equal(blocked("example.org"), true);
+  assert.equal(blocked("example.org.uk"), false, "a pattern is the whole host");
+  assert.equal(blocked("shop.com"), false);
+});
+
+test("all images keeps the visible ones the user asked for", () => {
+  const images = [
+    { url: "https://a/1.jpg", name: "1.jpg", width: 800, bytes: 400000 },
+    { url: "https://a/2.png", name: "2.png", width: 40, bytes: 400000 },
+    { url: "https://a/3.gif", name: "3.gif", width: 800, bytes: 900 },
+    { url: "https://a/4.txt", name: "4.txt", width: 800, bytes: 400000 },
+    { url: "https://a/1.jpg", name: "1.jpg", width: 800, bytes: 400000 }
+  ];
+  const picked = FG.pickImages(images, FG.normalizeSettings({ minImageKb: 10, imageExts: "jpg png" }));
+  assert.deepEqual(picked.map((i) => i.name), ["1.jpg"], "the pixel, the gif, the text file and the repeat go");
+});

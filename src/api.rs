@@ -17,8 +17,8 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::sync::mpsc::Sender;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 /// The port of the API (the extension uses 1002, the native host 1003).
@@ -373,7 +373,10 @@ mod tests {
             body: r#"{"url":"https://a.test/f.zip","name":"f.zip"}"#.to_string(),
             reply: tx,
         };
-        assert_eq!(request.field("url"), Some("https://a.test/f.zip".to_string()));
+        assert_eq!(
+            request.field("url"),
+            Some("https://a.test/f.zip".to_string())
+        );
         assert_eq!(request.field("name"), Some("f.zip".to_string()));
         drop(rx);
 
@@ -413,8 +416,16 @@ mod tests {
         // Everything else needs the exact token.
         assert!(!authorized(None, "abcd1234abcd1234", "/add"));
         assert!(!authorized(Some("wrong"), "abcd1234abcd1234", "/list"));
-        assert!(authorized(Some("abcd1234abcd1234"), "abcd1234abcd1234", "/add"));
-        assert!(authorized(Some(" abcd1234abcd1234 "), "abcd1234abcd1234", "/list"));
+        assert!(authorized(
+            Some("abcd1234abcd1234"),
+            "abcd1234abcd1234",
+            "/add"
+        ));
+        assert!(authorized(
+            Some(" abcd1234abcd1234 "),
+            "abcd1234abcd1234",
+            "/list"
+        ));
         // Without a token file the API is not locked out.
         assert!(authorized(None, "", "/add"));
     }

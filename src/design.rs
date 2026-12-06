@@ -609,10 +609,7 @@ pub const SLIDER_THUMB: f32 = 14.0;
 /// built on this painting.
 pub fn paint_slider_track(painter: &egui::Painter, rect: Rect, fraction: f32, dark: bool) {
     let fraction = fraction.clamp(0.0, 1.0);
-    let track = Rect::from_center_size(
-        rect.center(),
-        Vec2::new(rect.width(), SLIDER_TRACK),
-    );
+    let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), SLIDER_TRACK));
     let empty = if dark {
         Color32::from_rgb(0x2E, 0x33, 0x3D)
     } else {
@@ -1067,8 +1064,7 @@ mod tests {
             let dark = status_tone(tone, true);
             let light = status_tone(tone, false);
             let luma = |c: Color32| {
-                (0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32)
-                    / 255.0
+                (0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32) / 255.0
             };
             let dark_luma = luma(dark);
             let light_luma = luma(light);
@@ -1136,7 +1132,11 @@ mod tests {
                 ACCENTS_LIGHT.contains(&accent()),
                 "index {index} wraps into the light table"
             );
-            assert_eq!(on_accent(), Color32::WHITE, "the light theme writes in white");
+            assert_eq!(
+                on_accent(),
+                Color32::WHITE,
+                "the light theme writes in white"
+            );
         }
         set_accent(0);
         set_dark(true);

@@ -109,11 +109,7 @@ impl BrowserEntry {
             return false;
         }
         // The pages of the browser are not files.
-        let looks_like_a_page = self
-            .filename
-            .trim()
-            .to_ascii_lowercase()
-            .ends_with(".html");
+        let looks_like_a_page = self.filename.trim().to_ascii_lowercase().ends_with(".html");
         !looks_like_a_page
     }
 }
@@ -194,7 +190,16 @@ fn sanitize(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
-            if c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' {
+            if c == '\\'
+                || c == '/'
+                || c == ':'
+                || c == '*'
+                || c == '?'
+                || c == '"'
+                || c == '<'
+                || c == '>'
+                || c == '|'
+            {
                 '_'
             } else {
                 c

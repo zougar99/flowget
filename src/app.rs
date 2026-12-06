@@ -1,3 +1,11 @@
+mod theme;
+
+use theme::{
+    accent, accent_soft_color, accent_text_color, amber, dark_mode, describe_ago, domain_of, green,
+    muted_color, paint_accent_gradient, red, save_png, short_bytes, text_color, BG, BORDER,
+    DARK_MODE, GRID, MENU_BG, MUTED, SIDEBAR, TEXT, WHITE,
+};
+
 use crate::design;
 use crate::engine::{self, GrabFilter, GrabLink, LiveStatus, TaskRuntime};
 use crate::i18n::Locale;
@@ -10,8 +18,8 @@ use eframe::egui::{
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -44,7 +52,10 @@ impl Ticker {
                     if since_report.elapsed() >= std::time::Duration::from_secs(5) {
                         let now_frames = frames.load(Ordering::Relaxed);
                         #[cfg(debug_assertions)]
-                        eprintln!("flowget: {} frames in the last 5s", now_frames - last_frames);
+                        eprintln!(
+                            "flowget: {} frames in the last 5s",
+                            now_frames - last_frames
+                        );
                         last_frames = now_frames;
                         since_report = std::time::Instant::now();
                     }
@@ -171,98 +182,6 @@ impl ClipboardMonitor {
     }
 }
 
-/// True when the dark theme is on. The painted parts of the window follow it.
-static DARK_MODE: AtomicBool = AtomicBool::new(false);
-
-fn dark_mode() -> bool {
-    DARK_MODE.load(Ordering::Relaxed)
-}
-/// The colour of the text in the window.
-fn text_color() -> Color32 {
-    if DARK_MODE.load(Ordering::Relaxed) {
-        Color32::from_rgb(0xE7, 0xEA, 0xF0)
-    } else {
-        TEXT
-    }
-}
-
-/// The soft accent (the chosen row, the chosen category).
-fn accent_soft_color(theme: Theme) -> Color32 {
-    match theme {
-        Theme::Light => design::accent_soft(),
-        Theme::Dark => Color32::from_rgb(0x24, 0x26, 0x42),
-    }
-}
-
-/// The colour of the accent text (the column that is sorted).
-fn accent_text_color() -> Color32 {
-    if DARK_MODE.load(Ordering::Relaxed) {
-        Color32::from_rgb(0xA5, 0xB4, 0xFC)
-    } else {
-        design::accent_deep()
-    }
-}
-
-/// The accent as a gradient: `--gradient-accent` and `--progress-fill` of
-/// Prism. The second stop is the accent mixed a quarter towards white on the
-/// dark theme (a beam has a bright end) and towards black on the light one.
-///
-/// It is drawn as a horizontal gradient in two bands; egui has no mesh
-/// gradient on a rectangle without a texture, and two bands at this size read
-/// as one smooth ramp.
-fn paint_accent_gradient(painter: &egui::Painter, rect: Rect, radius: f32) {
-    let start = accent();
-    let end = design::mix(start, if dark_mode() { WHITE } else { Color32::BLACK }, 0.22);
-    let middle = design::mix(start, end, 0.5);
-    let half = rect.width() / 2.0;
-    painter.rect_filled(
-        Rect::from_min_size(rect.min, Vec2::new(half, rect.height())),
-        egui::CornerRadius {
-            nw: radius as u8,
-            sw: radius as u8,
-            ne: 0,
-            se: 0,
-        },
-        start,
-    );
-    painter.rect_filled(
-        Rect::from_min_size(
-            egui::pos2(rect.left() + half, rect.top()),
-            Vec2::new(half, rect.height()),
-        ),
-        egui::CornerRadius {
-            nw: 0,
-            sw: 0,
-            ne: radius as u8,
-            se: radius as u8,
-        },
-        middle,
-    );
-    // A soft cap at the far end, so the ramp does not stop on a hard edge.
-    painter.rect_filled(
-        Rect::from_min_size(
-            egui::pos2(rect.right() - 3.0, rect.top()),
-            Vec2::new(3.0, rect.height()),
-        ),
-        egui::CornerRadius {
-            nw: 0,
-            sw: 0,
-            ne: radius as u8,
-            se: radius as u8,
-        },
-        end,
-    );
-}
-
-/// The colour of the quiet text in the window.
-fn muted_color() -> Color32 {
-    if DARK_MODE.load(Ordering::Relaxed) {
-        Color32::from_rgb(0x94, 0x9D, 0xAE)
-    } else {
-        MUTED
-    }
-}
-
 /// True when a capture can never be added.
 ///
 /// A bad address and a folder the app may not write to are refused for good:
@@ -309,7 +228,8 @@ fn safe_download_folder(folder: &str) -> Option<String> {
     Some(absolute.to_string_lossy().to_string())
 }
 
-fn is_web_url(url: &str) -> bool {    let lower = url.trim().to_ascii_lowercase();
+fn is_web_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
@@ -337,22 +257,6 @@ fn extract_folder(path: &Path) -> PathBuf {
     parent.join(format!("{name}_extracted"))
 }
 
-/// "just now", "3 minutes ago", ...
-fn describe_ago(elapsed: Duration) -> String {
-    let seconds = elapsed.as_secs();
-    if seconds < 5 {
-        "just now".to_string()
-    } else if seconds < 60 {
-        format!("{seconds} seconds ago")
-    } else if seconds < 3600 {
-        let minutes = seconds / 60;
-        format!("{minutes} minute{} ago", if minutes == 1 { "" } else { "s" })
-    } else {
-        let hours = seconds / 3600;
-        format!("{hours} hour{} ago", if hours == 1 { "" } else { "s" })
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The palette: Prism's "Obsidian" (dark) and "Porcelain" (light), from
 // `app/src/design/tokens.css`. The names below are the semantic tokens of that
@@ -360,11 +264,6 @@ fn describe_ago(elapsed: Duration) -> String {
 // raised card, a quiet line), so the two themes can move together and a third
 // one would only be a new block.
 // ---------------------------------------------------------------------------
-
-/// The window behind everything: the canvas the glass sits on.
-const BG: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEE);
-/// A raised sheet (the light theme's cards are white porcelain).
-const WHITE: Color32 = Color32::WHITE;
 
 fn panel_fill(theme: Theme) -> Color32 {
     match theme {
@@ -375,7 +274,7 @@ fn panel_fill(theme: Theme) -> Color32 {
 
 fn card_fill(theme: Theme) -> Color32 {
     match theme {
-        Theme::Light => WHITE, // --surface-raised
+        Theme::Light => WHITE,                              // --surface-raised
         Theme::Dark => Color32::from_rgb(0x14, 0x15, 0x1C), // --surface-raised
     }
 }
@@ -458,30 +357,6 @@ fn grid_fill(theme: Theme) -> Color32 {
         Theme::Light => GRID,
         Theme::Dark => Color32::from_rgb(0x1A, 0x1B, 0x23), // --surface-overlay
     }
-}
-
-const SIDEBAR: Color32 = Color32::from_rgb(0xF8, 0xF9, 0xFC); // --glass-tint, light
-const MENU_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF); // --surface-overlay
-const BORDER: Color32 = Color32::from_rgb(0xE3, 0xE5, 0xEB); // --border-default, light
-const GRID: Color32 = Color32::from_rgb(0xF0, 0xF1, 0xF5); // --divider, light
-const TEXT: Color32 = Color32::from_rgb(0x11, 0x13, 0x18); // --text-primary, light
-const MUTED: Color32 = Color32::from_rgb(0x5E, 0x63, 0x73); // --text-tertiary, light
-/// The accent in force (the one the user picked in Preferences). It is a
-/// function and not a constant since Prism's six presets arrived: the painters
-/// ask [`design::accent`], which the window registers once per frame.
-fn accent() -> Color32 {
-    design::accent()
-}
-/// Prism's status tokens, for the place that has no theme at hand: a toast
-/// painted before the frame knows the theme, or a test.
-fn green() -> Color32 {
-    design::status_tone(design::StatusTone::Done, dark_mode())
-}
-fn amber() -> Color32 {
-    design::status_tone(design::StatusTone::Waiting, dark_mode())
-}
-fn red() -> Color32 {
-    design::status_tone(design::StatusTone::Failed, dark_mode())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1083,7 +958,9 @@ impl Toast {
             short_bytes(d.total_bytes.max(d.downloaded_bytes)),
         );
         toast.life = 6.0;
-        toast.with_action(ToastAction::OpenFile(d.path().to_string_lossy().to_string()))
+        toast.with_action(ToastAction::OpenFile(
+            d.path().to_string_lossy().to_string(),
+        ))
     }
 }
 
@@ -1164,7 +1041,10 @@ pub struct FlowGetApp {
     /// up in the window before the file is fetched.
     file_info_probe: Option<(u64, std::sync::mpsc::Receiver<Result<u64, String>>)>,
     /// Background re-probe for "refresh download address".
-    refresh_probe: Option<(u64, std::sync::mpsc::Receiver<Result<engine::Probe, String>>)>,
+    refresh_probe: Option<(
+        u64,
+        std::sync::mpsc::Receiver<Result<engine::Probe, String>>,
+    )>,
     /// Last message from a refresh-address probe, shown in the File Info dialog.
     refresh_message: Option<String>,
     /// Bring the window to the front on the next frame (the browser asked for
@@ -1440,7 +1320,7 @@ impl FlowGetApp {
                         rt: None,
                         handle: None,
                         segments: Vec::new(),
-                pause_requested: false,
+                        pause_requested: false,
                     })
                     .collect(),
                 state.prefs,
@@ -1530,8 +1410,7 @@ impl FlowGetApp {
         // Read before `prefs` is moved into the app: the sheet of the changes
         // asks whether this version was already seen.
         let show_whats_new =
-            crate::whats_new::notes_for(env!("CARGO_PKG_VERSION"), &prefs.whats_new_seen)
-                .is_some();
+            crate::whats_new::notes_for(env!("CARGO_PKG_VERSION"), &prefs.whats_new_seen).is_some();
         let (jobs_tx, jobs_rx) = std::sync::mpsc::channel::<Job>();
         let frames = Arc::new(AtomicU64::new(0));
         let mut app = Self {
@@ -1669,7 +1548,10 @@ impl FlowGetApp {
                 (NoticeKind::Done, "product-showcase.mp4 finished"),
                 (NoticeKind::Info, "Captured archive-2024.zip"),
                 (NoticeKind::Warn, "nightly-build.iso retried once"),
-                (NoticeKind::Error, "wallpaper-pack.7z: the server refused access"),
+                (
+                    NoticeKind::Error,
+                    "wallpaper-pack.7z: the server refused access",
+                ),
                 (NoticeKind::Info, "Captured brand-kit.pdf"),
             ];
             for (index, (kind, text)) in samples.into_iter().enumerate() {
@@ -1813,8 +1695,11 @@ impl FlowGetApp {
                 self.start_all();
             } else if self.tray_limiter_id.as_ref() == Some(&id) {
                 // The checkmark is the setting: on = 1 MiB/s, off = nothing.
-                self.prefs.speed_limit_total_kbps =
-                    if self.prefs.speed_limit_total_kbps == 0 { 1024 } else { 0 };
+                self.prefs.speed_limit_total_kbps = if self.prefs.speed_limit_total_kbps == 0 {
+                    1024
+                } else {
+                    0
+                };
                 if let Some(item) = &self.tray_limiter {
                     item.set_checked(self.prefs.speed_limit_total_kbps > 0);
                 }
@@ -1850,7 +1735,13 @@ impl FlowGetApp {
     /// The install runs in a thread of its own (`ToolJob`), so the window keeps
     /// drawing while a 100 MB ffmpeg comes down: the card shows the same bar as
     /// a download row.
-    fn tool_row(&mut self, ui: &mut egui::Ui, prefs: &mut crate::model::Prefs, tool: crate::tools::Tool, slot: usize) {
+    fn tool_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        prefs: &mut crate::model::Prefs,
+        tool: crate::tools::Tool,
+        slot: usize,
+    ) {
         use crate::tools;
         ui.add_space(6.0);
         let configured = match tool {
@@ -1871,7 +1762,8 @@ impl FlowGetApp {
                     format!(
                         "{}  ·  {}",
                         path.display(),
-                        tools::version(tool, configured).unwrap_or_else(|| "version unknown".to_string())
+                        tools::version(tool, configured)
+                            .unwrap_or_else(|| "version unknown".to_string())
                     ),
                     design::status_tone(design::StatusTone::Done, dark_mode()),
                 ),
@@ -1886,7 +1778,11 @@ impl FlowGetApp {
             ui.add(
                 egui::TextEdit::singleline(configured)
                     .desired_width(250.0)
-                    .hint_text(if tool.is_single_file() { "yt-dlp (from PATH)" } else { "ffmpeg (from PATH)" }),
+                    .hint_text(if tool.is_single_file() {
+                        "yt-dlp (from PATH)"
+                    } else {
+                        "ffmpeg (from PATH)"
+                    }),
             );
             let busy = self
                 .tool_job
@@ -2059,9 +1955,7 @@ impl FlowGetApp {
                     return false;
                 }
                 // The list that is open shows only its own downloads.
-                if !self.active_queue.trim().is_empty()
-                    && row.d.queue != self.active_queue
-                {
+                if !self.active_queue.trim().is_empty() && row.d.queue != self.active_queue {
                     return false;
                 }
                 if query.is_empty() {
@@ -2181,10 +2075,7 @@ impl FlowGetApp {
     }
 
     fn total_saved(&self) -> u64 {
-        self.rows
-            .iter()
-            .map(|r| r.d.downloaded_bytes)
-            .sum::<u64>()
+        self.rows.iter().map(|r| r.d.downloaded_bytes).sum::<u64>()
     }
 
     /// Moves the selection by `delta` rows in the list that is on screen
@@ -2194,9 +2085,11 @@ impl FlowGetApp {
         if visible.is_empty() {
             return;
         }
-        let current = self
-            .selected()
-            .and_then(|id| visible.iter().position(|index| self.rows[*index].d.id == id));
+        let current = self.selected().and_then(|id| {
+            visible
+                .iter()
+                .position(|index| self.rows[*index].d.id == id)
+        });
         let next = match current {
             Some(position) => {
                 (position as isize + delta).clamp(0, visible.len() as isize - 1) as usize
@@ -2209,10 +2102,7 @@ impl FlowGetApp {
     }
 
     fn count_for(&self, filter: Filter) -> usize {
-        self.rows
-            .iter()
-            .filter(|r| filter.matches(&r.d))
-            .count()
+        self.rows.iter().filter(|r| filter.matches(&r.d)).count()
     }
 
     /// Like count_for, but only counts downloads in the open list (queue).
@@ -2279,7 +2169,11 @@ impl FlowGetApp {
         let position = |target: u64| visible.iter().position(|index| rows[*index].d.id == target);
         if shift {
             if let (Some(start), Some(end)) = (anchor.and_then(position), position(id)) {
-                let (low, high) = if start <= end { (start, end) } else { (end, start) };
+                let (low, high) = if start <= end {
+                    (start, end)
+                } else {
+                    (end, start)
+                };
                 let range: Vec<u64> = visible[low..=high].iter().map(|i| rows[*i].d.id).collect();
                 return (range, anchor);
             }
@@ -2412,9 +2306,8 @@ impl FlowGetApp {
         let mut changed = false;
         let mut removed: Vec<u64> = Vec::new();
         self.rows.retain(|row| {
-            let old_finished = row.d.status == Status::Complete
-                && !row.d.archived
-                && row.d.added_at <= cutoff;
+            let old_finished =
+                row.d.status == Status::Complete && !row.d.archived && row.d.added_at <= cutoff;
             if !old_finished {
                 return true;
             }
@@ -2430,10 +2323,7 @@ impl FlowGetApp {
         });
         if keep {
             for row in self.rows.iter_mut() {
-                if row.d.status == Status::Complete
-                    && !row.d.archived
-                    && row.d.added_at <= cutoff
-                {
+                if row.d.status == Status::Complete && !row.d.archived && row.d.added_at <= cutoff {
                     row.d.archived = true;
                 }
             }
@@ -2582,7 +2472,8 @@ impl FlowGetApp {
         engine::open_in_explorer(&path, true);
     }
 
-    fn pause_specific(&mut self, id: u64) {        let Some(index) = self.index_of(id) else {
+    fn pause_specific(&mut self, id: u64) {
+        let Some(index) = self.index_of(id) else {
             return;
         };
         let row = &mut self.rows[index];
@@ -2687,7 +2578,12 @@ impl FlowGetApp {
             Ok(probe) => {
                 // A redirect to a different name must not silently overwrite:
                 // re-run unique_filename only if the filename changes.
-                if let Some(new_name) = probe.filename.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                if let Some(new_name) = probe
+                    .filename
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                {
                     let new_name = sanitize_filename(new_name);
                     let current = self.rows[index].d.filename.clone();
                     if new_name != current {
@@ -2711,7 +2607,8 @@ impl FlowGetApp {
                 if probe.total > 0 {
                     row.d.total_bytes = probe.total;
                 }
-                self.refresh_message = Some("The address answers; the download is queued.".to_string());
+                self.refresh_message =
+                    Some("The address answers; the download is queued.".to_string());
                 self.dirty = true;
             }
             Err(message) => {
@@ -2746,8 +2643,13 @@ impl FlowGetApp {
             if let Some(rt) = &row.rt {
                 rt.request_cancel();
             }
+            // The cancel is a request, not a fact: the worker may still be
+            // writing its `.part` when the row is gone. Dropping the handle
+            // would detach it, and a new row with the same name could then
+            // write over the same piece. Reap it off the UI thread instead
+            // (P0-3 of REVIEW.md).
             if let Some(handle) = row.handle {
-                drop(handle);
+                self.reap.push(handle);
             }
             self.selection.retain(|chosen| *chosen != id);
             if self.select_anchor == Some(id) {
@@ -2836,7 +2738,10 @@ impl FlowGetApp {
 
     fn start_all(&mut self) {
         for row in &mut self.rows {
-            if matches!(row.d.status, Status::Paused | Status::Queued | Status::Error) {
+            if matches!(
+                row.d.status,
+                Status::Paused | Status::Queued | Status::Error
+            ) {
                 row.d.status = Status::Queued;
             }
         }
@@ -2901,10 +2806,17 @@ impl FlowGetApp {
             self.selection = first.into_iter().collect();
         }
         self.dirty = true;
-        self.set_note(format!("Removed {} finished items from the list.", before - self.rows.len()));
+        self.set_note(format!(
+            "Removed {} finished items from the list.",
+            before - self.rows.len()
+        ));
     }
 
-    fn insert_download(&mut self, request: NewDownload, overrides: AddOverrides) -> Result<u64, String> {
+    fn insert_download(
+        &mut self,
+        request: NewDownload,
+        overrides: AddOverrides,
+    ) -> Result<u64, String> {
         let NewDownload {
             url,
             folder,
@@ -2974,12 +2886,7 @@ impl FlowGetApp {
         let folder = match overrides.folder {
             Some(wanted) if !wanted.trim().is_empty() => match safe_download_folder(&wanted) {
                 Some(folder) => folder,
-                None => {
-                    return Err(format!(
-                        "The save folder is not allowed: {}",
-                        wanted.trim()
-                    ))
-                }
+                None => return Err(format!("The save folder is not allowed: {}", wanted.trim())),
             },
             _ => folder,
         };
@@ -2997,7 +2904,11 @@ impl FlowGetApp {
         let name = apply_name_template(&self.prefs.name_template, &name, &category, &url, 0);
         let name = sanitize_filename(&name);
         // Only fall back to the address name if the template left nothing.
-        let name = if name.is_empty() { filename_from_url(&url) } else { name };
+        let name = if name.is_empty() {
+            filename_from_url(&url)
+        } else {
+            name
+        };
         let name = unique_filename(&folder, &name, &taken);
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
@@ -3008,7 +2919,11 @@ impl FlowGetApp {
             folder,
             description,
             category,
-            status: if start_now { Status::Queued } else { Status::Paused },
+            status: if start_now {
+                Status::Queued
+            } else {
+                Status::Paused
+            },
             total_bytes: overrides.total_bytes.unwrap_or(0),
             downloaded_bytes: 0,
             speed: 0.0,
@@ -3256,10 +3171,8 @@ impl FlowGetApp {
                     if !was_complete {
                         just_finished.push(row.d.id);
                         completed_sizes.push(row.d.total_bytes);
-                        new_notices.push((
-                            NoticeKind::Done,
-                            format!("{} finished", row.d.filename),
-                        ));
+                        new_notices
+                            .push((NoticeKind::Done, format!("{} finished", row.d.filename)));
                         // Count + tray once per download, independent of the
                         // notification preference.
                         self.finished_count += 1;
@@ -3308,10 +3221,8 @@ impl FlowGetApp {
                             .error
                             .clone()
                             .unwrap_or_else(|| "the download failed".to_string());
-                        new_notices.push((
-                            NoticeKind::Error,
-                            format!("{}: {reason}", row.d.filename),
-                        ));
+                        new_notices
+                            .push((NoticeKind::Error, format!("{}: {reason}", row.d.filename)));
                     }
                     // The download is tried again a little later, when the
                     // user asked for it. Only the last failure reaches the
@@ -3507,18 +3418,14 @@ impl FlowGetApp {
                 .find(|r| r.d.id == id)
                 .map(|r| r.d.path())
                 .unwrap_or_default();
-            let job = media_merge::DashPair::new(
-                video,
-                other,
-                Path::new(&folder).join(&half.output),
-            );
+            let job =
+                media_merge::DashPair::new(video, other, Path::new(&folder).join(&half.output));
             let tx = self.jobs_tx.clone();
             let ffmpeg = ffmpeg.clone();
             // The flag is cleared before the thread starts, so the next frame
             // does not start a second ffmpeg on the same pair.
             for row in self.rows.iter_mut() {
-                if row.d.dash_pair.as_ref().map(|h| h.output.as_str())
-                    == Some(half.output.as_str())
+                if row.d.dash_pair.as_ref().map(|h| h.output.as_str()) == Some(half.output.as_str())
                 {
                     row.d.dash_pair = None;
                 }
@@ -3577,20 +3484,18 @@ impl FlowGetApp {
             let folder = extract_folder(&path);
             let job_path = path.clone();
             let tx = self.jobs_tx.clone();
-            std::thread::spawn(move || {
-                match engine::extract_archive(&job_path, &folder) {
-                    Ok(()) => {
-                        let _ = tx.send(Job::Extracted {
-                            id,
-                            folder: folder.to_string_lossy().to_string(),
-                        });
-                        if delete_archive {
-                            let _ = std::fs::remove_file(&job_path);
-                        }
+            std::thread::spawn(move || match engine::extract_archive(&job_path, &folder) {
+                Ok(()) => {
+                    let _ = tx.send(Job::Extracted {
+                        id,
+                        folder: folder.to_string_lossy().to_string(),
+                    });
+                    if delete_archive {
+                        let _ = std::fs::remove_file(&job_path);
                     }
-                    Err(message) => {
-                        let _ = tx.send(Job::ExtractFailed { message });
-                    }
+                }
+                Err(message) => {
+                    let _ = tx.send(Job::ExtractFailed { message });
                 }
             });
         }
@@ -3678,7 +3583,9 @@ impl FlowGetApp {
                         .find(|r| r.d.id == id)
                         .map(|r| r.d.filename.clone())
                         .unwrap_or_default();
-                    note = Some(format!("The two tracks of {name} were not joined: {message}"));
+                    note = Some(format!(
+                        "The two tracks of {name} were not joined: {message}"
+                    ));
                 }
             }
         }
@@ -3879,11 +3786,15 @@ impl FlowGetApp {
                     Ok(release) => {
                         let current = env!("CARGO_PKG_VERSION");
                         if crate::update::is_newer(current, &release.version) {
-                            self.update_note = format!("A new version is available: {}", release.version);
+                            self.update_note =
+                                format!("A new version is available: {}", release.version);
                             self.update_url = release.url.clone();
                             self.prefs.updates.found_version = release.version.clone();
                             self.prefs.updates.found_url = release.url;
-                            self.set_note(format!("FlowGet {} is available to download.", release.version));
+                            self.set_note(format!(
+                                "FlowGet {} is available to download.",
+                                release.version
+                            ));
                             self.dirty = true;
                         } else {
                             self.prefs.updates.note = "FlowGet is up to date.".to_string();
@@ -4020,15 +3931,18 @@ impl FlowGetApp {
                 total_bytes,
                 ..Default::default()
             };
-            match self.insert_download(NewDownload {
-                url,
-                folder,
-                filename,
-                description: String::new(),
-                category,
-                start_now,
-                quiet: true,
-            }, overrides) {
+            match self.insert_download(
+                NewDownload {
+                    url,
+                    folder,
+                    filename,
+                    description: String::new(),
+                    category,
+                    start_now,
+                    quiet: true,
+                },
+                overrides,
+            ) {
                 Ok(download_id) => {
                     if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == download_id) {
                         row.d.source_id = Some(id.clone());
@@ -4074,8 +3988,15 @@ impl FlowGetApp {
             let started = Instant::now();
             let response = self.handle_command(&action, &request, ctx);
             // Stable, greppable diagnostic; does not change the JSON answer.
-            let status = response.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            eprintln!("flowget ipc: action={action} in={}ms status={status}", started.elapsed().as_millis());
+            let status = response
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            eprintln!(
+                "flowget ipc: action={action} in={}ms status={status}",
+                started.elapsed().as_millis()
+            );
             if request.reply.send(response).is_err() {
                 eprintln!("flowget ipc: {action} answered after the caller gave up");
             }
@@ -4113,7 +4034,10 @@ impl FlowGetApp {
                 action
             };
             // The commands that change something need a POST.
-            let changes = matches!(action.as_str(), "add" | "download" | "pause" | "resume" | "remove" | "open");
+            let changes = matches!(
+                action.as_str(),
+                "add" | "download" | "pause" | "resume" | "remove" | "open"
+            );
             if changes && method != "POST" && method != "PUT" {
                 let _ = request.reply.send(serde_json::json!({
                     "ok": false,
@@ -4258,7 +4182,23 @@ impl FlowGetApp {
                 }),
             };
             // Stable, greppable diagnostic; does not change the JSON answer.
-            let status = answer.get("ok").and_then(|v| v.as_bool()).map(|b| if b { "ok".to_string() } else { "error".to_string() }).unwrap_or_else(|| answer.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string());
+            let status = answer
+                .get("ok")
+                .and_then(|v| v.as_bool())
+                .map(|b| {
+                    if b {
+                        "ok".to_string()
+                    } else {
+                        "error".to_string()
+                    }
+                })
+                .unwrap_or_else(|| {
+                    answer
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string()
+                });
             eprintln!("flowget api: action={action} status={status}");
             if request.reply.send(answer).is_err() {
                 eprintln!("flowget api: {action} answered after the caller gave up");
@@ -4271,7 +4211,8 @@ impl FlowGetApp {
     /// They all come through the same door, so a download that is added by
     /// the extension and one that is added by `flowget add` end up in the
     /// same list, with the same rules.
-    fn handle_command(        &mut self,
+    fn handle_command(
+        &mut self,
         action: &str,
         request: &crate::ipc::IpcRequest,
         ctx: &egui::Context,
@@ -4358,10 +4299,7 @@ impl FlowGetApp {
                             .unwrap_or("")
                             .to_string();
                         let referrer = request.str_field("referrer").unwrap_or("").to_string();
-                        let known = self
-                            .found_streams
-                            .iter()
-                            .any(|stream| stream.url == url);
+                        let known = self.found_streams.iter().any(|stream| stream.url == url);
                         if !known {
                             self.found_streams.push(FoundStream {
                                 url: url.clone(),
@@ -4399,7 +4337,8 @@ impl FlowGetApp {
                 "set_settings" => {
                     // The extension sends the settings the user changed.
                     let mut settings = self.prefs.browser.clone();
-                    if let Some(value) = request.payload.get("settings").and_then(|v| v.as_object()) {
+                    if let Some(value) = request.payload.get("settings").and_then(|v| v.as_object())
+                    {
                         if let Some(v) = value.get("autoCapture").and_then(|v| v.as_bool()) {
                             settings.auto_capture = v;
                         }
@@ -4609,7 +4548,11 @@ impl FlowGetApp {
                 "message": torrent::message(kind)
             });
         }
-        let filename = request.str_field("filename").unwrap_or("").trim().to_string();
+        let filename = request
+            .str_field("filename")
+            .unwrap_or("")
+            .trim()
+            .to_string();
         let referrer = request.str_field("referrer").unwrap_or("").to_string();
         let capture_id = request
             .str_field("capture_id")
@@ -4699,10 +4642,7 @@ impl FlowGetApp {
                 .iter()
                 .find(|c| c.name == wanted)
                 .map(|c| c.name.clone());
-            let builtin = Category::ALL
-                .iter()
-                .find(|c| c.label() == wanted)
-                .copied();
+            let builtin = Category::ALL.iter().find(|c| c.label() == wanted).copied();
             if let Some(name) = custom {
                 custom_category = Some(name);
             } else if let Some(builtin) = builtin {
@@ -4777,12 +4717,20 @@ impl FlowGetApp {
         // `capture_id`) does not see them; the pair checks its own two halves
         // and the second capture finds them.
         let pair = request.payload.get("pair").and_then(|value| {
-            let video = value.get("video_url").and_then(|v| v.as_str()).map(str::trim);
-            let audio = value.get("audio_url").and_then(|v| v.as_str()).map(str::trim);
+            let video = value
+                .get("video_url")
+                .and_then(|v| v.as_str())
+                .map(str::trim);
+            let audio = value
+                .get("audio_url")
+                .and_then(|v| v.as_str())
+                .map(str::trim);
             let video = video.filter(|v| !v.is_empty());
             let audio = audio.filter(|v| !v.is_empty());
             match (video, audio) {
-                (Some(video), Some(audio)) if video != audio => Some((video.to_string(), audio.to_string())),
+                (Some(video), Some(audio)) if video != audio => {
+                    Some((video.to_string(), audio.to_string()))
+                }
                 _ => None,
             }
         });
@@ -4854,15 +4802,18 @@ impl FlowGetApp {
         if overrides.referrer.is_none() && !referrer.trim().is_empty() {
             overrides.referrer = Some(referrer.to_string());
         }
-        let id = self.insert_download(NewDownload {
-            url,
-            folder,
-            filename,
-            description: String::new(),
-            category,
-            start_now: self.prefs.auto_start && (!ask || self.prefs.start_while_asking),
-            quiet: true,
-        }, overrides)?;
+        let id = self.insert_download(
+            NewDownload {
+                url,
+                folder,
+                filename,
+                description: String::new(),
+                category,
+                start_now: self.prefs.auto_start && (!ask || self.prefs.start_while_asking),
+                quiet: true,
+            },
+            overrides,
+        )?;
         // The id of the capture is kept, so a capture that arrives twice is
         // only added once.
         if let Some(row) = self.rows.iter_mut().find(|r| r.d.id == id) {
@@ -5055,7 +5006,14 @@ impl FlowGetApp {
                 for link in links {
                     let name = filename_from_url(&link);
                     let capture_id = crate::inbox::new_capture_id();
-                    if let Err(message) = self.add_link(&link, &name, "", &capture_id, false, AddOverrides::default()) {
+                    if let Err(message) = self.add_link(
+                        &link,
+                        &name,
+                        "",
+                        &capture_id,
+                        false,
+                        AddOverrides::default(),
+                    ) {
                         self.set_note(message);
                     }
                 }
@@ -5267,7 +5225,10 @@ impl FlowGetApp {
                     });
                     ui.menu_button(locale.tr("menu_view"), |ui| {
                         if ui
-                            .selectable_label(self.filter == Filter::All, locale.tr("all_downloads"))
+                            .selectable_label(
+                                self.filter == Filter::All,
+                                locale.tr("all_downloads"),
+                            )
                             .clicked()
                         {
                             action = Some(Action::SetFilter(Filter::All));
@@ -5284,7 +5245,10 @@ impl FlowGetApp {
                             ui.close_menu();
                         }
                         if ui
-                            .selectable_label(self.filter == Filter::Finished, locale.tr("finished"))
+                            .selectable_label(
+                                self.filter == Filter::Finished,
+                                locale.tr("finished"),
+                            )
                             .clicked()
                         {
                             action = Some(Action::SetFilter(Filter::Finished));
@@ -5302,7 +5266,10 @@ impl FlowGetApp {
                         ui.menu_button(locale.tr("density"), |ui| {
                             for density in Density::ALL {
                                 if ui
-                                    .selectable_label(self.prefs.density == density, density.label())
+                                    .selectable_label(
+                                        self.prefs.density == density,
+                                        density.label(),
+                                    )
                                     .clicked()
                                 {
                                     self.prefs.density = density;
@@ -5324,10 +5291,7 @@ impl FlowGetApp {
                             }
                         });
                         ui.checkbox(&mut self.prefs.show_details, "Show details panel");
-                        ui.checkbox(
-                            &mut self.prefs.show_dashboard,
-                            locale.tr("show_dashboard"),
-                        );
+                        ui.checkbox(&mut self.prefs.show_dashboard, locale.tr("show_dashboard"));
                     });
                     ui.menu_button("Options", |ui| {
                         if ui.button("Preferences...").clicked() {
@@ -5404,7 +5368,7 @@ impl FlowGetApp {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
                     paint_logo(ui.painter(), rect, &self.logo);
                     ui.add_space(10.0);
-                        ui.vertical(|ui| {
+                    ui.vertical(|ui| {
                         // The wordmark of Prism: 16 px semibold, and the line
                         // under it in the quiet colour, 10 px with the caps
                         // tracking of `tokens.css` §typography.
@@ -5436,9 +5400,7 @@ impl FlowGetApp {
                     .min_size(Vec2::new(116.0, 36.0))
                     .corner_radius(8.0)
                     .fill(accent());
-                    let add_hit = ui
-                        .add(add)
-                        .on_hover_text("Add a web address to download");
+                    let add_hit = ui.add(add).on_hover_text("Add a web address to download");
                     if add_hit.hovered() {
                         // --accent-glow: a ring of the accent, 35 %.
                         ui.painter().rect_stroke(
@@ -5533,7 +5495,8 @@ impl FlowGetApp {
                         ui.add_space(6.0);
                         let (rect, _) =
                             ui.allocate_exact_size(Vec2::new(96.0, 22.0), Sense::hover());
-                        ui.painter().rect_filled(rect, 11.0, accent().gamma_multiply(0.14));
+                        ui.painter()
+                            .rect_filled(rect, 11.0, accent().gamma_multiply(0.14));
                         ui.painter().text(
                             rect.center(),
                             Align2::CENTER_CENTER,
@@ -5617,8 +5580,7 @@ impl FlowGetApp {
                             if ui
                                 .selectable_label(
                                     schedule_on,
-                                    RichText::new("Follow the clock (busy hours)")
-                                        .size(11.0),
+                                    RichText::new("Follow the clock (busy hours)").size(11.0),
                                 )
                                 .clicked()
                             {
@@ -5715,10 +5677,8 @@ impl FlowGetApp {
                     .inner_margin(Margin::symmetric(14, 8)),
             )
             .show(ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), 74.0),
-                    Sense::hover(),
-                );
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 74.0), Sense::hover());
                 let painter = ui.painter().with_clip_rect(rect);
                 let gap = 10.0;
                 let card_w = 150.0;
@@ -5730,7 +5690,10 @@ impl FlowGetApp {
                 let unfinished = self.count_for(Filter::Unfinished);
                 draw_stat_card(
                     &painter,
-                    Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(card_w, rect.height())),
+                    Rect::from_min_size(
+                        egui::pos2(x, rect.top()),
+                        Vec2::new(card_w, rect.height()),
+                    ),
                     "ACTIVE NOW",
                     &active.to_string(),
                     &format!("{} unfinished", unfinished),
@@ -5740,7 +5703,10 @@ impl FlowGetApp {
                 x += card_w + gap;
                 draw_stat_card(
                     &painter,
-                    Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(card_w, rect.height())),
+                    Rect::from_min_size(
+                        egui::pos2(x, rect.top()),
+                        Vec2::new(card_w, rect.height()),
+                    ),
                     "FINISHED",
                     &finished.to_string(),
                     &format!("{} in the list", self.rows.len()),
@@ -5750,7 +5716,10 @@ impl FlowGetApp {
                 x += card_w + gap;
                 draw_stat_card(
                     &painter,
-                    Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(card_w, rect.height())),
+                    Rect::from_min_size(
+                        egui::pos2(x, rect.top()),
+                        Vec2::new(card_w, rect.height()),
+                    ),
                     "DOWNLOADED",
                     &short_bytes(self.total_saved()),
                     "across this list",
@@ -5837,31 +5806,17 @@ impl FlowGetApp {
         // The numbers ease towards their new value instead of jumping; the
         // frame keeps being repainted, so the animation is smooth.
         let ctx = ui.ctx().clone();
-        let active_shown = ctx.animate_value_with_time(
-            egui::Id::new("dash-active"),
-            data.active as f32,
-            0.35,
-        );
-        let queued_shown = ctx.animate_value_with_time(
-            egui::Id::new("dash-queued"),
-            data.queued as f32,
-            0.35,
-        );
-        let finished_shown = ctx.animate_value_with_time(
-            egui::Id::new("dash-finished"),
-            data.finished as f32,
-            0.35,
-        );
-        let total_shown = ctx.animate_value_with_time(
-            egui::Id::new("dash-total"),
-            data.today_bytes as f32,
-            0.6,
-        ) as u64;
-        let speed_shown = ctx.animate_value_with_time(
-            egui::Id::new("dash-speed"),
-            data.speed as f32,
-            0.3,
-        ) as f64;
+        let active_shown =
+            ctx.animate_value_with_time(egui::Id::new("dash-active"), data.active as f32, 0.35);
+        let queued_shown =
+            ctx.animate_value_with_time(egui::Id::new("dash-queued"), data.queued as f32, 0.35);
+        let finished_shown =
+            ctx.animate_value_with_time(egui::Id::new("dash-finished"), data.finished as f32, 0.35);
+        let total_shown =
+            ctx.animate_value_with_time(egui::Id::new("dash-total"), data.today_bytes as f32, 0.6)
+                as u64;
+        let speed_shown =
+            ctx.animate_value_with_time(egui::Id::new("dash-speed"), data.speed as f32, 0.3) as f64;
         let pulse = {
             let time = ctx.input(|input| input.time) as f32;
             (time * 2.2).sin() * 0.5 + 0.5
@@ -6193,19 +6148,15 @@ impl FlowGetApp {
     }
 
     /// A thin banner under the toolbar when a newer version exists.
-    fn draw_update_banner(&mut self, ctx: &egui::Context) {        if self.update_note.is_empty() {
+    fn draw_update_banner(&mut self, ctx: &egui::Context) {
+        if self.update_note.is_empty() {
             return;
         }
         egui::TopBottomPanel::top("update_banner")
             .frame(egui::Frame::NONE.fill(accent().gamma_multiply(0.16)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("↻")
-                            .size(14.0)
-                            .strong()
-                            .color(accent()),
-                    );
+                    ui.label(RichText::new("↻").size(14.0).strong().color(accent()));
                     ui.label(
                         RichText::new(&self.update_note)
                             .size(11.5)
@@ -6343,13 +6294,11 @@ impl FlowGetApp {
                     egui::pos2(rect.right() - 126.0 - limit_width, rect.top() + 1.0),
                     Vec2::new(limit_width, rect.height() - 2.0),
                 );
-                let limit_hit = ui.interact(
-                    limit_rect,
-                    ui.id().with("status-limit"),
-                    Sense::click(),
-                );
+                let limit_hit =
+                    ui.interact(limit_rect, ui.id().with("status-limit"), Sense::click());
                 if limit_hit.hovered() {
-                    ui.painter().rect_filled(limit_rect, 5.0, soft_tint(text_color(), 0.07));
+                    ui.painter()
+                        .rect_filled(limit_rect, 5.0, soft_tint(text_color(), 0.07));
                 }
                 if limit_hit.clicked() {
                     self.show_limit_menu = !self.show_limit_menu;
@@ -6477,19 +6426,16 @@ impl FlowGetApp {
                         );
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(
-                                "Add a web address, or pick one from the list above.",
-                            )
-                            .size(11.0)
-                            .color(Color32::from_rgb(0x8A, 0x95, 0xA6)),
+                            RichText::new("Add a web address, or pick one from the list above.")
+                                .size(11.0)
+                                .color(Color32::from_rgb(0x8A, 0x95, 0xA6)),
                         );
                     });
                     return;
                 };
 
                 ui.horizontal(|ui| {
-                    let (icon_rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
+                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
                     paint_file_icon(ui.painter(), icon_rect, d.category, &d.filename, 46.0);
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
@@ -6566,17 +6512,21 @@ impl FlowGetApp {
                         );
                         ui.add_space(2.0);
                         let detail = if d.status == Status::Error {
-                            d.error.clone().unwrap_or_else(|| "The download failed.".to_string())
+                            d.error
+                                .clone()
+                                .unwrap_or_else(|| "The download failed.".to_string())
                         } else if !d.description.trim().is_empty() {
                             d.description.clone()
                         } else {
                             format!("{}% complete", (d.fraction() * 100.0).round() as u32)
                         };
-                        ui.label(
-                            RichText::new(ellipsize(&detail, 100))
-                                .size(10.5)
-                                .color(if d.status == Status::Error { red() } else { MUTED }),
-                        );
+                        ui.label(RichText::new(ellipsize(&detail, 100)).size(10.5).color(
+                            if d.status == Status::Error {
+                                red()
+                            } else {
+                                MUTED
+                            },
+                        ));
                     });
 
                     ui.with_layout(Layout::top_down(Align::RIGHT), |ui| {
@@ -6828,8 +6778,7 @@ impl FlowGetApp {
                         if ui.button("Add").clicked() {
                             new_queue = false;
                             let name = new_queue_name.trim().to_string();
-                            if !name.is_empty()
-                                && !self.prefs.queues.iter().any(|q| q.name == name)
+                            if !name.is_empty() && !self.prefs.queues.iter().any(|q| q.name == name)
                             {
                                 self.prefs.queues.push(Queue::new(&name));
                                 self.dirty = true;
@@ -6839,21 +6788,26 @@ impl FlowGetApp {
                     });
                 }
                 for (qindex, queue) in self.prefs.queues.clone().into_iter().enumerate() {
-                    let count = self
-                        .rows
-                        .iter()
-                        .filter(|r| r.d.queue == queue.name)
-                        .count();
+                    let count = self.rows.iter().filter(|r| r.d.queue == queue.name).count();
                     let selected = self.active_queue == queue.name;
                     ui.horizontal(|ui| {
                         // A play/pause glyph toggles whether this list starts downloads.
                         // The first list (default) always stays enabled.
                         let can_toggle = qindex != 0;
-                        let glyph = if queue.enabled { "\u{25B6}" } else { "\u{23F8}" };
-                        if ui.add_enabled(can_toggle, egui::Button::new(glyph).small()).clicked() {
+                        let glyph = if queue.enabled {
+                            "\u{25B6}"
+                        } else {
+                            "\u{23F8}"
+                        };
+                        if ui
+                            .add_enabled(can_toggle, egui::Button::new(glyph).small())
+                            .clicked()
+                        {
                             if let Some(q) = self.prefs.queues.get_mut(qindex) {
                                 q.enabled = !q.enabled;
-                                if qindex == 0 { q.enabled = true; }
+                                if qindex == 0 {
+                                    q.enabled = true;
+                                }
                                 self.dirty = true;
                             }
                         }
@@ -6985,15 +6939,12 @@ impl FlowGetApp {
                         }
                         if !self.search.is_empty()
                             && ui
-                                .add(
-                                    egui::Button::new(RichText::new("x").size(11.0))
-                                        .frame(false),
-                                )
+                                .add(egui::Button::new(RichText::new("x").size(11.0)).frame(false))
                                 .on_hover_text("Clear search")
                                 .clicked()
-                            {
-                                self.search.clear();
-                            }
+                        {
+                            self.search.clear();
+                        }
                         ui.label(RichText::new("Search").size(11.0).color(muted_color()));
                     });
                 });
@@ -7029,9 +6980,12 @@ impl FlowGetApp {
                         ui.add_space(10.0);
                         if !self.search.trim().is_empty() {
                             ui.label(
-                                RichText::new(format!("Nothing matches \"{}\"", self.search.trim()))
-                                    .size(11.0)
-                                    .color(card_muted(self.prefs.theme)),
+                                RichText::new(format!(
+                                    "Nothing matches \"{}\"",
+                                    self.search.trim()
+                                ))
+                                .size(11.0)
+                                .color(card_muted(self.prefs.theme)),
                             );
                             ui.add_space(6.0);
                         }
@@ -7040,7 +6994,8 @@ impl FlowGetApp {
                                 self.filter = Filter::All;
                                 self.search.clear();
                             }
-                            if !self.search.trim().is_empty() && ui.button("Clear the search").clicked()
+                            if !self.search.trim().is_empty()
+                                && ui.button("Clear the search").clicked()
                             {
                                 self.search.clear();
                             }
@@ -7071,10 +7026,8 @@ impl FlowGetApp {
                         self.set_note(format!("{} address(es) copied.", links.len()));
                     }
                 }
-                let (header_rect, header_response) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), 29.0),
-                    Sense::click(),
-                );
+                let (header_rect, header_response) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 29.0), Sense::click());
                 if header_response.clicked() {
                     if let Some(pos) = header_response.interact_pointer_pos() {
                         sort_click = columns(
@@ -7087,7 +7040,11 @@ impl FlowGetApp {
                 let sort_hint = format!(
                     "Sorted by {} ({}). Click a column to change it.",
                     self.sort.label(),
-                    if self.sort_asc { "ascending" } else { "descending" }
+                    if self.sort_asc {
+                        "ascending"
+                    } else {
+                        "descending"
+                    }
                 );
                 let header_response = header_response.on_hover_text(sort_hint);
                 let _ = header_response;
@@ -7112,13 +7069,12 @@ impl FlowGetApp {
                             let is_selected = self.selection.contains(&row.d.id);
                             // The small picture of an image file: it is read
                             // once and kept.
-                            let thumb = if self.prefs.show_thumbnails
-                                && row.d.status == Status::Complete
-                            {
-                                self.thumbs.get(&row.d.path())
-                            } else {
-                                None
-                            };
+                            let thumb =
+                                if self.prefs.show_thumbnails && row.d.status == Status::Complete {
+                                    self.thumbs.get(&row.d.path())
+                                } else {
+                                    None
+                                };
                             let hit = draw_download_row(
                                 ui,
                                 row,
@@ -7274,8 +7230,15 @@ impl FlowGetApp {
             self.select_anchor = Some(id);
         }
         if let Some((id, ctrl, shift)) = clicked {
-            let (selection, anchor) =
-                Self::select_click(&visible, &self.rows, &self.selection, self.select_anchor, id, ctrl, shift);
+            let (selection, anchor) = Self::select_click(
+                &visible,
+                &self.rows,
+                &self.selection,
+                self.select_anchor,
+                id,
+                ctrl,
+                shift,
+            );
             self.selection = selection;
             self.select_anchor = anchor;
         }
@@ -7365,20 +7328,15 @@ impl FlowGetApp {
                     ui.label(RichText::new(d.status.label()).size(11.5).color(color));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new(engine::describe_size(
-                                d.downloaded_bytes,
-                                d.total_bytes,
-                            ))
-                            .size(11.0)
-                            .color(muted_color()),
+                            RichText::new(engine::describe_size(d.downloaded_bytes, d.total_bytes))
+                                .size(11.0)
+                                .color(muted_color()),
                         );
                     });
                 });
                 ui.add_space(5.0);
-                let (bar, _) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), 12.0),
-                    Sense::hover(),
-                );
+                let (bar, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), Sense::hover());
                 paint_progress(
                     ui.painter(),
                     bar,
@@ -7390,23 +7348,19 @@ impl FlowGetApp {
                 );
                 // The map of the pieces, as the connections draw it.
                 if segments.len() > 1 {
-                    let (map, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 18.0),
-                        Sense::hover(),
-                    );
+                    let (map, _) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
                     paint_segment_map(ui.painter(), map, &segments);
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format_speed(d.speed)).size(11.0).color(
-                            if d.status == Status::Downloading {
-                                accent()
-                            } else {
-                                muted_color()
-                            },
-                        ),
-                    );
+                    ui.label(RichText::new(format_speed(d.speed)).size(11.0).color(
+                        if d.status == Status::Downloading {
+                            accent()
+                        } else {
+                            muted_color()
+                        },
+                    ));
                     ui.label(
                         RichText::new(format!(
                             "| {} left",
@@ -7443,8 +7397,7 @@ impl FlowGetApp {
                             open_file = true;
                         }
                     } else {
-                        let running =
-                            matches!(d.status, Status::Downloading | Status::Queued);
+                        let running = matches!(d.status, Status::Downloading | Status::Queued);
                         if action_button(ui, if running { "Pause" } else { "Resume" }, false, 96.0)
                         {
                             toggle = true;
@@ -7538,14 +7491,10 @@ impl FlowGetApp {
                         Stroke::new(1.4_f32, accent_of_post(colour)),
                     );
                     ui.label(
-                        RichText::new(
-                            self.prefs
-                                .post_action
-                                .line(shown.max(0.0).ceil() as u32),
-                        )
-                        .size(12.0)
-                        .strong()
-                        .color(text_color()),
+                        RichText::new(self.prefs.post_action.line(shown.max(0.0).ceil() as u32))
+                            .size(12.0)
+                            .strong()
+                            .color(text_color()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if action_button(ui, "Cancel", false, 80.0) {
@@ -7609,10 +7558,8 @@ impl FlowGetApp {
                         egui::StrokeKind::Inside,
                     );
                     // The colour bar of the left edge.
-                    let bar = Rect::from_min_max(
-                        rect.min,
-                        egui::pos2(rect.left() + 3.0, rect.bottom()),
-                    );
+                    let bar =
+                        Rect::from_min_max(rect.min, egui::pos2(rect.left() + 3.0, rect.bottom()));
                     painter.rect_filled(bar, 2.0, toast.kind.color());
                     // The close mark of the corner.
                     painter.text(
@@ -7739,12 +7686,11 @@ impl FlowGetApp {
         // The picture of the moment, one per frame.
         let mut active: Vec<(String, f32, Status)> = Vec::new();
         for row in &self.rows {
-            if matches!(row.d.status, Status::Downloading | Status::Queued | Status::Paused) {
-                active.push((
-                    row.d.filename.clone(),
-                    row.d.fraction(),
-                    row.d.status,
-                ));
+            if matches!(
+                row.d.status,
+                Status::Downloading | Status::Queued | Status::Paused
+            ) {
+                active.push((row.d.filename.clone(), row.d.fraction(), row.d.status));
             }
             if active.len() >= 6 {
                 break;
@@ -7854,11 +7800,7 @@ impl FlowGetApp {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .label(
-                                RichText::new("Skip")
-                                    .size(10.5)
-                                    .color(card_muted(theme)),
-                            )
+                            .label(RichText::new("Skip").size(10.5).color(card_muted(theme)))
                             .interact(Sense::click())
                             .clicked()
                         {
@@ -7964,10 +7906,8 @@ impl FlowGetApp {
                                 ui.label("Accent");
                                 ui.horizontal(|ui| {
                                     for (index, colour) in design::ACCENTS.iter().enumerate() {
-                                        let (rect, hit) = ui.allocate_exact_size(
-                                            Vec2::splat(20.0),
-                                            Sense::click(),
-                                        );
+                                        let (rect, hit) = ui
+                                            .allocate_exact_size(Vec2::splat(20.0), Sense::click());
                                         let painter = ui.painter();
                                         painter.circle_filled(rect.center(), 8.0, *colour);
                                         if self.prefs.accent as usize == index {
@@ -8110,11 +8050,9 @@ impl FlowGetApp {
                         );
                         ui.add_space(3.0);
                         ui.label(
-                            RichText::new(
-                                "Captures, finished files and failures show up here.",
-                            )
-                            .size(10.5)
-                            .color(muted_color()),
+                            RichText::new("Captures, finished files and failures show up here.")
+                                .size(10.5)
+                                .color(muted_color()),
                         );
                     });
                     return;
@@ -8125,11 +8063,10 @@ impl FlowGetApp {
                     .show(ui, |ui| {
                         for notice in &self.notices {
                             ui.horizontal(|ui| {
-                                let (dot, _) = ui.allocate_exact_size(
-                                    Vec2::new(9.0, 9.0),
-                                    Sense::hover(),
-                                );
-                                ui.painter().circle_filled(dot.center(), 3.5, notice.kind.color());
+                                let (dot, _) =
+                                    ui.allocate_exact_size(Vec2::new(9.0, 9.0), Sense::hover());
+                                ui.painter()
+                                    .circle_filled(dot.center(), 3.5, notice.kind.color());
                                 ui.label(
                                     RichText::new(notice.text.as_str())
                                         .size(11.5)
@@ -8170,14 +8107,19 @@ impl FlowGetApp {
         let mut download = false;
         let mut dismiss = false;
         egui::Window::new("A link was copied")
-        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+            .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::Vec2::new(-18.0, -18.0))
             .collapsible(false)
             .resizable(false)
             .title_bar(false)
             .fixed_size([330.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(RichText::new("A link was copied").size(13.0).strong().color(text_color()));
+                ui.label(
+                    RichText::new("A link was copied")
+                        .size(13.0)
+                        .strong()
+                        .color(text_color()),
+                );
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new(ellipsize(&prompt.url, 46))
@@ -8199,15 +8141,18 @@ impl FlowGetApp {
             let folder = self.prefs.default_folder.clone();
             let filename = filename_from_url(&prompt.url);
             let category = Category::from_filename(&filename);
-            match self.insert_download(NewDownload {
-                url: prompt.url.clone(),
-                folder,
-                filename,
-                description: "Copied to the clipboard".to_string(),
-                category,
-                start_now: true,
-                quiet: true,
-            }, AddOverrides::default()) {
+            match self.insert_download(
+                NewDownload {
+                    url: prompt.url.clone(),
+                    folder,
+                    filename,
+                    description: "Copied to the clipboard".to_string(),
+                    category,
+                    start_now: true,
+                    quiet: true,
+                },
+                AddOverrides::default(),
+            ) {
                 Ok(_) => self.set_note("Download started from the clipboard link."),
                 Err(message) => self.set_note(message),
             }
@@ -8272,13 +8217,13 @@ impl FlowGetApp {
         let mut settings = self.prefs.browser.clone();
 
         egui::Window::new(self.tr("browser_integration"))
-        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
-        .open(&mut open)
+            .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+            .open(&mut open)
             .resizable(true)
             .default_width(560.0)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("The extension sends the links you click to this app.")
+                    RichText::new(self.tr("browser_intro"))
                         .size(12.0)
                         .color(muted_color()),
                 );
@@ -8288,26 +8233,26 @@ impl FlowGetApp {
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("Automatic download capture");
-                        ui.checkbox(&mut settings.auto_capture, "Intercept the downloads of the browser");
+                        ui.label(self.tr("browser_auto_capture"));
+                        ui.checkbox(&mut settings.auto_capture, self.tr("browser_intercept"));
                         ui.end_row();
 
-                        ui.label("Show notifications");
-                        ui.checkbox(&mut settings.notifications, "Tell the browser to show a notification");
+                        ui.label(self.tr("browser_show_notifications"));
+                        ui.checkbox(&mut settings.notifications, self.tr("browser_tell_notify"));
                         ui.end_row();
 
-                        ui.label("Capture media streams");
-                        ui.checkbox(&mut settings.media, "Also take m3u8, mpd and other streams");
+                        ui.label(self.tr("browser_capture_media"));
+                        ui.checkbox(&mut settings.media, self.tr("browser_take_streams"));
                         ui.end_row();
 
-                        ui.label("Video button");
+                        ui.label(self.tr("browser_video_button"));
                         ui.checkbox(
                             &mut settings.video_button,
                             "Show \"Download this video\" over videos (YouTube MP4/MP3)",
                         );
                         ui.end_row();
 
-                        ui.label("Ask before downloading");
+                        ui.label(self.tr("browser_ask"));
                         ui.checkbox(
                             &mut settings.ask_before_download,
                             "Open the \"Download file info\" window for every link",
@@ -8316,9 +8261,14 @@ impl FlowGetApp {
                     });
 
                 ui.add_space(8.0);
-                ui.label(RichText::new("File types to auto-capture").size(13.0).strong().color(text_color()));
                 ui.label(
-                    RichText::new("Extensions separated by spaces. Matches the default list.")
+                    RichText::new(self.tr("browser_file_types"))
+                        .size(13.0)
+                        .strong()
+                        .color(text_color()),
+                );
+                ui.label(
+                    RichText::new(self.tr("browser_file_types_hint"))
                         .size(11.0)
                         .color(muted_color()),
                 );
@@ -8334,13 +8284,13 @@ impl FlowGetApp {
 
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Excluded sites (no auto-capture)")
+                    RichText::new(self.tr("browser_excluded"))
                         .size(13.0)
                         .strong()
                         .color(text_color()),
                 );
                 ui.label(
-                    RichText::new("One pattern per line. Use * for wildcards.")
+                    RichText::new(self.tr("browser_excluded_hint"))
                         .size(11.0)
                         .color(muted_color()),
                 );
@@ -8356,15 +8306,21 @@ impl FlowGetApp {
 
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Context menu options").size(13.0).strong().color(text_color()),
+                    RichText::new(self.tr("browser_menu_options"))
+                        .size(13.0)
+                        .strong()
+                        .color(text_color()),
                 );
-                ui.checkbox(&mut settings.menu_download, "Download link");
-                ui.checkbox(&mut settings.menu_sniff, "Sniff media on page");
-                ui.checkbox(&mut settings.menu_open, "Open FlowGet manager");
+                ui.checkbox(
+                    &mut settings.menu_download,
+                    self.tr("browser_download_link"),
+                );
+                ui.checkbox(&mut settings.menu_sniff, self.tr("browser_sniff"));
+                ui.checkbox(&mut settings.menu_open, self.tr("browser_menu_open"));
 
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Capture and panel")
+                    RichText::new(self.tr("browser_capture_panel"))
                         .size(13.0)
                         .strong()
                         .color(text_color()),
@@ -8373,23 +8329,26 @@ impl FlowGetApp {
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("Alt+click takeover");
-                        ui.checkbox(&mut settings.alt_click, "Take a link with Alt+click when the app is running");
+                        ui.label(self.tr("browser_alt_click"));
+                        ui.checkbox(&mut settings.alt_click, self.tr("browser_take_alt"));
                         ui.end_row();
-                        ui.label("Page panel");
-                        ui.checkbox(&mut settings.panel, "Show the panel of page links");
+                        ui.label(self.tr("browser_page_panel"));
+                        ui.checkbox(&mut settings.panel, self.tr("browser_show_panel"));
                         ui.end_row();
-                        ui.label("Notify on completion");
-                        ui.checkbox(&mut settings.notify_complete, "Browser notification when a file finishes");
+                        ui.label(self.tr("browser_notify_complete"));
+                        ui.checkbox(
+                            &mut settings.notify_complete,
+                            self.tr("browser_notify_file"),
+                        );
                         ui.end_row();
-                        ui.label("Panel links");
+                        ui.label(self.tr("browser_panel_links"));
                         ui.add(
                             egui::DragValue::new(&mut settings.panel_max_links)
                                 .range(10..=500)
                                 .speed(10),
                         );
                         ui.end_row();
-                        ui.label("Socket wait");
+                        ui.label(self.tr("browser_socket_wait"));
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::DragValue::new(&mut settings.capture_delay_ms)
@@ -8399,26 +8358,29 @@ impl FlowGetApp {
                             ui.label("ms");
                         });
                         ui.end_row();
-                        ui.label("Send referrer");
-                        ui.checkbox(&mut settings.send_referrer, "Send the referrer of the page");
+                        ui.label(self.tr("browser_send_referrer"));
+                        ui.checkbox(
+                            &mut settings.send_referrer,
+                            self.tr("browser_send_page_referrer"),
+                        );
                         ui.end_row();
-                        ui.label("Capture local links");
-                        ui.checkbox(&mut settings.capture_local, "Also take localhost and private addresses");
+                        ui.label(self.tr("browser_capture_local"));
+                        ui.checkbox(&mut settings.capture_local, self.tr("browser_take_local"));
                         ui.end_row();
-                        ui.label("Prefer WebSocket");
-                        ui.checkbox(&mut settings.prefer_websocket, "Try the WebSocket before native messaging");
+                        ui.label(self.tr("browser_prefer_ws"));
+                        ui.checkbox(&mut settings.prefer_websocket, self.tr("browser_try_ws"));
                         ui.end_row();
                     });
 
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("Download all images")
+                    RichText::new(self.tr("browser_all_images"))
                         .size(13.0)
                         .strong()
                         .color(text_color()),
                 );
                 ui.horizontal(|ui| {
-                    ui.label("Smallest image (KB)");
+                    ui.label(self.tr("browser_min_image"));
                     ui.add(
                         egui::DragValue::new(&mut settings.min_image_kb)
                             .range(0..=100_000)
@@ -8432,12 +8394,17 @@ impl FlowGetApp {
                 );
 
                 ui.add_space(8.0);
-                ui.label(RichText::new("Advanced").size(13.0).strong().color(text_color()));
+                ui.label(
+                    RichText::new(self.tr("browser_advanced"))
+                        .size(13.0)
+                        .strong()
+                        .color(text_color()),
+                );
                 egui::Grid::new("browser_advanced")
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("Native host name");
+                        ui.label(self.tr("browser_host_name"));
                         ui.label(
                             RichText::new(crate::native_host::HOST_NAME)
                                 .size(12.0)
@@ -8445,7 +8412,7 @@ impl FlowGetApp {
                                 .color(text_color()),
                         );
                         ui.end_row();
-                        ui.label("Extension id");
+                        ui.label(self.tr("browser_extension_id"));
                         ui.label(
                             RichText::new(crate::native_host::EXTENSION_ID)
                                 .size(12.0)
@@ -8519,8 +8486,8 @@ impl FlowGetApp {
         let mut open_with = false;
         let mut open_folder = false;
         egui::Window::new(self.tr("download_complete"))
-        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
-        .open(&mut open)
+            .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+            .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(520.0)
@@ -8560,7 +8527,12 @@ impl FlowGetApp {
                     });
                 });
                 ui.add_space(10.0);
-                ui.label(RichText::new("Address").size(10.5).strong().color(muted_color()));
+                ui.label(
+                    RichText::new("Address")
+                        .size(10.5)
+                        .strong()
+                        .color(muted_color()),
+                );
                 ui.add(
                     egui::TextEdit::singleline(&mut d.url.clone())
                         .desired_width(f32::INFINITY)
@@ -8655,7 +8627,12 @@ impl FlowGetApp {
             let label = day.format("%a").to_string();
             days.push((label, count));
         }
-        let peak = days.iter().map(|(_, count)| *count).max().unwrap_or(1).max(1);
+        let peak = days
+            .iter()
+            .map(|(_, count)| *count)
+            .max()
+            .unwrap_or(1)
+            .max(1);
 
         egui::Window::new("Statistics")
             .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
@@ -9356,7 +9333,9 @@ impl FlowGetApp {
             // written to disk. Capture id first, then drop the inbox entry so
             // it is not re-added on the next drain_inbox.
             let id = form.id;
-            let source_id = self.index_of(id).and_then(|i| self.rows[i].d.source_id.clone());
+            let source_id = self
+                .index_of(id)
+                .and_then(|i| self.rows[i].d.source_id.clone());
             self.file_info = None;
             self.file_info_form = None;
             self.remove_row(id);
@@ -9397,7 +9376,12 @@ impl FlowGetApp {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.add_space(4.0);
-                ui.label(RichText::new(d.filename.clone()).size(13.0).strong().color(text_color()));
+                ui.label(
+                    RichText::new(d.filename.clone())
+                        .size(13.0)
+                        .strong()
+                        .color(text_color()),
+                );
                 ui.label(
                     RichText::new(format!("is already in {}", d.folder))
                         .size(11.0)
@@ -9486,8 +9470,8 @@ impl FlowGetApp {
             row.d.stop_at_bytes = form.stop_at_bytes;
             row.d.scheduled_at = form.scheduled_at;
             row.d.cookies = form.cookies.trim().to_string();
-    row.d.auth = form.auth.trim().to_string();
-    row.d.proxy = form.proxy.trim().to_string();
+            row.d.auth = form.auth.trim().to_string();
+            row.d.proxy = form.proxy.trim().to_string();
             row.d.name_template = form.name_template.trim().to_string();
             // The checksum of the file: a SHA-256, or a `Digest` line of a
             // server (`sha-256=…`); it is compared when the file finishes.
@@ -9817,15 +9801,18 @@ impl FlowGetApp {
         match outcome {
             Some(AddIntent::Single(start_now)) if start_now => {
                 let form = self.add.clone();
-                match self.insert_download(NewDownload {
-                    url: form.url,
-                    folder: form.folder,
-                    filename: form.filename,
-                    description: form.description,
-                    category: form.category,
-                    start_now: true,
-                    quiet: false,
-                }, AddOverrides::default()) {
+                match self.insert_download(
+                    NewDownload {
+                        url: form.url,
+                        folder: form.folder,
+                        filename: form.filename,
+                        description: form.description,
+                        category: form.category,
+                        start_now: true,
+                        quiet: false,
+                    },
+                    AddOverrides::default(),
+                ) {
                     Ok(_) => {
                         self.show_add = false;
                         self.probe = ProbeState::default();
@@ -9839,15 +9826,18 @@ impl FlowGetApp {
             }
             Some(AddIntent::Single(_)) => {
                 let form = self.add.clone();
-                match self.insert_download(NewDownload {
-                    url: form.url,
-                    folder: form.folder,
-                    filename: form.filename,
-                    description: form.description,
-                    category: form.category,
-                    start_now: false,
-                    quiet: false,
-                }, AddOverrides::default()) {
+                match self.insert_download(
+                    NewDownload {
+                        url: form.url,
+                        folder: form.folder,
+                        filename: form.filename,
+                        description: form.description,
+                        category: form.category,
+                        start_now: false,
+                        quiet: false,
+                    },
+                    AddOverrides::default(),
+                ) {
                     Ok(_) => {
                         self.show_add = false;
                         self.probe = ProbeState::default();
@@ -9884,15 +9874,18 @@ impl FlowGetApp {
                     for url in urls {
                         let guessed = filename_from_url(&url);
                         let category = Category::from_filename(&guessed);
-                        match self.insert_download(NewDownload {
-                            url,
-                            folder: folder.clone(),
-                            filename: String::new(),
-                            description: String::new(),
-                            category,
-                            start_now,
-                            quiet: false,
-                        }, AddOverrides::default()) {
+                        match self.insert_download(
+                            NewDownload {
+                                url,
+                                folder: folder.clone(),
+                                filename: String::new(),
+                                description: String::new(),
+                                category,
+                                start_now,
+                                quiet: false,
+                            },
+                            AddOverrides::default(),
+                        ) {
                             Ok(_) => added += 1,
                             Err(message) => {
                                 if first_error.is_none() {
@@ -11118,8 +11111,8 @@ impl FlowGetApp {
         let now = chrono::Local::now();
         let allowed = scheduler.allows_now(now.hour() * 60 + now.minute());
         egui::Window::new(self.tr("scheduler"))
-        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
-        .open(&mut open)
+            .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+            .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(430.0)
@@ -11127,11 +11120,9 @@ impl FlowGetApp {
             .show(ctx, |ui| {
                 ui.add_space(2.0);
                 ui.label(
-                    RichText::new(
-                        "Only start queued downloads inside a daily time window.",
-                    )
-                    .size(11.5)
-                    .color(muted_color()),
+                    RichText::new("Only start queued downloads inside a daily time window.")
+                        .size(11.5)
+                        .color(muted_color()),
                 );
                 ui.add_space(8.0);
                 ui.checkbox(&mut scheduler.enabled, "Use a schedule");
@@ -11498,15 +11489,18 @@ impl FlowGetApp {
             let mut added = 0;
             for item in items {
                 if self
-                    .insert_download(NewDownload {
-                        url: item.url,
-                        folder: folder.clone(),
-                        filename: item.name,
-                        description: String::new(),
-                        category: item.category,
-                        start_now: true,
-                        quiet: false,
-                    }, AddOverrides::default())
+                    .insert_download(
+                        NewDownload {
+                            url: item.url,
+                            folder: folder.clone(),
+                            filename: item.name,
+                            description: String::new(),
+                            category: item.category,
+                            start_now: true,
+                            quiet: false,
+                        },
+                        AddOverrides::default(),
+                    )
                     .is_ok()
                 {
                     added += 1;
@@ -11785,15 +11779,18 @@ impl FlowGetApp {
                 let stream_type = stream.stream_type();
                 let title = stream.title();
                 if self
-                    .insert_download(NewDownload {
-                        url: stream.url,
-                        folder: folder.clone(),
-                        filename: title,
-                        description: stream.referrer,
-                        category: stream_type.category(),
-                        start_now: true,
-                        quiet: false,
-                    }, AddOverrides::default())
+                    .insert_download(
+                        NewDownload {
+                            url: stream.url,
+                            folder: folder.clone(),
+                            filename: title,
+                            description: stream.referrer,
+                            category: stream_type.category(),
+                            start_now: true,
+                            quiet: false,
+                        },
+                        AddOverrides::default(),
+                    )
                     .is_ok()
                 {
                     added += 1;
@@ -11811,15 +11808,18 @@ impl FlowGetApp {
             let mut added = 0;
             for stream in streams {
                 if self
-                    .insert_download(NewDownload {
-                        url: stream.url,
-                        folder: folder.clone(),
-                        filename: stream.title,
-                        description: String::new(),
-                        category: stream.stream_type.category(),
-                        start_now: true,
-                        quiet: false,
-                    }, AddOverrides::default())
+                    .insert_download(
+                        NewDownload {
+                            url: stream.url,
+                            folder: folder.clone(),
+                            filename: stream.title,
+                            description: String::new(),
+                            category: stream.stream_type.category(),
+                            start_now: true,
+                            quiet: false,
+                        },
+                        AddOverrides::default(),
+                    )
                     .is_ok()
                 {
                     added += 1;
@@ -12078,8 +12078,7 @@ impl FlowGetApp {
         let existing: Vec<crate::model::Download> =
             self.rows.iter().map(|row| row.d.clone()).collect();
         let folder = self.prefs.default_folder.clone();
-        let mut downloads =
-            crate::transfer::downloads_from_browser(&entries, &existing, &folder);
+        let mut downloads = crate::transfer::downloads_from_browser(&entries, &existing, &folder);
         let added = downloads.len();
         for mut download in downloads.drain(..) {
             download.id = self.next_id;
@@ -12172,10 +12171,9 @@ impl FlowGetApp {
     /// version that was just installed, once. Closing it — with the button or
     /// the ✕ — writes the version to `Prefs`, so it is not asked again.
     fn draw_whats_new(&mut self, ctx: &egui::Context) {
-        let Some(release) = crate::whats_new::notes_for(
-            env!("CARGO_PKG_VERSION"),
-            &self.prefs.whats_new_seen,
-        ) else {
+        let Some(release) =
+            crate::whats_new::notes_for(env!("CARGO_PKG_VERSION"), &self.prefs.whats_new_seen)
+        else {
             self.show_whats_new = false;
             return;
         };
@@ -12220,11 +12218,7 @@ impl FlowGetApp {
                             ui.allocate_exact_size(Vec2::new(3.0, 14.0), Sense::hover());
                         ui.painter().rect_filled(beam, 1.5, accent());
                         ui.add_space(2.0);
-                        ui.label(
-                            RichText::new(*note)
-                                .size(11.5)
-                                .color(text_color()),
-                        );
+                        ui.label(RichText::new(*note).size(11.5).color(text_color()));
                     });
                     ui.add_space(6.0);
                 }
@@ -12260,8 +12254,8 @@ impl FlowGetApp {
         let mut confirm = false;
         let mut cancel = false;
         egui::Window::new("Remove download")
-        .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
-        .open(&mut open)
+            .frame(egui::Frame::window(&ctx.style()).fill(card_fill(self.prefs.theme)))
+            .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(420.0)
@@ -12269,9 +12263,12 @@ impl FlowGetApp {
             .show(ctx, |ui| {
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(format!("Remove \"{}\" from the list?", ellipsize(&name, 46)))
-                        .size(12.5)
-                        .color(text_color()),
+                    RichText::new(format!(
+                        "Remove \"{}\" from the list?",
+                        ellipsize(&name, 46)
+                    ))
+                    .size(12.5)
+                    .color(text_color()),
                 );
                 ui.add_space(6.0);
                 ui.label(
@@ -12528,7 +12525,10 @@ impl FlowGetApp {
         }
         self.post_waiting =
             Some(Instant::now() + Duration::from_secs(self.prefs.post_action_delay as u64));
-        self.notice(NoticeKind::Info, self.prefs.post_action.line(self.prefs.post_action_delay));
+        self.notice(
+            NoticeKind::Info,
+            self.prefs.post_action.line(self.prefs.post_action_delay),
+        );
         ctx.request_repaint();
     }
 
@@ -12537,19 +12537,31 @@ impl FlowGetApp {
         match self.prefs.post_action {
             PostAction::Nothing => {}
             PostAction::CloseApp => {
-                self.notice(NoticeKind::Done, "Every download is finished: FlowGet closes.");
+                self.notice(
+                    NoticeKind::Done,
+                    "Every download is finished: FlowGet closes.",
+                );
                 self.quit(ctx);
             }
             PostAction::Sleep => {
-                self.notice(NoticeKind::Done, "Every download is finished: the computer sleeps.");
+                self.notice(
+                    NoticeKind::Done,
+                    "Every download is finished: the computer sleeps.",
+                );
                 crate::power::sleep();
             }
             PostAction::Shutdown => {
-                self.notice(NoticeKind::Done, "Every download is finished: the computer shuts down.");
+                self.notice(
+                    NoticeKind::Done,
+                    "Every download is finished: the computer shuts down.",
+                );
                 crate::power::shutdown();
             }
             PostAction::Lock => {
-                self.notice(NoticeKind::Done, "Every download is finished: the session locks.");
+                self.notice(
+                    NoticeKind::Done,
+                    "Every download is finished: the session locks.",
+                );
                 crate::power::lock();
             }
         }
@@ -12607,7 +12619,10 @@ impl eframe::App for FlowGetApp {
         if self.prefs.clipboard_monitor {
             if let Some(url) = self.clipboard.check(ctx) {
                 self.clipboard_url = Some(url.clone());
-                self.link_prompt = Some(LinkPrompt { url, at: Instant::now() });
+                self.link_prompt = Some(LinkPrompt {
+                    url,
+                    at: Instant::now(),
+                });
             }
         }
 
@@ -12743,12 +12758,8 @@ fn apply_style(ctx: &egui::Context, theme: Theme) {
         visuals.faint_bg_color = Color32::from_rgb(0x1A, 0x1B, 0x23); // --surface-overlay
         visuals.code_bg_color = Color32::from_rgb(0x09, 0x0A, 0x0E);
         let accent = accent();
-        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(
-            accent.r(),
-            accent.g(),
-            accent.b(),
-            36,
-        );
+        visuals.selection.bg_fill =
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 36);
         visuals.selection.stroke = Stroke::new(1.0_f32, accent);
         visuals.override_text_color = Some(text_color());
         visuals.hyperlink_color = accent;
@@ -12771,12 +12782,8 @@ fn apply_style(ctx: &egui::Context, theme: Theme) {
         visuals.faint_bg_color = Color32::from_rgb(0xF0, 0xF1, 0xF5); // --surface-sunken
         visuals.code_bg_color = Color32::from_rgb(0xF0, 0xF1, 0xF5);
         let accent = accent();
-        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(
-            accent.r(),
-            accent.g(),
-            accent.b(),
-            28,
-        );
+        visuals.selection.bg_fill =
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 28);
         visuals.selection.stroke = Stroke::new(1.0_f32, accent);
         visuals.override_text_color = Some(TEXT);
         visuals.hyperlink_color = accent;
@@ -12918,7 +12925,7 @@ fn demo_rows() -> Vec<Row> {
         rt: None,
         handle: None,
         segments: Vec::new(),
-                pause_requested: false,
+        pause_requested: false,
     };
     vec![
         make(
@@ -13022,8 +13029,8 @@ pub fn now_seconds() -> i64 {
 fn set_file_modified(path: &Path, seconds: i64) {
     // A stamp that overflows `SystemTime` (a date far in the future) is not
     // worth failing the download for.
-    let Some(stamp) = std::time::UNIX_EPOCH
-        .checked_add(std::time::Duration::from_secs(seconds.max(0) as u64))
+    let Some(stamp) =
+        std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds.max(0) as u64))
     else {
         return;
     };
@@ -13074,7 +13081,11 @@ fn free_space(folder: &str) -> Option<u64> {
             return None;
         }
     }
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     let mut free: u64 = 0;
     // SAFETY: the path is a NUL-terminated UTF-16 string that outlives the
     // call, and `free` is a valid u64 for the third argument.
@@ -13088,8 +13099,12 @@ fn free_space(folder: &str) -> Option<u64> {
                 total_free_bytes: *mut u64,
             ) -> i32;
         }
-        if GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
-            == 0
+        if GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        ) == 0
         {
             return None;
         }
@@ -13248,8 +13263,14 @@ fn paint_tool_icon(painter: &egui::Painter, rect: Rect, icon: ToolIcon, color: C
         ToolIcon::Remove => {
             let d = s * 0.7;
             let stroke = Stroke::new(1.6_f32, color);
-            painter.line_segment([egui::pos2(c.x - d, c.y - d), egui::pos2(c.x + d, c.y + d)], stroke);
-            painter.line_segment([egui::pos2(c.x - d, c.y + d), egui::pos2(c.x + d, c.y - d)], stroke);
+            painter.line_segment(
+                [egui::pos2(c.x - d, c.y - d), egui::pos2(c.x + d, c.y + d)],
+                stroke,
+            );
+            painter.line_segment(
+                [egui::pos2(c.x - d, c.y + d), egui::pos2(c.x + d, c.y - d)],
+                stroke,
+            );
         }
         ToolIcon::Gear => {
             painter.circle_stroke(c, s * 0.62, Stroke::new(1.4_f32, color));
@@ -13267,17 +13288,26 @@ fn paint_tool_icon(painter: &egui::Painter, rect: Rect, icon: ToolIcon, color: C
         ToolIcon::Globe => {
             painter.circle_stroke(c, s * 0.82, Stroke::new(1.3_f32, color));
             painter.line_segment(
-                [egui::pos2(c.x - s * 0.82, c.y), egui::pos2(c.x + s * 0.82, c.y)],
+                [
+                    egui::pos2(c.x - s * 0.82, c.y),
+                    egui::pos2(c.x + s * 0.82, c.y),
+                ],
                 Stroke::new(1.2_f32, color),
             );
             painter.line_segment(
-                [egui::pos2(c.x, c.y - s * 0.82), egui::pos2(c.x, c.y + s * 0.82)],
+                [
+                    egui::pos2(c.x, c.y - s * 0.82),
+                    egui::pos2(c.x, c.y + s * 0.82),
+                ],
                 Stroke::new(1.2_f32, color),
             );
         }
         ToolIcon::Clock => {
             painter.circle_stroke(c, s * 0.82, Stroke::new(1.3_f32, color));
-            painter.line_segment([c, egui::pos2(c.x, c.y - s * 0.5)], Stroke::new(1.3_f32, color));
+            painter.line_segment(
+                [c, egui::pos2(c.x, c.y - s * 0.5)],
+                Stroke::new(1.3_f32, color),
+            );
             painter.line_segment(
                 [c, egui::pos2(c.x + s * 0.42, c.y + s * 0.2)],
                 Stroke::new(1.3_f32, color),
@@ -13338,10 +13368,7 @@ fn paint_tool_icon(painter: &egui::Painter, rect: Rect, icon: ToolIcon, color: C
                 ));
             } else {
                 painter.rect_filled(
-                    Rect::from_center_size(
-                        egui::pos2(c.x + s * 0.45, c.y),
-                        Vec2::splat(s * 0.6),
-                    ),
+                    Rect::from_center_size(egui::pos2(c.x + s * 0.45, c.y), Vec2::splat(s * 0.6)),
                     1.0,
                     color,
                 );
@@ -13370,7 +13397,11 @@ fn icon_tool_button_keyed(
     if enabled && response.hovered() {
         painter.rect_filled(rect, 8.0, control_fill());
     }
-    let color = if enabled { text_color() } else { disabled_text() };
+    let color = if enabled {
+        text_color()
+    } else {
+        disabled_text()
+    };
     paint_tool_icon(painter, rect.shrink(8.0), icon, color);
     // The tooltip carries the key that does the same thing: a user who uses
     // the button three times should not have to guess there is a shortcut
@@ -13443,8 +13474,10 @@ fn action_button(ui: &mut egui::Ui, label: &str, primary: bool, width: f32) -> b
 
 fn vertical_separator(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 26.0), Sense::hover());
-    ui.painter()
-        .line_segment([rect.center_top(), rect.center_bottom()], Stroke::new(1.0_f32, BORDER));
+    ui.painter().line_segment(
+        [rect.center_top(), rect.center_bottom()],
+        Stroke::new(1.0_f32, BORDER),
+    );
 }
 
 fn paint_logo(painter: &egui::Painter, rect: Rect, logo: &egui::TextureHandle) {
@@ -13546,10 +13579,7 @@ fn paint_progress(
 /// the pieces and the lanes have the same colours and the eye matches a block
 /// with its line without reading a number.
 fn connection_lane(ui: &mut egui::Ui, number: usize, segment: &engine::SegmentState) {
-    let (row, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), 20.0),
-        Sense::hover(),
-    );
+    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
     let painter = ui.painter();
     let centre = row.center().y;
     let colour = design::spectrum(number, dark_mode());
@@ -13611,11 +13641,7 @@ fn connection_lane(ui: &mut egui::Ui, number: usize, segment: &engine::SegmentSt
     );
 }
 
-fn paint_segment_map(
-    painter: &egui::Painter,
-    rect: Rect,
-    segments: &[engine::SegmentState],
-) {
+fn paint_segment_map(painter: &egui::Painter, rect: Rect, segments: &[engine::SegmentState]) {
     let count = segments.len();
     if count == 0 {
         return;
@@ -13626,7 +13652,11 @@ fn paint_segment_map(
     // The gap of Prism (2 px) is dropped on the flows where the blocks would be
     // thinner than the gap itself (the 64 pieces of a big file), and the widths
     // become equal there: a 1 px gap still says "separate connections".
-    let gap = if rect.width() / count as f32 > 6.0 { 2.0 } else { 1.0 };
+    let gap = if rect.width() / count as f32 > 6.0 {
+        2.0
+    } else {
+        1.0
+    };
     let usable = (rect.width() - gap * (count as f32 - 1.0)).max(1.0);
     // A block is at least 2 px, so a piece of a file with a few kilobytes is
     // still visible next to a piece of a gigabyte.
@@ -13826,19 +13856,12 @@ fn draw_speed_card(
     for step in 1..4 {
         let y = graph.top() + graph.height() * step as f32 / 4.0;
         painter.line_segment(
-            [
-                egui::pos2(graph.left(), y),
-                egui::pos2(graph.right(), y),
-            ],
+            [egui::pos2(graph.left(), y), egui::pos2(graph.right(), y)],
             Stroke::new(1.0_f32, graph_line),
         );
     }
 
-    let max = history
-        .iter()
-        .copied()
-        .fold(0.0_f32, f32::max)
-        .max(4096.0);
+    let max = history.iter().copied().fold(0.0_f32, f32::max).max(4096.0);
     // The curve itself comes from the design layer: Catmull-Rom, the area
     // faded by a mesh. It replaces the hand-built `convex_polygon` of the old
     // card — a speed graph goes up *and down*, and a convex polygon is only
@@ -13893,8 +13916,7 @@ fn draw_speed_card(
         .filter(|pos| graph.contains(*pos));
     if let Some(pointer) = hovered.filter(|_| !samples.is_empty()) {
         let step = graph.width() / (samples.len() - 1).max(1) as f32;
-        let index = (((pointer.x - graph.left()) / step).round() as usize)
-            .min(samples.len() - 1);
+        let index = (((pointer.x - graph.left()) / step).round() as usize).min(samples.len() - 1);
         let x = graph.left() + index as f32 * step;
         let y = design::graph_y(graph, samples[index], max);
         painter.line_segment(
@@ -13914,10 +13936,7 @@ fn draw_speed_card(
         let half = galley.size() / 2.0;
         let bubble = Rect::from_center_size(
             egui::pos2(
-                x.clamp(
-                    graph.left() + half.x + 4.0,
-                    graph.right() - half.x - 4.0,
-                ),
+                x.clamp(graph.left() + half.x + 4.0, graph.right() - half.x - 4.0),
                 (y - 18.0).max(graph.top() + half.y + 2.0),
             ),
             galley.size() + Vec2::new(10.0, 5.0),
@@ -13966,7 +13985,12 @@ fn paint_table_header(
     for (shown, x, key, label) in [
         (true, cols.name_x, SortKey::Name, l_name.as_str()),
         (vis.priority, cols.priority_x, SortKey::Priority, "PRI"),
-        (vis.status, cols.status_x, SortKey::Status, l_status.as_str()),
+        (
+            vis.status,
+            cols.status_x,
+            SortKey::Status,
+            l_status.as_str(),
+        ),
         (
             vis.size,
             cols.size_x + cols.size_w - 6.0,
@@ -13979,12 +14003,7 @@ fn paint_table_header(
             SortKey::Progress,
             l_progress.as_str(),
         ),
-        (
-            vis.speed,
-            cols.speed_x,
-            SortKey::Speed,
-            l_speed.as_str(),
-        ),
+        (vis.speed, cols.speed_x, SortKey::Speed, l_speed.as_str()),
         (vis.eta, cols.eta_x, SortKey::Eta, l_eta.as_str()),
     ] {
         if !shown {
@@ -14011,11 +14030,7 @@ fn paint_table_header(
             Align2::RIGHT_CENTER => x - width,
             _ => x,
         };
-        painter.galley(
-            egui::pos2(left, y - galley.size().y / 2.0),
-            galley,
-            color,
-        );
+        painter.galley(egui::pos2(left, y - galley.size().y / 2.0), galley, color);
         if active {
             let tip = left + width + 5.0;
             let shape = if ascending {
@@ -14131,7 +14146,11 @@ fn columns(rect: Rect, vis: &ColumnSettings) -> Cols {
         0.0
     };
     let eta_w = if vis.eta {
-        if compact { 66.0 } else { 80.0 }
+        if compact {
+            66.0
+        } else {
+            80.0
+        }
     } else {
         0.0
     };
@@ -14306,10 +14325,7 @@ fn draw_download_row(
     // The tile of the kind of file: a rounded square in the colour of the
     // category (`--type-*` of Prism), with the initial of the kind in it. It
     // is what lets the eye sort a list of a hundred names before reading one.
-    let tile = Rect::from_center_size(
-        egui::pos2(card.left() + 52.0, cy),
-        Vec2::splat(26.0),
-    );
+    let tile = Rect::from_center_size(egui::pos2(card.left() + 52.0, cy), Vec2::splat(26.0));
     let kind_color = design::type_color(d.category, theme == Theme::Dark);
     painter.rect_filled(tile, 6.0, mix(background, kind_color, 0.16));
     painter.rect_stroke(
@@ -14335,7 +14351,11 @@ fn draw_download_row(
             MUTED
         };
         let x = cols.priority_x + 8.0;
-        let size = if d.priority == Priority::High { 4.0 } else { 3.0 };
+        let size = if d.priority == Priority::High {
+            4.0
+        } else {
+            3.0
+        };
         painter.add(egui::Shape::convex_polygon(
             vec![
                 egui::pos2(x - size, cy - 6.0),
@@ -14358,10 +14378,7 @@ fn draw_download_row(
 
     // The checkbox of the row: it appears with the mouse, and stays while the
     // row is chosen. It is the way a whole page of downloads is picked.
-    let check = Rect::from_center_size(
-        egui::pos2(card.left() + 14.0, cy),
-        Vec2::splat(14.0),
-    );
+    let check = Rect::from_center_size(egui::pos2(card.left() + 14.0, cy), Vec2::splat(14.0));
     let mut check_clicked = false;
     if response.hovered() || selected {
         let check_hit = ui.interact(check, ui.id().with(("row-check", d.id)), Sense::click());
@@ -14453,7 +14470,11 @@ fn draw_download_row(
             Align2::LEFT_CENTER,
             ellipsize(&sub, max_name_chars + 6),
             FontId::proportional(10.5),
-            if d.status == Status::Error { red() } else { card_muted(theme) },
+            if d.status == Status::Error {
+                red()
+            } else {
+                card_muted(theme)
+            },
         );
     }
 
@@ -14584,7 +14605,11 @@ fn draw_download_row(
         let gap = 3.0;
         let mut right = card.right() - 10.0;
         let mut slots: Vec<(HoverAction, egui::Pos2)> = Vec::new();
-        for which in [HoverAction::Remove, HoverAction::Toggle, HoverAction::Folder] {
+        for which in [
+            HoverAction::Remove,
+            HoverAction::Toggle,
+            HoverAction::Folder,
+        ] {
             slots.push((which, egui::pos2(right - button / 2.0, cy)));
             right -= button + gap;
         }
@@ -14836,33 +14861,6 @@ fn short_hash(hash: &str) -> String {
     hash.chars().take(24).collect()
 }
 
-fn short_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = KB * 1024.0;
-    const GB: f64 = MB * 1024.0;
-    let b = bytes as f64;
-    if b >= GB {
-        format!("{:.1} GB", b / GB)
-    } else if b >= MB {
-        format!("{:.1} MB", b / MB)
-    } else if b >= KB {
-        format!("{:.0} KB", b / KB)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-fn domain_of(url: &str) -> String {
-    let after = url
-        .split("://")
-        .nth(1)
-        .unwrap_or(url)
-        .split('/')
-        .next()
-        .unwrap_or(url);
-    after.to_string()
-}
-
 /// A card of the dashboard: its title and a body built by the caller.
 fn dashboard_card(
     ui: &mut egui::Ui,
@@ -14960,7 +14958,11 @@ fn category_row(
             egui::StrokeKind::Inside,
         );
     } else if response.hovered() {
-        painter.rect_filled(rect, radius, mix(sidebar_fill(theme == Theme::Dark), card_text(theme), 0.06));
+        painter.rect_filled(
+            rect,
+            radius,
+            mix(sidebar_fill(theme == Theme::Dark), card_text(theme), 0.06),
+        );
     }
     let mut x = rect.left() + 10.0;
     if let Some(color) = dot {
@@ -15003,7 +15005,11 @@ fn category_row(
         Align2::CENTER_CENTER,
         number,
         FontId::proportional(10.5),
-        if selected { accent() } else { card_muted(theme) },
+        if selected {
+            accent()
+        } else {
+            card_muted(theme)
+        },
     );
     response.clicked()
 }
@@ -15019,12 +15025,7 @@ fn draw_mini_body(ui: &mut egui::Ui, shown: &MiniSnapshot, time: f32) {
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("FLOWGET")
-                        .size(9.0)
-                        .strong()
-                        .color(accent()),
-                );
+                ui.label(RichText::new("FLOWGET").size(9.0).strong().color(accent()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!("{} at a time", shown.running))
@@ -15052,10 +15053,8 @@ fn draw_mini_body(ui: &mut egui::Ui, shown: &MiniSnapshot, time: f32) {
                 return;
             }
             for (name, fraction, status) in &shown.rows {
-                let (rect, _) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), 26.0),
-                    Sense::hover(),
-                );
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
                 let painter = ui.painter();
                 painter.text(
                     egui::pos2(rect.left(), rect.top() + 4.0),
@@ -15074,15 +15073,7 @@ fn draw_mini_body(ui: &mut egui::Ui, shown: &MiniSnapshot, time: f32) {
                     // the band stops running.
                     inner_time = 0.0;
                 }
-                paint_progress(
-                    painter,
-                    bar,
-                    *fraction,
-                    *status,
-                    4.0,
-                    theme,
-                    inner_time,
-                );
+                paint_progress(painter, bar, *fraction, *status, 4.0, theme, inner_time);
             }
         });
 }
@@ -15190,7 +15181,9 @@ fn queue_allows(row: &Row, rows: &[Row], queues: &[Queue]) -> bool {
         return true;
     }
     let name = row.d.queue.trim();
-    let queue = queues.iter().find(|q| q.name == name || (name.is_empty() && q.name.is_empty()));
+    let queue = queues
+        .iter()
+        .find(|q| q.name == name || (name.is_empty() && q.name.is_empty()));
     let Some(queue) = queue else {
         // Unknown list: treat as enabled, app-wide limit applies.
         return true;
@@ -15206,18 +15199,6 @@ fn queue_allows(row: &Row, rows: &[Row], queues: &[Queue]) -> bool {
         .filter(|r| r.d.status == Status::Downloading && r.d.queue == row.d.queue)
         .count();
     running < queue.max_concurrent
-}
-
-fn save_png(path: &Path, image: &egui::ColorImage) -> Result<(), String> {
-    let [width, height] = image.size;
-    let mut buffer = Vec::with_capacity(width * height * 4);
-    for pixel in &image.pixels {
-        let [r, g, b, a] = pixel.to_array();
-        buffer.extend_from_slice(&[r, g, b, a]);
-    }
-    let rgba = image::RgbaImage::from_raw(width as u32, height as u32, buffer)
-        .ok_or_else(|| "the picture had an unexpected size".to_string())?;
-    rgba.save(path).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -15306,7 +15287,9 @@ mod tests {
     #[test]
     fn a_click_chooses_one_row_ctrl_toggles_shift_takes_the_range() {
         // The three gestures of a file list, on six rows, without a window.
-        let rows: Vec<Row> = (0..6u64).map(|id| queued_row(id, Priority::Normal, None)).collect();
+        let rows: Vec<Row> = (0..6u64)
+            .map(|id| queued_row(id, Priority::Normal, None))
+            .collect();
         let visible: Vec<usize> = (0..6).collect();
 
         // A plain click takes one row and moves the anchor.
@@ -15404,7 +15387,10 @@ mod tests {
             queued_row(2, Priority::Normal, None),
         ];
         assert_eq!(next_queued(&rows, 0), Some(1));
-        let mut rows2 = vec![queued_row(0, Priority::Low, None), queued_row(2, Priority::Normal, None)];
+        let mut rows2 = vec![
+            queued_row(0, Priority::Low, None),
+            queued_row(2, Priority::Normal, None),
+        ];
         assert_eq!(next_queued(&rows2, 0), Some(1));
         rows2.remove(1);
         assert_eq!(next_queued(&rows2, 0), Some(0));
@@ -15428,7 +15414,10 @@ mod tests {
     fn short_hash_truncates_on_char_boundaries() {
         // A non-ASCII checksum from disk/JSON must not panic.
         let hash = "a\u{20AC}\u{20AC}\u{20AC}\u{20AC}\u{20AC}\u{20AC}\u{20AC}\u{20AC}".to_string();
-        let d = Download { checksum: Some(hash), ..Default::default() };
+        let d = Download {
+            checksum: Some(hash),
+            ..Default::default()
+        };
         let h = d.checksum.clone().unwrap_or_default();
         let short = short_hash(&h);
         assert_eq!(short.chars().count(), 9);
@@ -15438,15 +15427,32 @@ mod tests {
 
     #[test]
     fn apply_name_template_empty_returns_input() {
-        assert_eq!(apply_name_template("", "movie.mp4", &Category::Video, "https://x.test/a.mp4", 0), "movie.mp4");
-        assert_eq!(apply_name_template("   ", "movie.mp4", &Category::Video, "https://x.test/a.mp4", 0), "movie.mp4");
+        assert_eq!(
+            apply_name_template("", "movie.mp4", &Category::Video, "https://x.test/a.mp4", 0),
+            "movie.mp4"
+        );
+        assert_eq!(
+            apply_name_template(
+                "   ",
+                "movie.mp4",
+                &Category::Video,
+                "https://x.test/a.mp4",
+                0
+            ),
+            "movie.mp4"
+        );
     }
 
     #[test]
     fn apply_name_template_restores_extension() {
-        let out = apply_name_template("{name} - {date}", "movie.mp4", &Category::Video, "https://x.test/a.mp4", 0);
+        let out = apply_name_template(
+            "{name} - {date}",
+            "movie.mp4",
+            &Category::Video,
+            "https://x.test/a.mp4",
+            0,
+        );
         assert!(out.ends_with(".mp4"), "{out}");
         assert!(out.starts_with("movie - "), "{out}");
     }
 }
-

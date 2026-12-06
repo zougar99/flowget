@@ -311,10 +311,7 @@ fn print_answer(answer: &Value) {
             println!("the list is empty");
             return;
         }
-        println!(
-            "{:>4}  {:<10}  {:<8}  NAME",
-            "ID", "STATUS", "SIZE"
-        );
+        println!("{:>4}  {:<10}  {:<8}  NAME", "ID", "STATUS", "SIZE");
         for item in items {
             let id = item.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
             let status = item.get("status").and_then(|v| v.as_str()).unwrap_or("");
@@ -334,7 +331,10 @@ fn print_answer(answer: &Value) {
         println!("{text}");
         return;
     }
-    println!("{}", serde_json::to_string_pretty(answer).unwrap_or_default());
+    println!(
+        "{}",
+        serde_json::to_string_pretty(answer).unwrap_or_default()
+    );
 }
 
 #[cfg(test)]

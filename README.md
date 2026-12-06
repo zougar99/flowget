@@ -106,9 +106,12 @@ transfer window with the map of the pieces, and hover actions on every row.
 
 The window switches between **English, Français, Darija and العربية** (*Preferences → General →
 Language*): the menus, the sidebar, the table headers, the status bar, the toolbar tooltips,
-the main dialogs and their buttons. The long engine messages stay in English (they are also
-the log lines). Arabic is translated, but `egui` draws left-to-right and does not join the
-Arabic letters yet, so **Darija in Latin characters is the comfortable choice** today.
+the main dialogs and their buttons, and the whole *Browser integration* page. The translation
+is still being moved out of the code: some pages (the long Preferences tabs, the Grabber, the
+file-info dialog) are English in every language yet, and the coverage test in `src/i18n.rs`
+guards what is already translated. The long engine messages stay in English (they are also the
+log lines). Arabic is translated, but `egui` draws left-to-right and does not join the Arabic
+letters yet, so **Darija in Latin characters is the comfortable choice** today.
 
 ### Scripts and remote control
 

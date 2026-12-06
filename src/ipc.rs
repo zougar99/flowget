@@ -48,7 +48,10 @@ pub struct IpcRequest {
 
 impl IpcRequest {
     pub fn action(&self) -> &str {
-        self.payload.get("action").and_then(|v| v.as_str()).unwrap_or("")
+        self.payload
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
     }
 
     pub fn str_field(&self, key: &str) -> Option<&str> {
@@ -116,10 +119,8 @@ pub fn start_server(tx: Sender<IpcRequest>) -> std::io::Result<u16> {
 /// Only the connection is tried: the port may be busy while the app answers
 /// slowly, and a second listener must not be opened then.
 pub fn port_is_open(port: u16) -> bool {
-    let address = std::net::SocketAddr::new(
-        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-        port,
-    );
+    let address =
+        std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), port);
     match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
         Ok(stream) => {
             drop(stream);
@@ -206,11 +207,7 @@ pub fn process_is_alive(pid: u32) -> bool {
         const WAIT_TIMEOUT: u32 = 0x102;
         const ERROR_ACCESS_DENIED: u32 = 5;
         unsafe {
-            let handle = OpenProcess(
-                SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-                0,
-                pid,
-            );
+            let handle = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if handle.is_null() {
                 // The process does not exist — or we may not look at it, which
                 // means it is there.
@@ -371,19 +368,37 @@ fn handle_connection(mut stream: TcpStream, tx: Sender<IpcRequest>) {
         return;
     }
     if read as u64 > MAX_COMMAND_BYTES {
-        let _ = writeln!(stream, "{}", json!({ "status": "error", "message": "command too long" }));
+        let _ = writeln!(
+            stream,
+            "{}",
+            json!({ "status": "error", "message": "command too long" })
+        );
         let _ = stream.flush();
         return;
     }
     let Ok(payload) = serde_json::from_str::<Value>(line.trim()) else {
-        let _ = writeln!(stream, "{}", json!({ "status": "error", "message": "bad json" }));
+        let _ = writeln!(
+            stream,
+            "{}",
+            json!({ "status": "error", "message": "bad json" })
+        );
         let _ = stream.flush();
         return;
     };
 
     let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-    if tx.send(IpcRequest { payload, reply: reply_tx }).is_err() {
-        let _ = writeln!(stream, "{}", json!({ "status": "error", "message": "app is closing" }));
+    if tx
+        .send(IpcRequest {
+            payload,
+            reply: reply_tx,
+        })
+        .is_err()
+    {
+        let _ = writeln!(
+            stream,
+            "{}",
+            json!({ "status": "error", "message": "app is closing" })
+        );
         let _ = stream.flush();
         return;
     }

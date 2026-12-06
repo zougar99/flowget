@@ -85,8 +85,7 @@ fn show_now(_title: &str, _message: &str, _path: Option<&PathBuf>) {}
 /// The bytes of a text, in base64, so the script carries no quote.
 #[cfg(target_os = "windows")]
 fn base64(text: &str) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bytes = text.as_bytes();
     let mut out = String::new();
     for chunk in bytes.chunks(3) {

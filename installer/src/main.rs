@@ -47,6 +47,11 @@ struct Setup {
     desktop: bool,
     start_menu: bool,
     launch: bool,
+    /// Start with Windows, in the tray, so the browser bridge is reachable
+    /// without opening the app. The user can say no: an installer that hides
+    /// itself in the startup list without asking is the kind of thing people
+    /// uninstall.
+    autostart: bool,
     uninstall_mode: bool,
     message: String,
     busy: bool,
@@ -70,6 +75,7 @@ impl Setup {
             desktop: true,
             start_menu: true,
             launch: true,
+            autostart: !std::env::args().any(|a| a == "--no-autostart"),
             uninstall_mode,
             message: String::new(),
             busy: false,
@@ -174,12 +180,19 @@ impl Setup {
         )?;
 
         // Start with Windows, hidden in the tray, so the browser bridge is
-        // always reachable.
-        reg_set(
-            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-            "FlowGet",
-            &format!("\"{}\" --minimized", dir.join("flowget.exe").display()),
-        )?;
+        // always reachable -- only when the user kept the box ticked.
+        let run_key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+        if self.autostart {
+            reg_set(
+                run_key,
+                "FlowGet",
+                &format!("\"{}\" --minimized", dir.join("flowget.exe").display()),
+            )?;
+        } else {
+            // A reinstall with the box cleared must remove what an earlier
+            // install wrote: otherwise the choice cannot be undone here.
+            reg_delete_value(run_key, "FlowGet");
+        }
 
         // Firefox also reads the manifest from its own folder.
         if let Ok(appdata) = std::env::var("APPDATA") {
@@ -190,19 +203,14 @@ impl Setup {
                 ff_dir.join(format!("{HOST_NAME}.json")),
             )
             .ok();
-
-            // 4. Update token for the private repo (only if not already there).
-            let data = Path::new(&appdata).join("FlowGet");
-            let token_file = data.join("update-token.txt");
-            if !token_file.exists() {
-                let token = run_output("gh", &["auth", "token"]);
-                let token = token.trim();
-                if !token.is_empty() {
-                    std::fs::create_dir_all(&data).ok();
-                    std::fs::write(&token_file, token).ok();
-                }
-            }
         }
+
+        // 4. Updates. The repository is private today, so the update check
+        //    needs a token -- but the token of the user's GitHub CLI is the
+        //    user's credential, and an installer that quietly copies it into a
+        //    text file is not the way to get one. The app says so in
+        //    Preferences > Updates when the check fails, and the token is
+        //    typed there (or set in FLOWGET_UPDATE_TOKEN).
 
         // 5. Shortcuts.
         if self.desktop || self.start_menu {
@@ -320,13 +328,6 @@ fn run_hidden(program: &str, args: &[&str]) {
     let _ = hidden_command(program, args).output();
 }
 
-fn run_output(program: &str, args: &[&str]) -> String {
-    hidden_command(program, args)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default()
-}
-
 fn reg_add(key: &str, value: &str) -> Result<(), String> {
     let status = hidden_command("reg", &["add", key, "/ve", "/t", "REG_SZ", "/d", value, "/f"]).status();
     match status {
@@ -348,6 +349,12 @@ fn reg_set(key: &str, name: &str, value: &str) -> Result<(), String> {
 
 fn reg_delete(key: &str) {
     let _ = hidden_command("reg", &["delete", key, "/f"]).status();
+}
+
+/// Removes one value, and leaves the key itself alone: the `Run` key belongs
+/// to Windows and to every other program that starts with the session.
+fn reg_delete_value(key: &str, name: &str) {
+    let _ = hidden_command("reg", &["delete", key, "/v", name, "/f"]).status();
 }
 
 fn ps_quote(text: &str) -> String {
@@ -857,6 +864,10 @@ impl eframe::App for Setup {
                     ui.checkbox(&mut self.desktop, "Desktop shortcut");
                     ui.checkbox(&mut self.start_menu, "Start menu shortcut");
                     ui.checkbox(&mut self.launch, "Launch FlowGet when finished");
+                    ui.checkbox(
+                        &mut self.autostart,
+                        "Start FlowGet with Windows (in the tray)",
+                    );
                     ui.add_space(10.0);
                     label(
                         ui,

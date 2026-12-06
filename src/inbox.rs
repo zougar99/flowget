@@ -28,12 +28,7 @@ pub fn new_capture_id() -> String {
 }
 
 /// Writes one entry and returns its id.
-pub fn write_entry(
-    id: &str,
-    url: &str,
-    filename: &str,
-    referrer: &str,
-) -> std::io::Result<String> {
+pub fn write_entry(id: &str, url: &str, filename: &str, referrer: &str) -> std::io::Result<String> {
     write_capture(
         id,
         &json!({
@@ -170,7 +165,9 @@ mod tests {
         assert_eq!(found.1["filename"], "file.zip");
 
         remove_entry(&id);
-        assert!(!pending_entries().iter().any(|(entry_id, _)| entry_id == &id));
+        assert!(!pending_entries()
+            .iter()
+            .any(|(entry_id, _)| entry_id == &id));
     }
 
     #[test]

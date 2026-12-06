@@ -455,6 +455,37 @@ async function captureMediaOfTab(tabId) {
   });
 }
 
+/* ---------------------------------------------------------------- images  */
+
+/**
+ * "Download all images": the visible images of the tab, filtered by the two
+ * settings of the app (`minImageKb`, `imageExts`), sent one by one. The count
+ * of what was taken and what was skipped comes back to the popup.
+ */
+async function captureImagesOfTab(tabId) {
+  if (!tabId) return { ok: false, message: "no tab" };
+  var settings = runtimeNow().settings || {};
+  var answer;
+  try {
+    answer = await chrome.tabs.sendMessage(tabId, { action: "getImages" });
+  } catch (err) {
+    return { ok: false, message: "the page cannot be read (reload it)" };
+  }
+  var picked = FG.pickImages((answer && answer.items) || [], settings);
+  var tab = await new Promise(function (resolve) { chrome.tabs.get(tabId, resolve); });
+  var added = 0;
+  for (var i = 0; i < picked.length; i++) {
+    var result = await captureUrl(picked[i].url, tab, {
+      force: true,
+      isMedia: true,
+      via: "images",
+      filename: picked[i].name
+    });
+    if (result.ok) added++;
+  }
+  return { ok: added > 0, added: added, total: picked.length, message: added + " of " + picked.length + " images sent" };
+}
+
 /* --------------------------------------------------------------- YouTube  */
 
 /**
@@ -565,6 +596,8 @@ chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
         return captureUrl(message.url, sender && sender.tab, { force: true, via: "api", filename: message.filename });
       case "captureMedia":
         return captureMediaOfTab(sender && sender.tab ? sender.tab.id : message.tabId);
+      case "captureImages":
+        return captureImagesOfTab(sender && sender.tab ? sender.tab.id : message.tabId);
       case "captureSelection": {
         var urls = Array.isArray(message.urls) ? message.urls : [];
         var added = 0;

@@ -107,8 +107,9 @@ impl Category {
             // FlowGet Video list: avi mpg mpe mpeg asf wmv mov qt rm mp4 flv m4v webm ogv ogg mkv ts tsv
             // (m3u8 / mpd are added: they are the stream playlists FlowGet downloads.)
             "avi" | "mpg" | "mpe" | "mpeg" | "asf" | "wmv" | "mov" | "qt" | "rm" | "mp4"
-            | "flv" | "m4v" | "webm" | "ogv" | "ogg" | "mkv" | "ts" | "tsv" | "m3u8"
-            | "mpd" => Category::Video,
+            | "flv" | "m4v" | "webm" | "ogv" | "ogg" | "mkv" | "ts" | "tsv" | "m3u8" | "mpd" => {
+                Category::Video
+            }
             // FlowGet Music list: mp3 wav wma mpa ram ra aac aif m4a tsa
             "mp3" | "wav" | "wma" | "mpa" | "ram" | "ra" | "aac" | "aif" | "aiff" | "m4a"
             | "tsa" => Category::Music,
@@ -584,8 +585,7 @@ impl Download {
         if self.status == Status::Complete {
             return Some(0);
         }
-        if self.speed < 1.0 || self.total_bytes == 0 || self.downloaded_bytes >= self.total_bytes
-        {
+        if self.speed < 1.0 || self.total_bytes == 0 || self.downloaded_bytes >= self.total_bytes {
             return None;
         }
         Some(((self.total_bytes - self.downloaded_bytes) as f64 / self.speed).ceil() as u64)
@@ -836,8 +836,7 @@ pub struct BrowserSettings {
 }
 
 /// The default image extensions collected by "Download all images".
-pub const DEFAULT_IMAGE_EXTS: &str =
-    "jpg jpeg png gif webp bmp svg avif tif tiff ico";
+pub const DEFAULT_IMAGE_EXTS: &str = "jpg jpeg png gif webp bmp svg avif tif tiff ico";
 
 /// The file types FlowGet takes over (read out of its own string table).
 /// The fragments of a stream (`ts`, `mts`, `m2ts`) are left out: they are
@@ -1150,10 +1149,7 @@ pub fn default_download_folder() -> String {
 pub fn split_extension(name: &str) -> (String, String) {
     match name.rfind('.') {
         // A dot at the start is not an extension (".gitignore").
-        Some(index) if index > 0 => (
-            name[..index].to_string(),
-            name[index + 1..].to_string(),
-        ),
+        Some(index) if index > 0 => (name[..index].to_string(), name[index + 1..].to_string()),
         _ => (name.to_string(), String::new()),
     }
 }
@@ -1161,7 +1157,9 @@ pub fn split_extension(name: &str) -> (String, String) {
 /// The quality of a file, read out of its name ("1080p", "720p", "HD").
 pub fn quality_of(name: &str) -> String {
     let lowered = name.to_ascii_lowercase();
-    for tag in ["2160p", "1440p", "1080p", "720p", "480p", "360p", "4k", "hd"] {
+    for tag in [
+        "2160p", "1440p", "1080p", "720p", "480p", "360p", "4k", "hd",
+    ] {
         if lowered.contains(tag) {
             return tag.to_string();
         }
@@ -1274,7 +1272,8 @@ fn portable_folder() -> Option<PathBuf> {
 /// The browser starts the native messaging host **without the environment of
 /// the user**, so `APPDATA` cannot be trusted there. The folder is asked from
 /// Windows itself (the known folder of the roaming application data).
-pub fn app_data_dir() -> PathBuf {    #[cfg(target_os = "windows")]
+pub fn app_data_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
     {
         use std::ffi::c_void;
         extern "system" {
@@ -1288,8 +1287,8 @@ pub fn app_data_dir() -> PathBuf {    #[cfg(target_os = "windows")]
         }
         // FOLDERID_RoamingAppData = {62AB5D82-FDC1-4DC3-A9DD-070D1D49DBC3}
         const FOLDERID: [u8; 16] = [
-            0x82, 0x5D, 0xAB, 0x62, 0xC1, 0xFD, 0xC3, 0x4D, 0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0xDB,
-            0xC3,
+            0x82, 0x5D, 0xAB, 0x62, 0xC1, 0xFD, 0xC3, 0x4D, 0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49,
+            0xDB, 0xC3,
         ];
         unsafe {
             let mut out: *mut u16 = std::ptr::null_mut();
@@ -1528,7 +1527,10 @@ pub fn format_eta(seconds: u64) -> String {
 
 pub fn filename_from_url(url: &str) -> String {
     let without_fragment = url.split('#').next().unwrap_or(url);
-    let without_query = without_fragment.split('?').next().unwrap_or(without_fragment);
+    let without_query = without_fragment
+        .split('?')
+        .next()
+        .unwrap_or(without_fragment);
     let after_scheme = without_query
         .split_once("://")
         .map(|(_, rest)| rest)
@@ -1568,7 +1570,10 @@ fn avoid_reserved_name(name: String) -> String {
             let rest: String = chars.collect();
             (prefix == "COM" || prefix == "LPT")
                 && rest.len() == 1
-                && matches!(rest.as_str(), "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+                && matches!(
+                    rest.as_str(),
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+                )
         }
     };
     if reserved {
@@ -1779,7 +1784,8 @@ mod tests {
         // category: the next file of that kind goes there.
         let mut prefs = Prefs::default();
         assert!(prefs.category_folders.is_empty());
-        prefs.category_folders
+        prefs
+            .category_folders
             .insert("Video".to_string(), "C:\\Downloads\\Video".to_string());
         assert_eq!(
             prefs.category_folders.get("Video").map(String::as_str),
@@ -1862,16 +1868,31 @@ mod tests {
 
     #[test]
     fn the_extension_of_a_name_is_split() {
-        assert_eq!(split_extension("movie.mp4"), ("movie".to_string(), "mp4".to_string()));
-        assert_eq!(split_extension("a.b.c.tar.gz"), ("a.b.c.tar".to_string(), "gz".to_string()));
-        assert_eq!(split_extension("noextension"), ("noextension".to_string(), String::new()));
+        assert_eq!(
+            split_extension("movie.mp4"),
+            ("movie".to_string(), "mp4".to_string())
+        );
+        assert_eq!(
+            split_extension("a.b.c.tar.gz"),
+            ("a.b.c.tar".to_string(), "gz".to_string())
+        );
+        assert_eq!(
+            split_extension("noextension"),
+            ("noextension".to_string(), String::new())
+        );
         // A dot at the start is not an extension.
-        assert_eq!(split_extension(".gitignore"), (".gitignore".to_string(), String::new()));
+        assert_eq!(
+            split_extension(".gitignore"),
+            (".gitignore".to_string(), String::new())
+        );
     }
 
     #[test]
     fn the_host_of_an_address_is_read() {
-        assert_eq!(host_of("https://www.youtube.com/watch?v=1"), "www.youtube.com");
+        assert_eq!(
+            host_of("https://www.youtube.com/watch?v=1"),
+            "www.youtube.com"
+        );
         assert_eq!(host_of("http://site.com/a/b?c=1"), "site.com");
         assert_eq!(host_of("site.com"), "site.com");
     }

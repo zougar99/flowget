@@ -111,10 +111,7 @@ fn patch_exe_icon(exe: &Path, sizes: &[u32]) -> Result<(), Box<dyn std::error::E
             let image = image::RgbaImage::from_raw(*size, *size, rgba)
                 .ok_or("the image has the wrong size")?;
             let mut png: Vec<u8> = Vec::new();
-            image.write_to(
-                &mut std::io::Cursor::new(&mut png),
-                image::ImageFormat::Png,
-            )?;
+            image.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
             let id = (index + 1) as u16;
             let ok = UpdateResourceW(
                 handle,
@@ -182,7 +179,8 @@ fn project_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
 /// Writes one PNG.
 fn write_png(path: &Path, size: u32) -> Result<(), Box<dyn std::error::Error>> {
     let rgba = logo_rgba(size);
-    let image = image::RgbaImage::from_raw(size, size, rgba).ok_or("the image has the wrong size")?;
+    let image =
+        image::RgbaImage::from_raw(size, size, rgba).ok_or("the image has the wrong size")?;
     image.save(path)?;
     Ok(())
 }
@@ -193,11 +191,13 @@ fn write_ico(path: &Path, sizes: &[u32]) -> Result<(), Box<dyn std::error::Error
     let mut images: Vec<(u32, Vec<u8>)> = Vec::new();
     for size in sizes {
         let rgba = logo_rgba(*size);
-        let image = image::RgbaImage::from_raw(*size, *size, rgba)
-            .ok_or("the image has the wrong size")?;
+        let image =
+            image::RgbaImage::from_raw(*size, *size, rgba).ok_or("the image has the wrong size")?;
         let mut bytes: Vec<u8> = Vec::new();
-        image
-            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)?;
+        image.write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )?;
         images.push((*size, bytes));
     }
 
