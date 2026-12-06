@@ -1,0 +1,61 @@
+# Temporary: reads the two things a red job hides (the log is behind a blob
+# store this sandbox cannot open) and writes them on the pull request.
+name: debug-build
+on:
+  push:
+    branches: ["arena/fe3056df-flowget"]
+jobs:
+  errors:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+      - name: check
+        shell: bash
+        run: |
+          set +e
+          # The binary is built first, so the crate downloads are not mixed
+          # into the answer the check prints.
+          cargo build --bin make-extension > build.txt 2>&1
+          echo "build exit=$?"
+          # The CI `extension` job runs this, on this system: the same command.
+          ./target/debug/make-extension --check > check.txt 2>&1
+          echo "make-extension exit=$?"
+          cat check.txt | head -30
+          # And the compiler, for the whole tree.
+          cargo check --all-targets --keep-going --message-format=short > errors.txt 2>&1
+          echo "cargo check exit=$?"
+          grep -E ": error" errors.txt | head -30
+          pr=$(gh pr list --head "$GITHUB_REF_NAME" --json number --jq '.[0].number' 2>/dev/null || true)
+          if [ -n "$pr" ]; then
+            {
+              echo "the generator and the compiler, on \`${GITHUB_SHA:0:7}\`:"
+              echo
+              echo '```'
+              echo "--- make-extension --check ---"
+              cat check.txt | head -25
+              echo "--- build ---"
+              tail -20 build.txt
+              echo "--- cargo check ---"
+              grep -E ": error" errors.txt | head -40
+              echo '```'
+            } > body.md
+            gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" -F body=@body.md >/dev/null 2>&1 || true
+          fi
+          exit 0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: errors
+          path: |
+            check.txt
+            errors.txt

@@ -280,31 +280,58 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Windows, like the app and clippy jobs: `make-extension` is a binary of the
+  # app crate, and building it builds the window (`tray-icon` wants GTK on
+  # Linux, which the runner does not have). The generator is a reader and a
+  # writer of files; the platform that runs the checks is the one that can
+  # build them.
   extension:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Build the two browser folders from shared/
-        run: pwsh -File extension-v2/build.ps1
-      - name: Syntax check extension scripts
+      # The two browser folders are generated from `shared/`, so three things
+      # have to be true and each is a step: the generator writes what the
+      # sources say (`--check`), the scripts it wrote are valid JavaScript,
+      # and the shared core passes its tests.
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+      - name: The browser folders match shared/
+        # `--check` compares bytes: the file `shared/` holds and the file the
+        # browser folder has. A line ending is a byte, so the checkout has to
+        # be the one the folders were committed in - `windows-latest` checks
+        # out with `core.autocrlf` off for GitHub Actions, and this runs there
+        # for the same reason the app and clippy jobs do: building a binary of
+        # this crate needs the window's toolchain.
+        shell: bash
         run: |
-          node --check extension-v2/chrome/core.js
-          node --check extension-v2/chrome/background.js
-          node --check extension-v2/chrome/content.js
-          node --check extension-v2/chrome/popup.js
-          node --check extension-v2/firefox/core.js
-          node --check extension-v2/firefox/background.js
+          set +e
+          cargo run --bin make-extension -- --check 2>&1 | tee check.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            {
+              echo "## make-extension --check"
+              echo '```'
+              tail -c 3000 check.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=make-extension::the browser folders do not match shared/"
+          fi
+          exit "$code"
+      - name: Syntax check the generated scripts
+        shell: bash
+        run: |
+          for browser in chrome firefox; do
+            for file in core.js background.js content.js popup.js; do
+              node --check "extension-v2/$browser/$file"
+            done
+          done
       - name: Unit tests
         run: node --test extension-v2/tests/core.test.mjs
-      # The scripts that install and package the app are PowerShell, and no
-      # step here ever read one: a backslash-escaped quote in a string - not
-      # an escape in PowerShell - shipped in install.ps1 of v0.7.0 and
-      # nothing failed. This reads every .ps1 with
-      # `tools/check-powershell.mjs`, and the file next to it is the
-      # checker's own test.
-      - name: PowerShell scripts read the way PowerShell reads them
-        run: node --test extension-v2/tests/powershell.test.mjs

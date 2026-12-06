@@ -285,7 +285,7 @@ fn play_sound(kind: Sound) {
 
 ⚠️ **Licence:** l-aṣwāt dyal Prism MIT, walakin **ma t-copyihomch f l-repo** bla attribution —
 zid `assets/sounds/LICENSE.Prism` wla sṭen 3la chi 7aja b `freesound.org` (CC0). Wla zid
-`assets/sounds/` ghir m3a l-binaries f `package.ps1`.
+`assets/sounds/` mcht m3a l-binaries f `src/bin/release.rs`.
 
 L-`Prefs`: `complete_sound: CompleteSound` (enum 11 valeurs, `#[default] Classic`) w
 `custom_sound: String` (path dyal .wav dyal l-user). F `draw_options_dialog` → page jdida "Sounds"

@@ -1,7 +1,7 @@
 use std::{fs, path::Path};
 
 fn main() {
-    // build-setup.ps1 writes the real payload before building. This only
+    // `cargo run --bin release -- --setup` writes the real payload before building. This only
     // guarantees the file exists so `cargo build` alone still compiles.
     let payload = Path::new("payload.zip");
     if !payload.exists() {
@@ -9,7 +9,7 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=payload.zip");
 
-    // The same for the mark: `build-setup.ps1` copies `assets/flowget.ico`
+    // The same for the mark: `release --setup` copies `assets/flowget.ico`
     // here before the build, so the wizard's own window carries the icon of
     // the app. A `cargo build` alone leaves the file empty and the wizard
     // draws its two letters.

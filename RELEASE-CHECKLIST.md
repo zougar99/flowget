@@ -4,8 +4,8 @@ Use this on a Windows machine with Chrome/Edge and optionally Firefox installed.
 The numbers move: the count below is the one of `main` on 2026-12-05, and
 `grep -rc '#\[test\]' src | awk -F: '{s+=$2} END {print s}'` gives the current one.
 Automated checks in this repo: `cargo fmt --check`, `cargo clippy`, `cargo build`,
-`cargo test` (162 passed), `pwsh -File extension-v2/build.ps1`,
-`node --test extension-v2/tests/core.test.mjs` (8 passed). `release.yml` runs
+`cargo test` (170 passed), `cargo run -q --bin make-extension -- --check`,
+`node --test extension-v2/tests/core.test.mjs` (13 passed). `release.yml` runs
 `cargo test` before it builds, so a tag cannot ship untested code.
 
 ## 1. Build and install
@@ -17,8 +17,11 @@ Automated checks in this repo: `cargo fmt --check`, `cargo clippy`, `cargo build
   ```
 - [ ] Install/register native host + manifests (or run portable exe):
   ```powershell
-  powershell -ExecutionPolicy Bypass -File install.ps1
+  cargo run --release --bin release -- --setup
+  .\FlowGet-Setup.exe
   ```
+  The setup program is the installer; `flowget-host.exe --install` does the same
+  registration without copying anything (a build already in place).
 - [ ] Start app: `%LOCALAPPDATA%\FlowGet\flowget.exe` (or `flowget.exe --portable` to keep runtime data beside the exe).
 - [ ] Reload extension:
   - Chrome/Edge: `chrome://extensions` → Developer mode → Reload unpacked `extension-v2\chrome` (ID must remain `lipnnafdccpiiccngcfnmcadeapcolah`).
@@ -73,11 +76,15 @@ Ports: native IPC `1003`, HTTP API `1004` (both `127.0.0.1`).
 
 ## 5. Packaging / release hygiene
 
-- [ ] `cargo build --release` produces `flowget.exe` and `flowget-host.exe` in `app\target\release`.
-- [ ] `install.ps1` copies binaries, writes/registers manifests, and prints correct extension IDs.
-- [ ] Portable package contains `flowget.exe`, `flowget-host.exe`, and usage notes; running with `--portable` keeps data beside exe.
-- [ ] Extension zips/folders for Chrome and Firefox are versioned `1.3.0` and scripts are in sync.
-- [ ] Update changelog/release notes and tag.
+- [ ] `cargo build --release` produces `flowget.exe` and `flowget-host.exe` in `target\release`.
+- [ ] `flowget-host.exe --install` writes the two manifests next to the host, the three registry
+      keys, the `Run` entry and the two shortcuts, and prints the extension id it registered.
+- [ ] Portable package contains `flowget.exe`, `flowget-host.exe`, `extension/`, `README.txt` and
+      `version.txt`; running with `--portable` keeps data beside the exe.
+- [ ] `cargo run -q --bin make-extension -- --check` says `chrome/ and firefox/ match shared/`.
+- [ ] `src/whats_new.rs` has a sheet for the version, and `cargo run -q --bin bump -- <version> --check`
+      says what is missing.
+- [ ] Update the release notes and tag.
 
 ## 6. Remaining roadmap (prioritized — completed items moved out)
 

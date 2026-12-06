@@ -28,6 +28,7 @@ pub mod ipc;
 pub mod logo;
 pub mod native_host;
 pub mod power;
+pub mod setup;
 pub mod sound;
 pub mod thumbs;
 pub mod toast;
