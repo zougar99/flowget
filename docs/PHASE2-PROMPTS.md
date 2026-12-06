@@ -16,23 +16,32 @@
 
 Bla had l-3 qararat, l-agent ma ymkench ybda: l-architecture kat-bd9 3lihom.
 
-### 0.1 Frontend — `egui` m-naddem, wla `Tauri 2 + React`?
+### 0.1 Frontend — `egui` wla `Tauri 2 + React`? **tbdel l-qarar b l-evidence**
 
-| | Egui m-naddem | Tauri 2 + React |
+> **Had l-qism tbdel f 2026-12-05 mn be3d l-audit (`docs/audit/PHASE1-AUDIT-2026.md` §5).**
+> L-qarar l-qdim kan "egui", w kan mabni 3la fikra belli l-boundary khass tkteb mn l-lowl.
+> L-audit byen: Prism 3ndha **111 `#[tauri::command]`** f `app/src-tauri/src/commands.rs`
+> — l-application layer **déjà mktouba w mba9ya f Tauri**. Ila nakhdo Prism Backend w nkhelliw
+> egui, ghadi n3awdo nktebbo 111 command f transport jdid: hiya nafs l-khedma li l-qarar l-qdim
+> kan kay-akhrha.
+
+| | Egui m-naddem | React + Tauri 2 |
 |---|---|---|
-| Ch7al dyal l-khedma | **9alam: t9sem `app.rs`**, bla runtime jdid | 15 791 satr dyal UI m3awdin + lugha jdida |
-| L-'exe' | ~11 MB, bla WebView | + WebView2, 2–6 MB shell |
+| L-application layer déjà mktouba | la — `app.rs` kay3ayet 3la `engine::` dirokt | **yeh — 111 command** |
+| L-khedma 7ta l-awwal screen | 15 791 satr + portage | 20 031 satr dyal TS (l-Rust déjà kayn) |
+| L-'exe' / RAM | ~11 MB, bla WebView | + WebView2 |
 | L-bidaya | fouq l-fouq | WebView cold start |
-| L-7wayj l-Windows | déjà: tray, Power, sounds, single-instance | ghadi t3awd tksbhom |
-| L-'design ceiling' | mzyan walakin mrssoum b l-yedd | a3la bzzaf (CSS, virtual list) |
-| L-testing dyal l-UI | d3if | 9wi |
-| L-khatar 3la l-engine | walou | walou |
+| L-Windows integration | déjà: tray, installer, sounds | Prism 3ndha: `tray.rs`, `windows.rs` |
+| Accessibility / RTL | d3if | browser-grade |
+| L-testing | draw-code | component tests + 111 command kay-testaw wa7dhom |
+| Rollback | — | Prism's app kaybqa copy 7ta l-UI dyalna t3di nafs sh-screens |
 
-**L-wasf:** **egui, m-naddem, daba.** W hada machi 7ukm da2im: l-khedma l-mohimma hiya **l-boundary**
-(`flowget-api` + commands/events), w hiya **nafs l-khedma** wach bqiti f egui wla dert Tauri.
-Mnin l-boundary tkoun kbira w mst9ra, Tauri ywlli **swap dyal 2–3 semaines**, machi project.
-W f lowla: `app.rs` fih 504 nda2 `egui::` w 15 791 satr; had l-3adad ma kaytbddlch b framework,
-kaytbddel b l-t9sim. Ila bdit b Tauri, ghadi t9sem 15k satr **w** t3awd tktebhom.
+**L-wasf (mgheller): React + Tauri 2**, 3la l-'application layer' dyal Prism, m3a `PendingApproval`
+dyal FlowGet, l-API token, l-CLI flags, l-extension generator w l-installer. L-'evidence' hiya
+`commands.rs` machi l-dhawq. **Ma3na**: l-POC f phase 5 kaybni **5 screens l-mohimmin**
+(Downloads, Pending Approval, Details, Settings, Logs) w kay-qess startup, idle RAM, w
+time-to-first-progress 3la `flowget.exe` l-qdim. Ila l-3adad ktar mn 2× — l-qarar kaynqleb w
+kaytketteb `flowget-api` wrapper. L-table dyal l-qiyas hiya l-deliverable.
 
 ### 0.2 Backend — hybrid, Prism-heavy, wla FlowGet + afkar?
 
@@ -338,5 +347,6 @@ kaytnaqel **b test** machi b copy.
 | **B (b l-tafsil)** | kol 3 qarar, w ana njawb 3lih kifach kayqsi 3la l-code | +1 nhar |
 | **C (ghir l-1)** | l-frontend: bghit moqarana m9addma? l-agent kaydir POC dyal 3 screens f Tauri | +3-4 nhar |
 
-**L-wasf dyal:** **A** 3la 0.1 (egui + boundary), 0.2 (hybrid b l-gât), 0.3 (autonomie b checkpoints).
-Hada huwa l-aqrab l l-audit w l-l-code l-7aqiqi. Ila bghit chi 7aja mn B wla C, goulha w n3awdlha.
+**L-wasf dyal:** l-qararat t-akhdo (2026-12-05): backend **Prism**, frontend **React + Tauri 2**
+(b l-POC dyal §0.1), execution **autonomie b checkpoints**. §1–§6 kaybqaw s7a7 3la l-layout —
+ghir b l-m3na: l-crates dyal FlowGet kayd5lo **f nafs workspace dyal Prism**, machi f tree jdid.
