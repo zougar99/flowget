@@ -1,9 +1,9 @@
 mod theme;
 
 use theme::{
-    accent, accent_soft_color, accent_text_color, amber, dark_mode, describe_ago, domain_of, green,
-    muted_color, paint_accent_gradient, red, save_png, short_bytes, text_color, BG, BORDER,
-    DARK_MODE, GRID, MENU_BG, MUTED, SIDEBAR, TEXT, WHITE,
+    accent, accent_soft_color, accent_text_color, amber, category_color, dark_mode, describe_ago,
+    domain_of, green, muted_color, paint_accent_gradient, red, save_png, short_bytes, text_color,
+    BG, BORDER, DARK_MODE, GRID, MENU_BG, MUTED, SIDEBAR, TEXT, WHITE,
 };
 
 use crate::design;
@@ -1541,7 +1541,7 @@ impl FlowGetApp {
             announced: std::collections::HashSet::new(),
             logo: cc.egui_ctx.load_texture(
                 "flowget-logo",
-                crate::logo::logo_color_image(64),
+                logo_image(64),
                 egui::TextureOptions::LINEAR,
             ),
             thumbs: crate::thumbs::Thumbnails::new(cc.egui_ctx.clone()),
@@ -7074,7 +7074,7 @@ impl FlowGetApp {
                         category.label(),
                         count,
                         self.filter == filter,
-                        Some(category.color()),
+                        Some(category_color(category)),
                         self.prefs.theme,
                     ) {
                         chosen = Some(filter);
@@ -13583,6 +13583,16 @@ fn kind_mark(category: Category) -> &'static str {
     }
 }
 
+/// The mark of the app as an image for the window.
+///
+/// `logo` draws bytes; `egui` owns the picture type. The wrapper is here, in
+/// the crate that has a window, so a build without one (the tests of the
+/// engine, the setup program) never pulls `egui` in through the logo.
+fn logo_image(size: u32) -> egui::ColorImage {
+    let rgba = crate::logo::logo_rgba(size);
+    egui::ColorImage::from_rgba_unmultiplied([size as usize, size as usize], &rgba)
+}
+
 /// The last `count` lines of the browser log, oldest first.
 ///
 /// The file is small (the host rotates it at 64 KB) and read only while the
@@ -13894,7 +13904,7 @@ fn paint_file_icon(
     filename: &str,
     _size: f32,
 ) {
-    let color = category.color();
+    let color = category_color(category);
     painter.rect_filled(rect, 5.0, soft_tint(color, 0.14));
     let ext = extension_of(filename).to_uppercase();
     let label = if ext.is_empty() {

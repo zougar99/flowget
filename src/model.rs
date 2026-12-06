@@ -106,14 +106,22 @@ impl Category {
         }
     }
 
-    pub fn color(self) -> eframe::egui::Color32 {
+    /// The colour of the category, as plain bytes (`R, G, B`).
+    ///
+    /// The domain does not know about a window toolkit: `Color32` is a type of
+    /// `egui`, and a model that names it can never be built into a crate that
+    /// has no UI (a command-line tool, a server, the test suite of the engine).
+    /// The UI turns these three bytes into its own colour (see
+    /// `theme::category_color`), so the palette stays in one place and the
+    /// domain stays free of `eframe`.
+    pub fn rgb(self) -> [u8; 3] {
         match self {
-            Category::Video => eframe::egui::Color32::from_rgb(0x5B, 0x6C, 0xD6),
-            Category::Music => eframe::egui::Color32::from_rgb(0x0E, 0x9A, 0x8A),
-            Category::Documents => eframe::egui::Color32::from_rgb(0xE0, 0x7A, 0x1B),
-            Category::Programs => eframe::egui::Color32::from_rgb(0x7A, 0x57, 0xC2),
-            Category::Compressed => eframe::egui::Color32::from_rgb(0x8A, 0x6D, 0x3B),
-            Category::Other => eframe::egui::Color32::from_rgb(0x64, 0x74, 0x8B),
+            Category::Video => [0x5B, 0x6C, 0xD6],
+            Category::Music => [0x0E, 0x9A, 0x8A],
+            Category::Documents => [0xE0, 0x7A, 0x1B],
+            Category::Programs => [0x7A, 0x57, 0xC2],
+            Category::Compressed => [0x8A, 0x6D, 0x3B],
+            Category::Other => [0x64, 0x74, 0x8B],
         }
     }
 
