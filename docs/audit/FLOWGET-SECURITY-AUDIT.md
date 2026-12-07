@@ -252,7 +252,7 @@ which `start` will begin without a second question; and a user who turns it
 **Two settings that look like security controls and control nothing** is worse
 than their absence: the user believes a protection is on.
 
-**Fix (with the token, phase C):** `initial_status(source, &settings)` becomes
+**Fix (phase D, alongside the settings merge):** `initial_status(source, &settings)` becomes
 the single policy function —
 
 | `require_approval` | manual | browser | scheduler/CLI/API |
@@ -263,8 +263,8 @@ the single policy function —
 Browser sources **never** auto-queue, at any setting — that is D1 and the
 brief's invariant 4.
 
-**Tests:** `require_approval_on_parks_a_manual_url`, `require_approval_off_still
-_parks_a_capture`, `the_switch_changes_the_policy`.
+**Tests:** `require_approval_on_parks_a_manual_url`,
+`require_approval_off_still_parks_a_capture`, `the_switch_changes_the_policy`.
 
 ---
 
