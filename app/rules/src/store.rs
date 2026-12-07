@@ -156,13 +156,15 @@ impl Store {
         if total > 0 {
             row.size = total;
         }
-        row.speed = speed;
+        // The engine measures bytes per second as a float; the row keeps whole
+        // bytes so the UI never renders "3.2170000000001 MB/s".
+        row.speed = speed.max(0.0).round() as u64;
         if error.is_some() {
             row.error = error;
         }
         if matches!(next, Status::Completed | Status::Failed | Status::Cancelled) {
             row.finished_at = Some(now_ms());
-            row.speed = 0.0;
+            row.speed = 0;
         }
     }
 
