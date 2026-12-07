@@ -306,14 +306,16 @@ jobs:
             # `file:line: error[E0308]: ...` and a filter that expects a space
             # before "error" matched nothing, which is how this step posted an
             # empty comment twice. The tail of the log is taken whole.
+            # The log goes in as a quoted block, not a fenced one. A fenced
+            # block was pasted and arrived empty twice: the compiler's output
+            # on this runner carries a character the fence does not survive.
+            # An indented block has no delimiter to lose.
             {
               echo "### the shell does not compile"
               echo
               echo "**the log is $(wc -c < shell.log) bytes**"
               echo
-              echo "```"
-              head -c 14000 shell.log
-              echo "```"
+              sed -e 's/^/    /' shell.log | head -c 12000
             } > ../shell-comment.md
             cat ../shell-comment.md
             pr=$(gh pr list --head "$GITHUB_REF_NAME" --state open --json number --jq ".[0].number")
