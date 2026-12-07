@@ -96,6 +96,7 @@ pub fn safe_name(name: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct DownloadService;
 
 impl Default for DownloadService {

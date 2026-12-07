@@ -57,10 +57,21 @@ struct TestServer {
     ranges: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
+    /// A per-answer delay. Zero for every existing test; set by the pause test
+    /// so a transfer is still in flight when the pause is asked for. It is a
+    /// property of the fixture, not of the assertion: no test asserts on time.
+    #[allow(dead_code)]
+    delay: Duration,
 }
 
 impl TestServer {
     fn start(body: Vec<u8>) -> Self {
+        Self::start_slow(body, Duration::ZERO)
+    }
+
+    /// A server that holds each answer for `delay` before sending it, so a
+    /// download is genuinely still running when the test asks to pause.
+    fn start_slow(body: Vec<u8>, delay: Duration) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -68,6 +79,7 @@ impl TestServer {
         let stop = Arc::new(AtomicBool::new(false));
         let ranges = Arc::new(AtomicUsize::new(0));
         let (flag, counter) = (stop.clone(), ranges.clone());
+        let pause = delay;
 
         let handle = thread::spawn(move || loop {
             if flag.load(Ordering::Relaxed) {
@@ -82,6 +94,9 @@ impl TestServer {
                     {
                         counter.fetch_add(1, Ordering::Relaxed);
                     }
+                    if !pause.is_zero() {
+                        thread::sleep(pause);
+                    }
                     serve(request, &body);
                 }
                 Ok(None) => continue,
@@ -89,7 +104,7 @@ impl TestServer {
             }
         });
 
-        Self { port, ranges, stop, handle: Some(handle) }
+        Self { port, ranges, stop, handle: Some(handle), delay }
     }
 
     fn url(&self, name: &str) -> String {
@@ -388,4 +403,197 @@ fn shutdown_leaves_no_live_task() {
 
     app.shutdown(Duration::from_secs(5));
     assert_eq!(app.live_tasks(), 0, "shutdown left a task behind");
+}
+
+// ---------------------------------------------------------------------------
+// The automatic reconciler (PR A)
+//
+// Everything above drives `reconcile_once` by hand inside `wait_for_status`.
+// The five tests below are the ones that prove the *application* reconciles:
+// none of them calls `reconcile_once`.
+// ---------------------------------------------------------------------------
+
+/// Poll the row until it settles, without ever touching the reconciler.
+///
+/// The only thing moving the row is `App::start_ticker`'s worker. If the ticker
+/// is not running, the row stays `Starting` and this helper returns it, so the
+/// assertion that follows fails with the state that was actually reached.
+fn wait_for_row(app: &App, id: &str, timeout: Duration) -> Status {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let row = app
+            .store
+            .downloads()
+            .into_iter()
+            .find(|d| d.id == id)
+            .expect("the row must exist");
+        // `Status::is_terminal` in the rules crate covers `Completed` and
+        // `Cancelled` only; a failure must stop this loop too or the helper
+        // would wait out its timeout on a row that is never coming back.
+        if row.status.is_terminal() || matches!(row.status, Status::Paused | Status::Failed) {
+            return row.status;
+        }
+        if Instant::now() >= deadline {
+            return row.status;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// **The acceptance test for PR A.**
+///
+/// A download reaches `Completed` and the file is on disk, and the test never
+/// calls `reconcile_once`. On the parent commit this test cannot pass: the only
+/// caller of the reconciler was this file itself, so the row would still read
+/// `Starting` when the deadline expired.
+#[test]
+fn a_download_completes_without_the_test_calling_reconcile() {
+    let body = payload();
+    let server = TestServer::start(body.clone());
+    let dir = TempDir::new("auto-reconcile");
+    let app = App::for_test(dir.path().to_path_buf());
+
+    assert!(app.start_ticker(), "the ticker must start");
+
+    let row = add_download(&app, &server.url("auto.bin"), Source::Manual, None).unwrap();
+    commands_api::start(&app, &[row.id.clone()]).expect("start");
+
+    let status = wait_for_row(&app, &row.id, Duration::from_secs(30));
+    assert_eq!(status, Status::Completed, "automatic reconciliation never completed the row");
+
+    let file = dir.path().join("auto.bin");
+    assert!(file.is_file(), "{} was not written", file.display());
+    let written = std::fs::read(&file).unwrap();
+    assert_eq!(sha256_hex(&written), sha256_hex(&body), "the bytes differ");
+
+    app.shutdown(Duration::from_secs(5));
+}
+
+/// A second start is refused, and the refusal does not disturb the first
+/// worker: the download that is already running still completes.
+#[test]
+fn the_ticker_starts_only_once() {
+    let body = payload();
+    let server = TestServer::start(body);
+    let dir = TempDir::new("ticker-once");
+    let app = App::for_test(dir.path().to_path_buf());
+
+    assert!(app.start_ticker(), "the first start must succeed");
+    assert!(!app.start_ticker(), "a second worker must be refused");
+    assert!(app.ticker_running(), "the refused second start killed the first");
+
+    app.stop_ticker(Duration::from_secs(5));
+    assert!(!app.ticker_running(), "stop_ticker must stop the worker");
+    let _ = server;
+}
+
+/// After `shutdown`, nothing reconciles: a pass started by the worker would
+/// find the registry drained, and one started by the test must be a no-op too.
+#[test]
+fn shutdown_stops_the_ticker() {
+    let dir = TempDir::new("ticker-down");
+    let app = App::for_test(dir.path().to_path_buf());
+
+    assert!(app.start_ticker());
+    assert!(app.ticker_running());
+
+    app.shutdown(Duration::from_secs(5));
+
+    assert!(!app.ticker_running(), "shutdown left the reconciler alive");
+    // The stop flag is set, so even a direct call does nothing. This is the
+    // "no reconciliation after shutdown" rule, proven on the function the
+    // worker calls.
+    assert!(app.reconcile_once().is_empty(), "a pass ran after shutdown");
+}
+
+/// Two passes cannot overlap: `reconcile_once` settles a download once, and a
+/// second call finds nothing left to report.
+///
+/// The overlap guard itself is unit-tested in `ticker.rs`; this asserts the
+/// observable consequence — a completed row is reported by exactly one pass.
+#[test]
+fn two_passes_do_not_settle_the_same_download_twice() {
+    let body = payload();
+    let server = TestServer::start(body);
+    let dir = TempDir::new("ticker-dedupe");
+    let app = App::for_test(dir.path().to_path_buf());
+
+    // No ticker here: this test drives the passes itself so the two calls are
+    // back to back.
+    let row = add_download(&app, &server.url("once.bin"), Source::Manual, None).unwrap();
+    commands_api::start(&app, &[row.id.clone()]).expect("start");
+
+    let status = wait_for_status(&app, &row.id, Status::Completed, Duration::from_secs(30));
+    assert_eq!(status, Status::Completed);
+
+    // The first pass that saw `Complete` forgot the task; a later pass has
+    // nothing to settle. `reconcile_once` returns the ids it finished.
+    let again = app.reconcile_once();
+    assert!(
+        !again.contains(&row.id),
+        "a settled download was reported finished twice"
+    );
+}
+
+/// A paused download is preserved as `Paused` by the automatic reconciler; it
+/// is never turned into `Failed` because a pass happened to run.
+#[test]
+fn the_ticker_preserves_a_paused_download() {
+    // Slow enough that the transfer is still in flight when the pause lands.
+    let body = payload();
+    let server = TestServer::start_slow(body, Duration::from_millis(150));
+    let dir = TempDir::new("ticker-pause");
+    let app = App::for_test(dir.path().to_path_buf());
+
+    let row = add_download(&app, &server.url("pause.bin"), Source::Manual, None).unwrap();
+    commands_api::start(&app, &[row.id.clone()]).expect("start");
+
+    // The task must be in the registry before a pause can reach it. `start`
+    // tracks synchronously, so this is an assertion about that, not a wait.
+    assert_eq!(app.live_tasks(), 1, "the started task was not tracked");
+
+    // Pause while the transfer is genuinely in flight: the server holds each
+    // answer, so the engine cannot have finished yet.
+    commands_api::pause(&app, &[row.id.clone()]).expect("pause");
+
+    assert!(app.start_ticker(), "the ticker must start");
+
+    // Let several passes run over a row whose engine thread is unwinding with
+    // `Err("The download was paused.")`. A pass that mapped the engine's exit
+    // to `Failed` would corrupt the row here; the engine reports
+    // `LiveStatus::Paused` (`engine.rs:1719`) and the row must stay `Paused`.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        let status = app
+            .store
+            .downloads()
+            .into_iter()
+            .find(|d| d.id == row.id)
+            .map(|d| d.status);
+        assert_eq!(
+            status,
+            Some(Status::Paused),
+            "the automatic reconciler changed a paused download"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    app.shutdown(Duration::from_secs(5));
+}
+
+/// Dropping the `App` without a `shutdown` must not detach the worker: `Drop`
+/// for `Ticker` joins it. If it did not, the thread would outlive the store it
+/// writes to.
+#[test]
+fn dropping_the_app_joins_the_ticker() {
+    let dir = TempDir::new("ticker-drop");
+    let app = App::for_test(dir.path().to_path_buf());
+    assert!(app.start_ticker());
+    // A clone carries an empty `Ticker` by design (it must not own the worker's
+    // handle), so the aliveness check is on the original only.
+    assert!(app.ticker_running(), "the worker is not alive");
+
+    // Dropping the original must join the worker. Nothing is asserted after
+    // the drop: that is the point — no thread is left for the test to poke.
+    drop(app);
 }

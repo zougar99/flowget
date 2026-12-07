@@ -7,12 +7,14 @@
 pub mod commands;
 pub mod commands_api;
 pub mod service;
+pub mod ticker;
 pub mod tray;
 
 use flowget_engine::engine::TaskRuntime;
 use flowget_rules::store::Store;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -38,10 +40,21 @@ pub struct Task {
 pub struct App {
     pub store: Arc<Store>,
     pub service: crate::service::DownloadService,
-    tasks: Mutex<HashMap<String, Task>>,
+    /// Shared with every clone, so a worker thread and the commands see the
+    /// same registry.
+    tasks: Arc<Mutex<HashMap<String, Task>>>,
     /// Set when the shell runs a build that must not download (the design
     /// preview, a test of the window). Never true in a shipped build.
     engine_enabled: bool,
+    /// The background reconciler. Only the managed instance starts and stops
+    /// it; a clone made for a worker thread carries an unused, empty one (see
+    /// `Clone` below), which is what keeps the handle out of the thread's own
+    /// reference graph.
+    ticker: Mutex<crate::ticker::Ticker>,
+    /// `true` while `shutdown` is running: a pass that starts after this is
+    /// set may read a registry that is being drained, and there is no reason
+    /// for it to.
+    stopping: Arc<AtomicBool>,
 }
 
 impl App {
@@ -51,8 +64,10 @@ impl App {
             // fixture, asked for by name.
             store: Arc::new(Store::empty()),
             service: crate::service::DownloadService::new(),
-            tasks: Mutex::new(HashMap::new()),
+            tasks: Arc::new(Mutex::new(HashMap::new())),
             engine_enabled: true,
+            ticker: Mutex::new(crate::ticker::Ticker::new()),
+            stopping: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -67,8 +82,10 @@ impl App {
         Self {
             store: Arc::new(Store::empty().with_save_dir(dir)),
             service: crate::service::DownloadService::new(),
-            tasks: Mutex::new(HashMap::new()),
+            tasks: Arc::new(Mutex::new(HashMap::new())),
             engine_enabled: true,
+            ticker: Mutex::new(crate::ticker::Ticker::new()),
+            stopping: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -108,6 +125,14 @@ impl App {
     pub fn reconcile_once(&self) -> Vec<String> {
         use flowget_engine::engine::LiveStatus;
         use flowget_rules::model::Status;
+
+        // A pass that begins while the window is closing reads a registry that
+        // `shutdown` is draining. It would find nothing and do nothing, but it
+        // can hold the tasks lock while `shutdown` wants it, so it does not
+        // start at all.
+        if self.stopping.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
 
         let live: Vec<(String, Arc<TaskRuntime>)> = match self.tasks.lock() {
             Ok(map) => map.iter().map(|(k, v)| (k.clone(), v.runtime.clone())).collect(),
@@ -171,9 +196,56 @@ impl App {
         finished
     }
 
+    /// Start the background reconciler. Idempotent: `false` means one was
+    /// already alive, and the caller must not start another.
+    ///
+    /// This is the call that was missing: `reconcile_once` had no caller in
+    /// the application, so a started download never left `Starting`.
+    pub fn start_ticker(&self) -> bool {
+        let Ok(mut ticker) = self.ticker.lock() else {
+            return false;
+        };
+        // The clone carries an empty ticker so a worker cannot own its own
+        // handle; the worker reads the shared fields, which is all it needs.
+        ticker.start(self.clone())
+    }
+
+    /// Is the background reconciler alive?
+    pub fn ticker_running(&self) -> bool {
+        self.ticker
+            .lock()
+            .map(|t| t.is_running())
+            .unwrap_or(false)
+    }
+
+    /// Stop the background reconciler and wait for it. `true` when it is gone.
+    ///
+    /// Idempotent; safe to call when nothing was started (a test, a build with
+    /// the engine off).
+    pub fn stop_ticker(&self, timeout: Duration) -> bool {
+        self.ticker
+            .lock()
+            .map(|mut t| t.stop(timeout))
+            .unwrap_or(false)
+    }
+
     /// Cancel every task and wait for its thread, with a deadline. Called when
     /// the window closes.
     pub fn shutdown(&self, timeout: Duration) {
+        // 1. No new pass may begin. Setting this before the ticker is stopped
+        //    is what makes "no reconciliation after shutdown" true even if the
+        //    worker is mid-sleep when it is set.
+        self.stopping.store(true, Ordering::SeqCst);
+
+        // 2. Stop the observer before draining what it observes, or it would
+        //    read a half-drained registry and write `Failed` over rows whose
+        //    tasks were merely cancelled by this function. The ticker gets the
+        //    smaller half of the budget; the threads get the rest.
+        let ticker_budget = timeout.min(Duration::from_secs(2));
+        if !self.stop_ticker(ticker_budget) {
+            eprintln!("flowget: the ticker did not stop within {ticker_budget:?}");
+        }
+
         let taken: Vec<(String, Task)> = match self.tasks.lock() {
             Ok(mut map) => map.drain().collect(),
             Err(_) => return,
@@ -206,6 +278,27 @@ impl Default for App {
     }
 }
 
+/// A clone shares the store, the registry and the stop flag, and does **not**
+/// carry the worker's handle.
+///
+/// That last part is load-bearing: the worker thread holds an `App`, and if a
+/// clone carried the `JoinHandle` of the worker itself the thread would own a
+/// handle to itself — a reference cycle that `stop()` could never break. The
+/// clone therefore gets a fresh, empty `Ticker`; only the managed instance can
+/// start or stop a worker.
+impl Clone for App {
+    fn clone(&self) -> Self {
+        Self {
+            store: self.store.clone(),
+            service: self.service.clone(),
+            tasks: self.tasks.clone(),
+            engine_enabled: self.engine_enabled,
+            ticker: Mutex::new(crate::ticker::Ticker::new()),
+            stopping: self.stopping.clone(),
+        }
+    }
+}
+
 /// The public entry point of the shell. `tauri::Builder` is built here and not
 /// in `main`, so a test can call `builder()` and inspect the command table
 /// without starting a window.
@@ -218,6 +311,20 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
         .manage(app)
         .setup(|app| {
             tray::install(app.handle())?;
+
+            // The reconciler runs from here on: this is the `setup()` the
+            // review found empty, and the reason a started download used to
+            // stay `Starting` for ever. Exactly one worker is started; a
+            // second `setup` (a re-opened window in a future build) is
+            // refused and logged rather than starting a second reader.
+            {
+                use tauri::Manager;
+                if let Some(state) = app.try_state::<App>() {
+                    if !state.start_ticker() {
+                        eprintln!("flowget: the reconciler is already running");
+                    }
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
