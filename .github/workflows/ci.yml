@@ -17,6 +17,10 @@ on:
   push:
     branches: ["**"]
   pull_request:
+  # Re-running the workflow by hand: the job log lives in a blob store some
+  # sandboxes cannot read, so an operator may need a fresh run whose pull
+  # request comments and step summaries say why it went red.
+  workflow_dispatch:
 
 jobs:
   app:
@@ -359,12 +363,41 @@ jobs:
         id: e2e
         working-directory: app/src-tauri
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # `set -o pipefail` matters: without it the pipeline exits with tee's
           # status and this step is green while the test is red. That bug shipped
           # once in this very workflow and hid a failing test for a whole run.
-          set -euo pipefail
-          cargo test --test download_e2e --test app_path -- --nocapture 2>&1 | tee e2e.log
+          set -uo pipefail
+          cargo test --lib --test download_e2e --test app_path -- --nocapture 2>&1 | tee e2e.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            # The job log lives in a blob store the agent sandbox cannot read.
+            # The pull request is the readable channel; the same lesson the
+            # compile step above learned. Indented, not fenced, and colour
+            # stripped: a fenced block arrived empty once in this workflow.
+            {
+              echo "### the e2e step is red"
+              echo
+              echo "**the log is $(wc -c < e2e.log) bytes**"
+              echo
+              sed -e 's/\x1b\[[0-9;]*m//g' e2e.log \
+                | grep -E '^(test |test result|failures:|---- )|panicked|assertion|thread .* panicked' \
+                | tail -n 80 \
+                | sed -e 's/^/    /'
+              echo
+              echo "last 30 lines, unfiltered:"
+              echo
+              tail -n 30 e2e.log | sed -e 's/\x1b\[[0-9;]*m//g' -e 's/^/    /'
+            } > ../e2e-comment.md
+            cat ../e2e-comment.md
+            pr=$(gh pr list --head "$GITHUB_REF_NAME" --state open --json number --jq ".[0].number")
+            if [ -n "$pr" ]; then
+              gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body-file ../e2e-comment.md || true
+            fi
+            exit "$code"
+          fi
           # A negative control, so "the step is green" cannot mean "nothing
           # ran". This asserts the log contains the four test names that must
           # have executed; a build that silently skipped them fails here.
@@ -415,6 +448,18 @@ jobs:
               sed -e 's/\x1b\[[0-9;]*m//g' app/src-tauri/e2e.log \
                 | sed -n '/^failures:/,$p' | head -40
               echo '```'
+              echo
+            fi
+            # The diagnostic the code itself prints, and the assertion text:
+            # `panic!` output goes to stderr before the `failures:` block, so
+            # the selector above never shows it. Both are selected by name.
+            if grep -qE "flowget-ticker:|panicked at" app/src-tauri/e2e.log 2>/dev/null; then
+              echo "**the worker's own log, and the panic that names the state:**"
+              echo
+              sed -e 's/\x1b\[[0-9;]*m//g' app/src-tauri/e2e.log \
+                | grep -E "flowget-ticker:|panicked at|assertion|left: |right: " \
+                | head -40 \
+                | sed -e 's/^/    /'
               echo
             fi
             echo "Run: \`${{ github.run_id }}\`"

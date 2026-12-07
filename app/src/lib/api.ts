@@ -1,9 +1,9 @@
 // The bridge to the Rust side. Inside Tauri the calls go through `invoke`
 // (commands.rs); in the browser — the preview, a design review — an in-memory
-// backend answers the same commands with the same shapes, so every screen can
-// be looked at before the shell exists. No screen knows which one it is on.
+// backend answers the same commands only in development and tests. Production
+// without Tauri fails closed instead of silently displaying simulated data.
 import type { Bootstrap, CoreEvent, Download, Settings } from "./types";
-import { DemoBackend } from "./demo";
+import type { DemoBackend } from "./demo";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -20,6 +20,10 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
       const core = await import("@tauri-apps/api/core");
       invokeImpl = core.invoke as Invoke;
     } else {
+      if (import.meta.env.PROD) {
+        throw new Error("FlowGet backend unavailable: open the desktop application.");
+      }
+      const { DemoBackend } = await import("./demo");
       demo = new DemoBackend((e) => listeners.forEach((l) => l(e)));
       // `invoke` is a class method: taking it off the instance loses `this`, and
       // the first command then throws "reading 'downloads' of undefined".

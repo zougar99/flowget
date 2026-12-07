@@ -68,6 +68,15 @@ function Shell() {
     );
   }
 
+  if (state.error) {
+    return (
+      <div role="alert" style={{ padding: "var(--spacing-200)", color: "var(--text-primary)" }}>
+        <h1>Unable to connect to FlowGet</h1>
+        <p>{state.error}</p>
+      </div>
+    );
+  }
+
   const meta = TITLES[state.view.kind] ?? { title: "FlowGet", sub: "" };
   const selected = state.selected;
   const stats = state.stats;

@@ -141,17 +141,21 @@ impl Store {
         total: u64,
         speed: f64,
         error: Option<String>,
-    ) {
+    ) -> bool {
         let mut g = self.inner.lock().expect("store");
         let Some(row) = g.downloads.iter_mut().find(|d| d.id == id) else {
-            return;
+            return false;
         };
-        if row.status == Status::PendingApproval {
-            return;
+        // Reject the entire update, not only the status, when it would violate
+        // the state machine. In particular, a stale snapshot must not attach
+        // an error or a completion timestamp to a paused or cancelled row.
+        if row.status == Status::PendingApproval
+            || (row.status != next && !row.status.can_move_to(next))
+            || row.status.is_terminal()
+        {
+            return false;
         }
-        if row.status != next && row.status.can_move_to(next) {
-            row.status = next;
-        }
+        row.status = next;
         row.downloaded = downloaded;
         if total > 0 {
             row.size = total;
@@ -166,6 +170,7 @@ impl Store {
             row.finished_at = Some(now_ms());
             row.speed = 0;
         }
+        true
     }
 
     pub fn add_capture(&self, name: &str, url: &str, source: Source) -> Download {
@@ -278,6 +283,24 @@ mod tests {
 
     fn s() -> Store {
         Store::new()
+    }
+
+    #[test]
+    fn rejected_reconciliation_preserves_the_whole_row() {
+        let store = s();
+        store.transition(&["d1".into()], Status::Paused).unwrap();
+        let before = store.downloads().into_iter().find(|d| d.id == "d1").unwrap();
+        assert!(!store.reconcile("d1", Status::Failed, 1, 2, 3.0, Some("stale".into())));
+        let after = store.downloads().into_iter().find(|d| d.id == "d1").unwrap();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn terminal_rows_reject_stale_metadata() {
+        let store = s();
+        let before = store.downloads().into_iter().find(|d| d.id == "d3").unwrap();
+        assert!(!store.reconcile("d3", Status::Completed, 1, 2, 3.0, Some("stale".into())));
+        assert_eq!(before, store.downloads().into_iter().find(|d| d.id == "d3").unwrap());
     }
 
     #[test]
