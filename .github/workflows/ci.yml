@@ -266,17 +266,29 @@ jobs:
       - name: The shell compiles against the rules
         working-directory: app/src-tauri
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
-          cargo check --message-format=short 2>&1 | tee shell.log
+          cargo check --message-format=short --all-targets 2>&1 | tee shell.log
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
             {
               echo "## the shell does not compile"
               echo '```'
-              grep -E ": error" shell.log | head -30
+              grep -E ": error|^error" shell.log | head -40
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
+            # The summary is not reachable from the agent sandbox; the pull
+            # request is. Print it, comment it, then fail.
+            cat shell.log | grep -E ": error|^error|^  -->" | head -60
+            {
+              echo "### the shell does not compile"
+              echo '```'
+              grep -E ": error|^error|^  -->|^   =" shell.log | head -60
+              echo '```'
+            } > ../shell-comment.md
+            gh pr comment "${{ github.event.pull_request.number }}" --body-file ../shell-comment.md || true
             exit "$code"
           fi
           echo "the shell compiles" >> "$GITHUB_STEP_SUMMARY"
