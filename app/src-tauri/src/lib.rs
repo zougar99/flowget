@@ -59,6 +59,9 @@ pub struct App {
     /// Shared by external App clones. The worker's private view has no ticker
     /// reference, so it cannot keep its own JoinHandle alive in a cycle.
     ticker: Option<Arc<Mutex<crate::ticker::Ticker>>>,
+    /// Independent stop signal: shutdown can request ticker cancellation even
+    /// while another caller owns the ticker manager lock.
+    ticker_stop: Arc<AtomicBool>,
     /// `true` while `shutdown` is running: a pass that starts after this is
     /// set may read a registry that is being drained, and there is no reason
     /// for it to.
@@ -68,6 +71,8 @@ pub struct App {
 
 impl App {
     pub fn new() -> Self {
+        let ticker = crate::ticker::Ticker::new();
+        let ticker_stop = ticker.stop_signal();
         Self {
             // The shipped shell starts empty. A seeded store is a preview
             // fixture, asked for by name.
@@ -75,7 +80,8 @@ impl App {
             service: crate::service::DownloadService::new(),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             engine_enabled: true,
-            ticker: Some(Arc::new(Mutex::new(crate::ticker::Ticker::new()))),
+            ticker: Some(Arc::new(Mutex::new(ticker))),
+            ticker_stop,
             stopping: Arc::new(AtomicBool::new(false)),
             reconcile_busy: Arc::new(AtomicBool::new(false)),
         }
@@ -89,12 +95,15 @@ impl App {
     /// A shell for tests: a store with no seed, rooted in `dir`, with the engine
     /// on. The integration test drives the same commands the window does.
     pub fn for_test(dir: PathBuf) -> Self {
+        let ticker = crate::ticker::Ticker::new();
+        let ticker_stop = ticker.stop_signal();
         Self {
             store: Arc::new(Store::empty().with_save_dir(dir)),
             service: crate::service::DownloadService::new(),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             engine_enabled: true,
-            ticker: Some(Arc::new(Mutex::new(crate::ticker::Ticker::new()))),
+            ticker: Some(Arc::new(Mutex::new(ticker))),
+            ticker_stop,
             stopping: Arc::new(AtomicBool::new(false)),
             reconcile_busy: Arc::new(AtomicBool::new(false)),
         }
@@ -253,7 +262,13 @@ impl App {
         let Some(owner) = &self.ticker else { return false; };
         let Ok(mut ticker) = owner.lock() else { return false; };
         if self.stopping.load(Ordering::SeqCst) { return false; }
-        ticker.start(self.worker_view())
+        let started = ticker.start(self.worker_view());
+        // Shutdown can race the check above while start clears its stop flag.
+        // Reassert the request before releasing the manager lock.
+        if self.stopping.load(Ordering::SeqCst) {
+            self.ticker_stop.store(true, Ordering::SeqCst);
+        }
+        started
     }
 
     /// How many reconciliation passes the worker has run. Zero on a build that
@@ -291,6 +306,7 @@ impl App {
     pub fn shutdown(&self, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         self.stopping.store(true, Ordering::SeqCst);
+        self.ticker_stop.store(true, Ordering::SeqCst);
 
         // Lock acquisition itself must not turn a bounded shutdown into an
         // unbounded wait for another caller of start/stop_ticker.
@@ -371,6 +387,7 @@ impl Clone for App {
             tasks: self.tasks.clone(),
             engine_enabled: self.engine_enabled,
             ticker: self.ticker.clone(),
+            ticker_stop: self.ticker_stop.clone(),
             stopping: self.stopping.clone(),
             reconcile_busy: self.reconcile_busy.clone(),
         }
@@ -449,6 +466,26 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
 mod reconciliation_coordination_tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn shutdown_signals_ticker_while_its_manager_is_locked() {
+        let app = App::new();
+        assert!(app.start_ticker());
+        let manager = app.ticker.as_ref().unwrap().lock().unwrap();
+        let clone = app.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            clone.shutdown(Duration::from_millis(30));
+            tx.send(()).unwrap();
+        });
+        let returned = rx.recv_timeout(Duration::from_secs(3)).is_ok();
+        let signalled = app.ticker_stop.load(Ordering::SeqCst);
+        drop(manager);
+        worker.join().unwrap();
+        assert!(app.stop_ticker(Duration::from_secs(5)));
+        assert!(returned, "shutdown waited indefinitely for ticker manager");
+        assert!(signalled, "shutdown failed to signal the ticker");
+    }
 
     #[test]
     fn shutdown_does_not_wait_indefinitely_for_registry_lock() {

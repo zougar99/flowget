@@ -61,6 +61,11 @@ impl Ticker {
         }
     }
 
+    /// A cancellation signal that remains available without the manager lock.
+    pub(crate) fn stop_signal(&self) -> Arc<AtomicBool> {
+        self.stop.clone()
+    }
+
     /// Is a worker alive?
     pub(crate) fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
