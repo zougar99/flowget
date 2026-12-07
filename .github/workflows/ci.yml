@@ -377,10 +377,13 @@ jobs:
               exit 1
             }
           done
+          # The log has colour escapes and the test lines are interleaved with
+          # panics and notes, so the evidence is selected line by line.
+          sed -e 's/\x1b\[[0-9;]*m//g' e2e.log | grep -E "^test |^test result" > evidence.txt
           {
             echo "## download_e2e"
             echo '```'
-            grep -E "^test |^test result" e2e.log
+            cat evidence.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           echo "the e2e and app-path tests ran and passed" >> "$GITHUB_STEP_SUMMARY"
@@ -396,16 +399,24 @@ jobs:
         run: |
           set -uo pipefail
           {
-            echo "### download_e2e — the B2 test evidence"
+            echo "### the app-path tests"
+            echo
+            echo "**every test line, from the run:**"
             echo
             echo '```'
-            # The failure detail is on the lines after "failures:", and the
-            # panic line names the assertion. Printed separately because a
-            # `--nocapture` test log interleaves them with the passes.
             sed -e 's/\x1b\[[0-9;]*m//g' app/src-tauri/e2e.log 2>/dev/null \
-              | sed -n '/^failures:/,$p' | head -40 || true
+              | grep -E "^test |^test result|^running " || true
             echo '```'
             echo
+            if grep -q "^failures:" app/src-tauri/e2e.log 2>/dev/null; then
+              echo "**a failure, in the test's own words:**"
+              echo
+              echo '```'
+              sed -e 's/\x1b\[[0-9;]*m//g' app/src-tauri/e2e.log \
+                | sed -n '/^failures:/,$p' | head -40
+              echo '```'
+              echo
+            fi
             echo "Run: \`${{ github.run_id }}\`"
           } > comment.md
           cat comment.md
