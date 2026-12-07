@@ -118,6 +118,18 @@ impl App {
         }
     }
 
+    // Remove only the exact runtime that a reconciliation pass observed.
+    // A replacement under the same id belongs to a different pass.
+    fn forget_if_current(&self, id: &str, observed: &Arc<TaskRuntime>) -> bool {
+        let Ok(mut map) = self.tasks.lock() else { return false; };
+        if map.get(id).map(|task| Arc::ptr_eq(&task.runtime, observed)).unwrap_or(false) {
+            map.remove(id);
+            true
+        } else {
+            false
+        }
+    }
+
     /// How many tasks the registry is holding. A finished task is removed by
     /// the poller (step 4); until then this is the honest count of live work.
     pub fn live_tasks(&self) -> usize {
@@ -134,6 +146,12 @@ impl App {
     ///
     /// Returns the ids that reached a terminal state in this pass.
     pub fn reconcile_once(&self) -> Vec<String> {
+        self.reconcile_with_before_forget(|| {})
+    }
+
+    // The hook is a no-op in production. Tests use it to control the exact
+    // interleaving between a stale snapshot and a registry replacement.
+    fn reconcile_with_before_forget(&self, mut before_forget: impl FnMut()) -> Vec<String> {
         use flowget_engine::engine::LiveStatus;
         use flowget_rules::model::Status;
 
@@ -215,15 +233,19 @@ impl App {
                     error
                 };
                 if self.store.reconcile(&id, verdict, snap.downloaded, snap.total, 0.0, message) {
-                    self.forget(&id);
-                    finished.push(id);
+                    before_forget();
+                    if self.forget_if_current(&id, &runtime) {
+                        finished.push(id);
+                    }
                 }
                 continue;
             }
 
             if matches!(next, Status::Failed | Status::Cancelled) {
-                self.forget(&id);
-                finished.push(id);
+                before_forget();
+                if self.forget_if_current(&id, &runtime) {
+                    finished.push(id);
+                }
             }
         }
         finished
@@ -406,6 +428,49 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
 mod reconciliation_coordination_tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn stale_reconciliation_does_not_remove_a_replacement_task() {
+        use flowget_domain::model::Download;
+        use flowget_engine::engine::{spawn, EngineOptions, LiveStatus};
+        use flowget_rules::model::{Source, Status};
+
+        // DASH manifests are refused by the real engine before network I/O or
+        // a file write, producing a deterministic terminal runtime.
+        fn failed_runtime() -> Arc<TaskRuntime> {
+            let task = Download {
+                url: "https://example.invalid/test.mpd".into(),
+                folder: std::env::temp_dir().to_string_lossy().into_owned(),
+                filename: "flowget-registry-test".into(),
+                ..Download::default()
+            };
+            let (runtime, handle) = spawn(task, EngineOptions::default());
+            handle.join().unwrap();
+            assert_eq!(runtime.snapshot().status, LiveStatus::Error);
+            runtime
+        }
+
+        let app = App::new();
+        let row = app.store.add_capture("test", "https://example.invalid/test.mpd", Source::Manual);
+        app.store.transition(&[row.id.clone()], Status::Starting).unwrap();
+        let old = failed_runtime();
+        let replacement = failed_runtime();
+        app.track(&row.id, old, std::thread::spawn(|| {}));
+
+        let (snapshot_tx, snapshot_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let clone = app.clone();
+        let pass = std::thread::spawn(move || clone.reconcile_with_before_forget(|| {
+            snapshot_tx.send(()).unwrap();
+            resume_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }));
+        snapshot_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        app.track(&row.id, replacement.clone(), std::thread::spawn(|| {}));
+        resume_tx.send(()).unwrap();
+        assert!(!pass.join().unwrap().contains(&row.id));
+        assert!(Arc::ptr_eq(&app.task(&row.id).unwrap(), &replacement));
+        app.shutdown(Duration::from_secs(5));
+    }
 
     #[test]
     fn clones_share_one_ticker_and_shutdown_stops_it() {
