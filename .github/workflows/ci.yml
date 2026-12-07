@@ -278,6 +278,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # `which` first: a `cargo` that is not on PATH writes nothing to the
+          # log, and every later diagnostic then reports an empty file as if
+          # the build had failed silently.
+          echo "cargo: $(command -v cargo || echo NOT-FOUND)"
+          echo "rustc: $(command -v rustc || echo NOT-FOUND)"
+          cargo --version
           set +e
           cargo check --message-format=short --all-targets 2>&1 | tee shell.log
           code=${PIPESTATUS[0]}
