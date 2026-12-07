@@ -260,11 +260,16 @@ mod save_dir_tests {
         let dir = default_save_dir();
         assert!(!dir.is_empty());
         assert!(!dir.contains("Users\\you"), "the placeholder path came back: {dir}");
-        // It names the platform's home, not a literal.
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(std::path::PathBuf::from)
-            .unwrap();
-        assert!(std::path::Path::new(&dir).starts_with(home));
+        // It names the platform's home, not a literal. Neither variable is
+        // guaranteed: Windows has USERPROFILE and usually no HOME, a container
+        // can have the reverse. The test asserts the property, not one name.
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+        match home {
+            Some(home) => assert!(
+                std::path::Path::new(&dir).starts_with(std::path::PathBuf::from(home)),
+                "{dir} does not start with the home folder"
+            ),
+            None => assert_eq!(dir, std::env::temp_dir().to_string_lossy()),
+        }
     }
 }

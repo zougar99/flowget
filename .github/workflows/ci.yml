@@ -192,6 +192,9 @@ jobs:
   #    Linux), so it is compiled on Windows, where the product ships.
   desktop:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - name: Setup Node
@@ -220,6 +223,8 @@ jobs:
       - name: The rules, with no window
         working-directory: app/rules
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
           cargo test 2>&1 | tee test.log
@@ -231,6 +236,16 @@ jobs:
               grep -E "FAILED|panicked|^---- |assertion|left:|right:|: error" test.log | head -40
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
+            # The step summary is not readable from the agent's sandbox; a pull
+            # request comment is. Same channel as the shell's e2e evidence.
+            {
+              echo "### the rules — a failing test"
+              echo '```'
+              grep -E "FAILED|panicked|^---- |assertion|left:|right:|: error" test.log | head -40
+              echo '```'
+            } > rules-comment.md
+            cat rules-comment.md
+            gh pr comment "${{ github.event.pull_request.number }}" --body-file rules-comment.md || true
             exit "$code"
           fi
           echo "the rules pass with no window" >> "$GITHUB_STEP_SUMMARY"
