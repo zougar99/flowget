@@ -21,6 +21,8 @@
 
 **Evidence levels:** L1 = builds/static checks; L2 = real engine/command-body integration; L3 = real Tauri registered IPC and frontend behavior with a real backend. Passing one is not evidence of the next. Existing CI/test results must be verified against the implementation SHA when work is proposed; none were run as part of this planning document.
 
+**R1 — Add URL state:** The current Add URL frontend action is a toast/demo interaction, not a verified end-to-end workflow. Existing backend command behavior that may create a Queued row must not be treated as authorization or as proof of a working frontend flow. The target workflow is: Manual URL submission → PendingApproval → explicit approval → centralized backend authorization → start. Any required backend state or policy change must be separately reviewed and approved.
+
 ## 2. Product and security invariants
 
 1. Capture and queueing are not authorization; no silent start from browser, scheduler, API, CLI, plugin or UI.
@@ -29,6 +31,8 @@
 4. Completion is shown only after the backend has validated the actual written file. Errors and partial states remain visible. Never silently overwrite or delete user files.
 5. Capabilities must be backend-derived, versioned and scoped to context/row/policy. A stale capability or disabled button is not authorization; backend revalidates at invocation.
 6. Preserve existing data and FlowGet behavior pending evidence and written migration/removal plan. No frontend design silently changes `state.json`, browser ID, engine, or the egui rollback build.
+
+**R2 — Approval contract:** The UI must never infer authorization from a row status, button visibility, cached capability, or previous approval. Approval is a backend decision with an explicit result. The UI may request approval, but the backend must atomically validate the current request, policy, capability/version and lifecycle before starting. If authorization is unavailable, stale or rejected, the UI must show the exact failure and must not report success. This is a proposed contract, not evidence that authorization exists or is approved.
 
 ## 3. UI architecture (proposed)
 
@@ -46,6 +50,8 @@ Tauri window
 - Bootstrap: `loading -> ready`, `unavailable`, `error`, and `reconnecting`; retry must not implicitly start a download. Commands surface per-item error context. Refresh state from the backend after mutations; no optimistic lifecycle transitions or invented progress.
 - Event contract is not assumed. Define ordering, IDs, snapshot/replay, disconnect, stale status, and refresh/reconciliation behavior before implementation. Polling, if chosen, must be justified and tested; never infer progress from elapsed time.
 - Availability must default to **unknown/unavailable** on missing capabilities, disconnected backend or incompatible version. Backend is authoritative even when a capability was previously enabled.
+
+**R3 — Events and progress:** Events are notifications of state changes, not independent proof of current state. On startup, reconnect, sequence gaps or stale events, the frontend must obtain an authoritative backend snapshot. Polling may reconcile state but must never synthesize progress, speed or ETA. Progress must originate from actual engine measurements; speed and ETA must use real measurements and valid inputs, otherwise they remain unavailable.
 
 ### Availability vocabulary
 
@@ -72,6 +78,8 @@ Dashboard
 ```
 
 Sidebar gives stable navigation, titlebar offers search and Add URL, toolbar contains context-sensitive operations, and main region contains the selected view. Breadcrumb/back returns to prior filtered list without losing selection or scroll. Opening a dialog traps focus, supports Escape where safe, and returns focus to its trigger. Narrow desktop widths collapse navigation into an accessible menu; content must not depend on hover. Future Browser Center, Queues, Scheduler, Video, Torrent, Security, AI/MCP and Plugins belong to later planning prompts and must not appear as functioning features here. If shown as roadmap destinations, label them “Not available yet” and avoid executable controls.
+
+**R4 — Design versus implementation scope:** Prompt 04 may define the visual navigation and design language for all 15 destinations, but implementation scope is limited to the approved existing application shell and supported screens. Future modules must remain hidden or clearly labelled as unavailable roadmap destinations. No future module backend, connector, downloader or functional workflow is authorized by Prompt 04, including Browser Center, Queues, Video, Torrent, AI, MCP or Plugins. Implementation still requires separate explicit approval.
 
 ## 5. Screen specifications
 
@@ -130,7 +138,7 @@ Sidebar gives stable navigation, titlebar offers search and Add URL, toolbar con
 4. Agree event freshness / reconnect semantics, details data sources and the capability contract after backend gates.
 5. Confirm Settings grouping and which actions require destructive confirmations.
 
-**Decision:** GO for review of Prompt 04 planning only; **NO-GO for implementation or release** while A2, authorization, S19 and real IPC remain unproven. Stop here. Proceed to Prompt 05 planning only after explicit user approval; never automatically advance from planning to implementation or merge PR #30.
+**Decision:** GO for the Prompt 04 planning specification only, subject to the R1–R4 documentation corrections; **NO-GO for implementation or release** while A2, authorization, S19 and real IPC remain unproven. This review is not approval or proof of those dependencies. Stop here. Prompt 05 planning remains WAIT until separate explicit user approval; never automatically advance from planning to implementation or merge PR #30.
 
 ## 10. Original Prompt 04 — requirement traceability (planning update)
 
