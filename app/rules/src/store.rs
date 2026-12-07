@@ -51,6 +51,23 @@ impl Store {
         Self::seeded()
     }
 
+    /// An empty store whose downloads land in `dir` instead of the platform's
+    /// Downloads folder. What the integration test uses, so a run never writes
+    /// into a person's home.
+    pub fn with_save_dir(self, dir: std::path::PathBuf) -> Self {
+        {
+            let mut g = self.inner.lock().expect("store");
+            g.settings.save_dir = dir.to_string_lossy().to_string();
+            for category in g.categories.iter_mut() {
+                category.save_dir = dir
+                    .join(&category.name)
+                    .to_string_lossy()
+                    .to_string();
+            }
+        }
+        self
+    }
+
     pub fn bootstrap(&self) -> Bootstrap {
         let g = self.inner.lock().expect("store");
         Bootstrap {
@@ -109,6 +126,46 @@ impl Store {
         Ok(())
     }
 
+    /// Write what the engine reports onto the row, without touching anything
+    /// the rules own.
+    ///
+    /// This is the one place a row's numbers move because of the *engine*, and
+    /// it deliberately cannot change a status the transition guard would
+    /// refuse: `PendingApproval` is never left by a progress report, so a
+    /// reconciler bug cannot start a download.
+    pub fn reconcile(
+        &self,
+        id: &str,
+        next: Status,
+        downloaded: u64,
+        total: u64,
+        speed: f64,
+        error: Option<String>,
+    ) {
+        let mut g = self.inner.lock().expect("store");
+        let Some(row) = g.downloads.iter_mut().find(|d| d.id == id) else {
+            return;
+        };
+        if row.status == Status::PendingApproval {
+            return;
+        }
+        if row.status != next && row.status.can_move_to(next) {
+            row.status = next;
+        }
+        row.downloaded = downloaded;
+        if total > 0 {
+            row.size = total;
+        }
+        row.speed = speed;
+        if error.is_some() {
+            row.error = error;
+        }
+        if matches!(next, Status::Completed | Status::Failed | Status::Cancelled) {
+            row.finished_at = Some(now_ms());
+            row.speed = 0.0;
+        }
+    }
+
     pub fn add_capture(&self, name: &str, url: &str, source: Source) -> Download {
         let mut g = self.inner.lock().expect("store");
         let item = Download {
@@ -160,14 +217,22 @@ fn stats_of(downloads: &[Download]) -> Stats {
     }
 }
 
+/// The five folders a first run offers. The separator is the platform's: a
+/// literal backslash made `Downloads\\Video` one file name on Linux.
 fn seed_categories() -> Vec<Category> {
-    let dir = crate::model::default_save_dir();
+    let root = std::path::PathBuf::from(crate::model::default_save_dir());
+    let make = |id: &str, name: &str| Category {
+        id: id.to_string(),
+        name: name.to_string(),
+        save_dir: root.join(name).to_string_lossy().to_string(),
+        count: 0,
+    };
     vec![
-        Category { id: "video".into(), name: "Video".into(), save_dir: format!("{dir}\\Video"), count: 0 },
-        Category { id: "audio".into(), name: "Audio".into(), save_dir: format!("{dir}\\Audio"), count: 0 },
-        Category { id: "docs".into(), name: "Documents".into(), save_dir: format!("{dir}\\Documents"), count: 0 },
-        Category { id: "apps".into(), name: "Applications".into(), save_dir: format!("{dir}\\Apps"), count: 0 },
-        Category { id: "archives".into(), name: "Archives".into(), save_dir: format!("{dir}\\Archives"), count: 0 },
+        make("video", "Video"),
+        make("audio", "Audio"),
+        make("docs", "Documents"),
+        make("apps", "Applications"),
+        make("archives", "Archives"),
     ]
 }
 

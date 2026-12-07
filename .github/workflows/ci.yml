@@ -278,12 +278,14 @@ jobs:
           # status and this step is green while the test is red. That bug shipped
           # once in this very workflow and hid a failing test for a whole run.
           set -euo pipefail
-          cargo test --test download_e2e -- --nocapture 2>&1 | tee e2e.log
+          cargo test --test download_e2e --test app_path -- --nocapture 2>&1 | tee e2e.log
           # A negative control, so "the step is green" cannot mean "nothing
           # ran". This asserts the log contains the four test names that must
           # have executed; a build that silently skipped them fails here.
           for name in start_download_writes_a_file an_unapproved_download_writes_nothing \
-                      a_failed_download_reports_an_error an_existing_file_is_not_overwritten; do
+                      a_failed_download_reports_an_error an_existing_file_is_not_overwritten \
+                      approve_then_the_file_is_on_disk an_unapproved_capture_cannot_be_started \
+                      a_download_is_segmented_into_more_than_one_range shutdown_leaves_no_live_task; do
             grep -q "test $name ... ok" e2e.log || {
               echo "::error title=B2::the test $name did not run or did not pass"
               exit 1
@@ -295,7 +297,7 @@ jobs:
             grep -E "^test |^test result" e2e.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "four e2e tests ran, four passed" >> "$GITHUB_STEP_SUMMARY"
+          echo "the e2e and app-path tests ran and passed" >> "$GITHUB_STEP_SUMMARY"
 
       # The job log lives in a blob store this sandbox cannot read. A pull
       # request comment is the readable channel: the test's own output, on a

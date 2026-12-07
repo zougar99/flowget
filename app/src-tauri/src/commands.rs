@@ -1,158 +1,96 @@
-//! The commands the front end calls. They are thin on purpose: validation and
-//! transitions live in `store`, so the same rules hold for the CLI and the API
-//! when they are added.
+//! The commands Tauri registers. Each one is a wrapper: it names the arguments
+//! the front end sends and defers to `commands_api`, which takes `&App` and can
+//! therefore be called by a test without a webview.
+//!
+//! Before this split every command carried `#[tauri::command]` and took
+//! `State<'_, App>`, so the only way to exercise the application's own path was
+//! to start a window. That is why 218 tests could pass while the desktop build
+//! could not download a file.
 
-use flowget_rules::model::{Bootstrap, Download, Settings, Status};
-use crate::service::{DownloadService, Outcome};
+use flowget_rules::model::{Bootstrap, Download, Settings};
+use crate::commands_api;
 use crate::App;
-use std::path::Path;
 use tauri::State;
 
 type R = Result<(), String>;
 
 #[tauri::command]
 pub fn bootstrap(app: State<'_, App>) -> Bootstrap {
-    app.store.bootstrap()
+    commands_api::bootstrap(&app)
 }
 
 #[tauri::command]
 pub fn get_downloads(app: State<'_, App>) -> Vec<Download> {
-    app.store.downloads()
+    commands_api::get_downloads(&app)
 }
 
-/// Start a download: the transition, then — only if the transition was
-/// allowed — the engine.
-///
-/// The gate is not re-implemented here. `store.transition` refuses a row that
-/// is still `PendingApproval`, and `DownloadService::authorize` refuses it a
-/// second time at the door of the engine. Two refusals for one rule is the
-/// point: the first is the product's promise, the second is the proof that the
-/// thread cannot be spawned around it.
-///
-/// The engine runs on its own thread (`flowget-engine::spawn` returns a
-/// handle), so this command returns before a byte is fetched and the Tauri
-/// thread is never blocked.
 #[tauri::command]
 pub async fn start_items(app: State<'_, App>, ids: Vec<String>) -> R {
-    for id in &ids {
-        // What the row says now decides whether it may move at all.
-        let row = app
-            .store
-            .downloads()
-            .into_iter()
-            .find(|d| &d.id == id)
-            .ok_or_else(|| format!("unknown download: {id}"))?;
-        if row.status == Status::PendingApproval {
-            return Err(format!("{} needs approval first", row.name));
-        }
-    }
-    app.store.transition(&ids, Status::Starting)?;
-
-    if !app.engine_enabled() {
-        return Ok(());
-    }
-    for id in &ids {
-        let Some(row) = app.store.downloads().into_iter().find(|d| &d.id == id) else {
-            continue;
-        };
-        // The gate, at the door of the engine.
-        DownloadService::authorize(flowget_domain::model::Status::Queued)?;
-        let dir = Path::new(&row.save_dir).to_path_buf();
-        match app.service.start(&row.url, &dir, &row.name) {
-            Ok((runtime, _handle)) => app.track(id, runtime),
-            Err(message) => return Err(format!("{}: {message}", row.name)),
-        }
-    }
-    Ok(())
+    commands_api::start(&app, &ids)
 }
 
-/// Pause: the row first (so the UI is honest at once), then the thread that is
-/// actually writing. A task with no handle is a row that was paused before the
-/// engine ever saw it — the transition is still the whole truth there.
 #[tauri::command]
 pub async fn pause_items(app: State<'_, App>, ids: Vec<String>) -> R {
-    app.store.transition(&ids, Status::Paused)?;
-    for id in &ids {
-        if let Some(task) = app.task(id) {
-            task.request_pause();
-        }
-    }
-    Ok(())
+    commands_api::pause(&app, &ids)
 }
 
-/// Resume: the engine reads its own `.flowget.json` sidecar and continues from
-/// the parts already on disk. A resume is a **new spawn** of the same task —
-/// that is how the engine was built, and it is why an interrupted download is
-/// not restarted from zero.
 #[tauri::command]
 pub async fn resume_items(app: State<'_, App>, ids: Vec<String>) -> R {
-    app.store.transition(&ids, Status::Starting)?;
-    if !app.engine_enabled() {
-        return Ok(());
-    }
-    for id in &ids {
-        // A paused task's thread has already stopped; a cancelled one has no
-        // handle left. Both are fine: the spawn below is what restarts it.
-        app.forget(id);
-        let Some(row) = app.store.downloads().into_iter().find(|d| &d.id == id) else {
-            continue;
-        };
-        DownloadService::authorize(flowget_domain::model::Status::Queued)?;
-        let dir = Path::new(&row.save_dir).to_path_buf();
-        match app.service.start(&row.url, &dir, &row.name) {
-            Ok((runtime, _handle)) => app.track(id, runtime),
-            Err(message) => return Err(format!("{}: {message}", row.name)),
-        }
-    }
-    Ok(())
+    commands_api::resume(&app, &ids)
 }
 
 #[tauri::command]
 pub async fn cancel_items(app: State<'_, App>, ids: Vec<String>) -> R {
-    app.store.transition(&ids, Status::Cancelled)?;
-    for id in &ids {
-        if let Some(task) = app.task(id) {
-            task.request_cancel();
-        }
-        app.forget(id);
-    }
-    Ok(())
+    commands_api::cancel(&app, &ids)
 }
 
 #[tauri::command]
 pub async fn retry_items(app: State<'_, App>, ids: Vec<String>) -> R {
-    app.store.transition(&ids, Status::Queued)
+    commands_api::retry(&app, &ids)
 }
 
 #[tauri::command]
 pub async fn approve_items(app: State<'_, App>, ids: Vec<String>) -> R {
-    app.store.transition(&ids, Status::Queued)
+    commands_api::approve(&app, &ids)
 }
 
 #[tauri::command]
 pub async fn reject_items(app: State<'_, App>, ids: Vec<String>) -> R {
-    app.store.transition(&ids, Status::Cancelled)
+    commands_api::reject(&app, &ids)
 }
 
 #[tauri::command]
 pub async fn delete_items(app: State<'_, App>, ids: Vec<String>, delete_file: Option<bool>) -> R {
-    // `delete_file` is refused for now: unlinking a user's file is the one
-    // action that cannot be undone, and it lands with a confirmation dialog.
-    if delete_file == Some(true) {
-        return Err("deleting the file on disk needs the confirm dialog (not wired yet)".into());
-    }
-    app.store.remove(&ids);
-    Ok(())
+    commands_api::delete(&app, &ids, delete_file)
 }
 
 #[tauri::command]
 pub async fn update_settings(app: State<'_, App>, patch: Settings) -> Result<Settings, String> {
-    Ok(app.store.update_settings(patch))
+    commands_api::update_settings(&app, patch)
 }
 
 #[tauri::command]
 pub async fn reveal_path(path: String) -> R {
-    // The opener plugin is the one that knows the platform's file manager.
-    let _ = path;
-    Ok(())
+    commands_api::reveal_path(path)
+}
+
+/// A URL the user typed, or a source that captured one.
+#[tauri::command]
+pub async fn add_download(
+    app: State<'_, App>,
+    url: String,
+    source: Option<String>,
+    name: Option<String>,
+) -> Result<Download, String> {
+    let source = match source.as_deref() {
+        Some("chrome") => flowget_rules::model::Source::Chrome,
+        Some("firefox") => flowget_rules::model::Source::Firefox,
+        Some("watchFolder") => flowget_rules::model::Source::WatchFolder,
+        Some("scheduler") => flowget_rules::model::Source::Scheduler,
+        Some("cli") => flowget_rules::model::Source::Cli,
+        Some("api") => flowget_rules::model::Source::Api,
+        Some("recovery") => flowget_rules::model::Source::Recovery,
+        _ => flowget_rules::model::Source::Manual,
+    };
+    commands_api::add_download(&app, &url, source, name)
 }
