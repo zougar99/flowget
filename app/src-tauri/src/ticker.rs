@@ -33,10 +33,6 @@ use crate::App;
 /// How often a pass runs while the application is open.
 pub const TICK: Duration = Duration::from_millis(250);
 
-/// How many attempts `stop()` makes to clear the overlap guard before it gives
-/// up and reports a stuck worker.
-const STOP_ATTEMPTS: usize = 40;
-
 /// The handle and the flags the worker reads. `App` owns one of these.
 pub(crate) struct Ticker {
     /// Wakes the worker at once when it is set: `stop()` does not wait a full
@@ -142,18 +138,9 @@ impl Ticker {
         let _ = handle.join();
         self.running.store(false, Ordering::SeqCst);
 
-        // The guard must be clear before the next start, or the first pass of a
-        // fresh worker would skip.
-        let deadline = Instant::now() + timeout;
-        for _ in 0..STOP_ATTEMPTS {
-            if !self.busy.load(Ordering::SeqCst) {
-                break;
-            }
-            if Instant::now() >= deadline {
-                break;
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
+        // A joined worker cannot still hold its private overlap guard. A
+        // panic may have left the flag set; clear it without a second timeout.
+        self.busy.store(false, Ordering::SeqCst);
         true
     }
 }

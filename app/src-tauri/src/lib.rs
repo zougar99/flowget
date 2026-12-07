@@ -284,45 +284,73 @@ impl App {
             .unwrap_or(false)
     }
 
-    /// Cancel every task and wait for its thread, with a deadline. Called when
-    /// the window closes.
+    /// Request cancellation and reap finished workers until one shared deadline.
+    /// A timeout does not terminate a thread: unfinished handles remain in the
+    /// registry so a later shutdown can reap them. Dropping the App is a
+    /// separate lifecycle concern and is not made bounded by this method.
     pub fn shutdown(&self, timeout: Duration) {
-        // 1. No new pass may begin. Setting this before the ticker is stopped
-        //    is what makes "no reconciliation after shutdown" true even if the
-        //    worker is mid-sleep when it is set.
+        let deadline = Instant::now() + timeout;
         self.stopping.store(true, Ordering::SeqCst);
 
-        // 2. Stop the observer before draining what it observes, or it would
-        //    read a half-drained registry and write `Failed` over rows whose
-        //    tasks were merely cancelled by this function. The ticker gets the
-        //    smaller half of the budget; the threads get the rest.
-        let ticker_budget = timeout.min(Duration::from_secs(2));
-        if !self.stop_ticker(ticker_budget) {
-            eprintln!("flowget: the ticker did not stop within {ticker_budget:?}");
-        }
-
-        let taken: Vec<(String, Task)> = match self.tasks.lock() {
-            Ok(mut map) => map.drain().collect(),
-            Err(_) => return,
-        };
-        for (_, task) in &taken {
-            task.runtime.request_cancel();
-        }
-        let deadline = Instant::now() + timeout;
-        for (id, task) in taken {
-            if let Some(handle) = task.handle {
-                // A thread cannot be killed from outside; it is asked to stop
-                // and given until the deadline, which the engine honours
-                // between chunks.
-                while !handle.is_finished() && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                if handle.is_finished() {
-                    let _ = handle.join();
-                } else {
-                    eprintln!("flowget: task {id} did not stop within {timeout:?}");
+        // Lock acquisition itself must not turn a bounded shutdown into an
+        // unbounded wait for another caller of start/stop_ticker.
+        if let Some(owner) = &self.ticker {
+            loop {
+                match owner.try_lock() {
+                    Ok(mut ticker) => {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if !ticker.stop(remaining.min(Duration::from_secs(2))) {
+                            eprintln!("flowget: ticker did not stop before its shutdown deadline");
+                        }
+                        break;
+                    }
+                    Err(std::sync::TryLockError::Poisoned(_)) => {
+                        eprintln!("flowget: ticker lock poisoned during shutdown");
+                        break;
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        if Instant::now() >= deadline {
+                            eprintln!("flowget: ticker manager busy at shutdown deadline");
+                            return;
+                        }
+                        std::thread::yield_now();
+                    }
                 }
             }
+        }
+
+        loop {
+            match self.tasks.try_lock() {
+                Ok(mut map) => {
+                    // Keep unfinished workers in the map, including their
+                    // JoinHandles. Never detach them on a timeout.
+                    map.retain(|id, task| {
+                        task.runtime.request_cancel();
+                        let finished = task.handle.as_ref().map(|h| h.is_finished()).unwrap_or(true);
+                        if finished {
+                            if let Some(handle) = task.handle.take() {
+                                if handle.join().is_err() {
+                                    eprintln!("flowget: task {id} panicked");
+                                }
+                            }
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    if map.is_empty() { return; }
+                }
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    eprintln!("flowget: registry lock poisoned during shutdown");
+                    return;
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+            if Instant::now() >= deadline {
+                eprintln!("flowget: workers or registry remain busy at shutdown deadline");
+                return;
+            }
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(5)));
         }
     }
 }
@@ -421,6 +449,52 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
 mod reconciliation_coordination_tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn shutdown_does_not_wait_indefinitely_for_registry_lock() {
+        let app = App::new();
+        let locked = app.tasks.lock().unwrap();
+        let clone = app.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            clone.shutdown(Duration::from_millis(30));
+            tx.send(()).unwrap();
+        });
+        let returned_while_locked = rx.recv_timeout(Duration::from_secs(3)).is_ok();
+        drop(locked);
+        worker.join().unwrap();
+        assert!(returned_while_locked, "shutdown blocked on the registry");
+    }
+
+    #[test]
+    fn shutdown_timeout_keeps_worker_handle_for_a_later_join() {
+        use flowget_domain::model::Download;
+        use flowget_engine::engine::{spawn, EngineOptions};
+        let task = Download {
+            url: "https://example.invalid/test.mpd".into(),
+            folder: std::env::temp_dir().to_string_lossy().into_owned(),
+            filename: "flowget-shutdown-test".into(),
+            ..Download::default()
+        };
+        let (runtime, engine_handle) = spawn(task, EngineOptions::default());
+        engine_handle.join().unwrap();
+        let app = App::new();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        app.track("blocked", runtime, handle);
+        app.shutdown(Duration::from_millis(30));
+        let retained = app.tasks.lock().unwrap().get("blocked")
+            .and_then(|task| task.handle.as_ref()).is_some();
+        release_tx.send(()).unwrap();
+        app.shutdown(Duration::from_secs(5));
+        assert!(retained, "unfinished JoinHandle was detached");
+        assert_eq!(app.live_tasks(), 0, "finished worker was not reaped");
+    }
 
     #[test]
     fn stale_reconciliation_does_not_remove_a_replacement_task() {
