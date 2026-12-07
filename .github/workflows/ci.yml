@@ -238,11 +238,15 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             # The step summary is not readable from the agent's sandbox; a pull
             # request comment is. Same channel as the shell's e2e evidence.
+            # Same lesson as the shell step: the tail is taken whole rather
+            # than filtered by a shape that may not match.
+            tail -c 12000 test.log > rules.tail
             {
               echo "### the rules — a failing test"
-              echo '```'
-              grep -E "FAILED|panicked|^---- |assertion|left:|right:|: error" test.log | head -40
-              echo '```'
+              echo
+              echo "```"
+              cat rules.tail
+              echo "```"
             } > rules-comment.md
             cat rules-comment.md
             gh pr comment "${{ github.event.pull_request.number }}" --body-file rules-comment.md || true
@@ -281,13 +285,19 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             # The summary is not reachable from the agent sandbox; the pull
             # request is. Print it, comment it, then fail.
-            cat shell.log | grep -E ": error|^error|^  -->" | head -60
+            # Do not filter by a guessed shape: `--message-format=short` emits
+            # `file:line: error[E0308]: ...` and a filter that expects a space
+            # before "error" matched nothing, which is how this step posted an
+            # empty comment twice. The tail of the log is taken whole.
+            tail -c 12000 shell.log > ../shell.tail
             {
               echo "### the shell does not compile"
-              echo '```'
-              grep -E ": error|^error|^  -->|^   =" shell.log | head -60
-              echo '```'
+              echo
+              echo "```"
+              cat ../shell.tail
+              echo "```"
             } > ../shell-comment.md
+            cat ../shell-comment.md
             gh pr comment "${{ github.event.pull_request.number }}" --body-file ../shell-comment.md || true
             exit "$code"
           fi
