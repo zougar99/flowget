@@ -118,18 +118,6 @@ impl App {
         }
     }
 
-    // Remove only the exact runtime that a reconciliation pass observed.
-    // A replacement under the same id belongs to a different pass.
-    fn forget_if_current(&self, id: &str, observed: &Arc<TaskRuntime>) -> bool {
-        let Ok(mut map) = self.tasks.lock() else { return false; };
-        if map.get(id).map(|task| Arc::ptr_eq(&task.runtime, observed)).unwrap_or(false) {
-            map.remove(id);
-            true
-        } else {
-            false
-        }
-    }
-
     /// How many tasks the registry is holding. A finished task is removed by
     /// the poller (step 4); until then this is the honest count of live work.
     pub fn live_tasks(&self) -> usize {
@@ -146,12 +134,11 @@ impl App {
     ///
     /// Returns the ids that reached a terminal state in this pass.
     pub fn reconcile_once(&self) -> Vec<String> {
-        self.reconcile_with_before_forget(|| {})
+        self.reconcile_with_snapshot_hook(|| {})
     }
 
-    // The hook is a no-op in production. Tests use it to control the exact
-    // interleaving between a stale snapshot and a registry replacement.
-    fn reconcile_with_before_forget(&self, mut before_forget: impl FnMut()) -> Vec<String> {
+    // Tests use this hook after the registry snapshot and before verification.
+    fn reconcile_with_snapshot_hook(&self, mut after_snapshot: impl FnMut()) -> Vec<String> {
         use flowget_engine::engine::LiveStatus;
         use flowget_rules::model::Status;
 
@@ -182,6 +169,16 @@ impl App {
 
         let mut finished = Vec::new();
         for (id, runtime) in live {
+            after_snapshot();
+            // Hold registry ownership from identity validation through all
+            // store writes and removal. track/forget cannot replace this id
+            // between the check and a state update. Lock order is registry ->
+            // store; command paths must not hold the store lock while taking
+            // the registry lock. File verification can delay registry users.
+            let Ok(mut registry) = self.tasks.lock() else { return finished; };
+            if !registry.get(&id).map(|task| Arc::ptr_eq(&task.runtime, &runtime)).unwrap_or(false) {
+                continue;
+            }
             let snap = runtime.snapshot();
             let next = match snap.status {
                 LiveStatus::Running => Status::Downloading,
@@ -233,19 +230,15 @@ impl App {
                     error
                 };
                 if self.store.reconcile(&id, verdict, snap.downloaded, snap.total, 0.0, message) {
-                    before_forget();
-                    if self.forget_if_current(&id, &runtime) {
-                        finished.push(id);
-                    }
+                    registry.remove(&id);
+                    finished.push(id);
                 }
                 continue;
             }
 
             if matches!(next, Status::Failed | Status::Cancelled) {
-                before_forget();
-                if self.forget_if_current(&id, &runtime) {
-                    finished.push(id);
-                }
+                registry.remove(&id);
+                finished.push(id);
             }
         }
         finished
@@ -460,15 +453,18 @@ mod reconciliation_coordination_tests {
         let (snapshot_tx, snapshot_rx) = mpsc::channel();
         let (resume_tx, resume_rx) = mpsc::channel();
         let clone = app.clone();
-        let pass = std::thread::spawn(move || clone.reconcile_with_before_forget(|| {
+        let pass = std::thread::spawn(move || clone.reconcile_with_snapshot_hook(|| {
             snapshot_tx.send(()).unwrap();
             resume_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         }));
         snapshot_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         app.track(&row.id, replacement.clone(), std::thread::spawn(|| {}));
+        let before = app.store.downloads().into_iter().find(|d| d.id == row.id).unwrap();
         resume_tx.send(()).unwrap();
         assert!(!pass.join().unwrap().contains(&row.id));
         assert!(Arc::ptr_eq(&app.task(&row.id).unwrap(), &replacement));
+        let after = app.store.downloads().into_iter().find(|d| d.id == row.id).unwrap();
+        assert_eq!(before, after, "stale snapshot changed replacement state or metadata");
         app.shutdown(Duration::from_secs(5));
     }
 
