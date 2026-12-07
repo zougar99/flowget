@@ -4,6 +4,24 @@ The documents in this folder were written against `main` @ `aa961e3` (PR #29
 merged); the review is in `docs/review/PR-29-REVIEW.md`. Every claim carries a
 file and a line, so each one can be re-checked against the checkout.
 
+## The nine documents
+
+| File | Written at | State |
+|---|---|---|
+| `FLOWGET-FULL-AUDIT.md` | `aa961e3` | **current** |
+| `FLOWGET-ARCHITECTURE.md` | `aa961e3` | **current** |
+| `FLOWGET-FEATURE-MATRIX.md` | `aa961e3` | **current** |
+| `FLOWGET-SECURITY-AUDIT.md` | `aa961e3` | **current** |
+| `FLOWGET-TEST-STRATEGY.md` | `aa961e3` | **current** |
+| `BACKEND-INTEGRATION-GAP.md` | `1e725d6` | superseded |
+| `FRONTEND-INTEGRATION-GAP.md` | `1e725d6` | superseded |
+| `IMPLEMENTATION-PLAN.md` | `1e725d6` | superseded by `MASTER-IMPLEMENTATION-ROADMAP.md` |
+| `MIGRATION-PLAN.md` | `1e725d6` | superseded (ADR-007) |
+| `PHASE1-AUDIT-2026.md` | `1e725d6` | historical |
+| `REPOSITORY-IMPLEMENTATION-MATRIX.md` | `1e725d6` | superseded |
+| `SECURITY-GAP.md` | `1e725d6` | superseded |
+| `TESTING-GAP.md` | `1e725d6` | superseded |
+
 ## Read these first
 
 | Order | File | What it answers |
