@@ -651,8 +651,8 @@ fn dropping_the_app_joins_the_ticker() {
     let dir = TempDir::new("ticker-drop");
     let app = App::for_test(dir.path().to_path_buf());
     assert!(app.start_ticker());
-    // A clone carries an empty `Ticker` by design (it must not own the worker's
-    // handle), so the aliveness check is on the original only.
+    // The last external owner releases the shared ticker manager on drop;
+    // the worker itself holds no reference to that manager.
     assert!(app.ticker_running(), "the worker is not alive");
 
     // Dropping the original must join the worker. Nothing is asserted after

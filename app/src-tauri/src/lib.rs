@@ -56,11 +56,9 @@ pub struct App {
     /// Set when the shell runs a build that must not download (the design
     /// preview, a test of the window). Never true in a shipped build.
     engine_enabled: bool,
-    /// The background reconciler. Only the managed instance starts and stops
-    /// it; a clone made for a worker thread carries an unused, empty one (see
-    /// `Clone` below), which is what keeps the handle out of the thread's own
-    /// reference graph.
-    ticker: Mutex<crate::ticker::Ticker>,
+    /// Shared by external App clones. The worker's private view has no ticker
+    /// reference, so it cannot keep its own JoinHandle alive in a cycle.
+    ticker: Option<Arc<Mutex<crate::ticker::Ticker>>>,
     /// `true` while `shutdown` is running: a pass that starts after this is
     /// set may read a registry that is being drained, and there is no reason
     /// for it to.
@@ -77,7 +75,7 @@ impl App {
             service: crate::service::DownloadService::new(),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             engine_enabled: true,
-            ticker: Mutex::new(crate::ticker::Ticker::new()),
+            ticker: Some(Arc::new(Mutex::new(crate::ticker::Ticker::new()))),
             stopping: Arc::new(AtomicBool::new(false)),
             reconcile_busy: Arc::new(AtomicBool::new(false)),
         }
@@ -96,7 +94,7 @@ impl App {
             service: crate::service::DownloadService::new(),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             engine_enabled: true,
-            ticker: Mutex::new(crate::ticker::Ticker::new()),
+            ticker: Some(Arc::new(Mutex::new(crate::ticker::Ticker::new()))),
             stopping: Arc::new(AtomicBool::new(false)),
             reconcile_busy: Arc::new(AtomicBool::new(false)),
         }
@@ -237,25 +235,24 @@ impl App {
     /// This is the call that was missing: `reconcile_once` had no caller in
     /// the application, so a started download never left `Starting`.
     pub fn start_ticker(&self) -> bool {
-        let Ok(mut ticker) = self.ticker.lock() else {
-            return false;
-        };
-        // The clone carries an empty ticker so a worker cannot own its own
-        // handle; the worker reads the shared fields, which is all it needs.
-        ticker.start(self.clone())
+        let Some(owner) = &self.ticker else { return false; };
+        let Ok(mut ticker) = owner.lock() else { return false; };
+        if self.stopping.load(Ordering::SeqCst) { return false; }
+        ticker.start(self.worker_view())
     }
 
     /// How many reconciliation passes the worker has run. Zero on a build that
     /// never started it, which is what makes a red test say *which* failure it
     /// saw.
     pub fn ticker_passes(&self) -> u64 {
-        self.ticker.lock().map(|t| t.passes()).unwrap_or(0)
+        self.ticker.as_ref().and_then(|owner| owner.lock().ok()).map(|t| t.passes()).unwrap_or(0)
     }
 
     /// Is the background reconciler alive?
     pub fn ticker_running(&self) -> bool {
         self.ticker
-            .lock()
+            .as_ref()
+            .and_then(|owner| owner.lock().ok())
             .map(|t| t.is_running())
             .unwrap_or(false)
     }
@@ -266,7 +263,8 @@ impl App {
     /// the engine off).
     pub fn stop_ticker(&self, timeout: Duration) -> bool {
         self.ticker
-            .lock()
+            .as_ref()
+            .and_then(|owner| owner.lock().ok())
             .map(|mut t| t.stop(timeout))
             .unwrap_or(false)
     }
@@ -320,14 +318,8 @@ impl Default for App {
     }
 }
 
-/// A clone shares the store, the registry and the stop flag, and does **not**
-/// carry the worker's handle.
-///
-/// That last part is load-bearing: the worker thread holds an `App`, and if a
-/// clone carried the `JoinHandle` of the worker itself the thread would own a
-/// handle to itself — a reference cycle that `stop()` could never break. The
-/// clone therefore gets a fresh, empty `Ticker`; only the managed instance can
-/// start or stop a worker.
+// External clones share one ticker manager. The private worker view omits the
+// manager so a worker never owns the Arc that contains its own JoinHandle.
 impl Clone for App {
     fn clone(&self) -> Self {
         Self {
@@ -335,10 +327,18 @@ impl Clone for App {
             service: self.service.clone(),
             tasks: self.tasks.clone(),
             engine_enabled: self.engine_enabled,
-            ticker: Mutex::new(crate::ticker::Ticker::new()),
+            ticker: self.ticker.clone(),
             stopping: self.stopping.clone(),
             reconcile_busy: self.reconcile_busy.clone(),
         }
+    }
+}
+
+impl App {
+    fn worker_view(&self) -> Self {
+        let mut app = self.clone();
+        app.ticker = None;
+        app
     }
 }
 
@@ -406,6 +406,35 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
 mod reconciliation_coordination_tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn clones_share_one_ticker_and_shutdown_stops_it() {
+        use std::sync::Barrier;
+        let app = App::new();
+        let gate = Arc::new(Barrier::new(4));
+        let mut threads = Vec::new();
+        for _ in 0..3 {
+            let clone = app.clone();
+            let gate = gate.clone();
+            threads.push(std::thread::spawn(move || {
+                gate.wait();
+                clone.start_ticker()
+            }));
+        }
+        gate.wait();
+        let started = threads.into_iter().map(|thread| thread.join().unwrap()).filter(|started| *started).count();
+        assert_eq!(started, 1);
+        let clone = app.clone();
+        assert!(clone.ticker_running());
+        assert!(clone.stop_ticker(Duration::from_secs(5)));
+        assert!(app.stop_ticker(Duration::from_secs(5)));
+        assert!(!app.ticker_running());
+        assert!(clone.start_ticker());
+        app.shutdown(Duration::from_secs(5));
+        assert!(!clone.ticker_running());
+        assert!(!clone.start_ticker(), "a stopped lifecycle cannot restart");
+        app.shutdown(Duration::from_secs(5));
+    }
 
     #[test]
     fn manual_call_and_ticker_share_the_reconciliation_permit() {
