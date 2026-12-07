@@ -434,6 +434,13 @@ fn wait_for_row(app: &App, id: &str, timeout: Duration) -> Status {
             return row.status;
         }
         if Instant::now() >= deadline {
+            // The state that was reached, not just "it did not finish": a
+            // reader of a red run should not have to guess. `--nocapture`
+            // carries this line into the run's evidence.
+            eprintln!(
+                "flowget-test: {id} still {:?} after {timeout:?} (downloaded {} of {}, error {:?})",
+                row.status, row.downloaded, row.size, row.error
+            );
             return row.status;
         }
         thread::sleep(Duration::from_millis(20));
@@ -457,6 +464,11 @@ fn a_download_completes_without_the_test_calling_reconcile() {
 
     let row = add_download(&app, &server.url("auto.bin"), Source::Manual, None).unwrap();
     commands_api::start(&app, &[row.id.clone()]).expect("start");
+    assert_eq!(
+        app.live_tasks(),
+        1,
+        "the started task was not tracked; the ticker has nothing to read"
+    );
 
     // The worker must have ticked before the long wait: a ticker that never
     // ran is a different bug from a reconciler that ran and did nothing, and
