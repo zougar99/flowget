@@ -506,6 +506,31 @@ fn a_download_completes_without_the_test_calling_reconcile() {
     app.shutdown(Duration::from_secs(5));
 }
 
+/// The engine finishes before the first reconciliation pass. This exercises
+/// the Starting -> Downloading -> Verifying -> Completed path deterministically.
+#[test]
+fn a_download_finished_before_the_first_tick_is_settled() {
+    use flowget_engine::engine::LiveStatus;
+
+    let body = payload();
+    let server = TestServer::start(body.clone());
+    let dir = TempDir::new("finished-before-tick");
+    let app = App::for_test(dir.path().to_path_buf());
+    let row = add_download(&app, &server.url("fast.bin"), Source::Manual, None).unwrap();
+    commands_api::start(&app, &[row.id.clone()]).expect("start");
+    let runtime = app.task(&row.id).expect("tracked task");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while runtime.snapshot().status == LiveStatus::Running && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(runtime.snapshot().status, LiveStatus::Complete);
+    assert_eq!(app.store.downloads().into_iter().find(|d| d.id == row.id).unwrap().status, Status::Starting);
+    assert!(app.start_ticker());
+    assert_eq!(wait_for_row(&app, &row.id, Duration::from_secs(10)), Status::Completed);
+    assert_eq!(sha256_hex(&std::fs::read(dir.path().join("fast.bin")).unwrap()), sha256_hex(&body));
+    app.shutdown(Duration::from_secs(5));
+}
+
 /// A second start is refused, and the refusal does not disturb the first
 /// worker: the download that is already running still completes.
 #[test]

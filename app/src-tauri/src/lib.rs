@@ -156,6 +156,16 @@ impl App {
                 LiveStatus::Cancelled => Status::Cancelled,
             };
             let error = snap.error.clone();
+            // The engine can finish before the first poll. Advance through
+            // Downloading before requesting Verifying, without bypassing the
+            // state machine or reviving a paused download.
+            if next == Status::Verifying {
+                if let Some(row) = self.store.downloads().into_iter().find(|d| d.id == id) {
+                    if row.status == Status::Starting {
+                        self.store.reconcile(&id, Status::Downloading, snap.downloaded, snap.total, snap.speed, None);
+                    }
+                }
+            }
             self.store.reconcile(&id, next, snap.downloaded, snap.total, snap.speed, error.clone());
 
             // Verifying → Completed, or → Failed. This is the only place a
@@ -166,17 +176,6 @@ impl App {
                 let Some(row) = self.store.downloads().into_iter().find(|d| d.id == id) else {
                     continue;
                 };
-                // A fast finish: the engine may complete between two passes,
-                // so the first snapshot this pass sees is already `Complete`.
-                // The state machine has no `Starting → Verifying` edge on
-                // purpose, and it is right not to: `Downloading` is what
-                // happened, and the row must pass through it rather than
-                // skipping it. Without this line the row stays `Starting` for
-                // ever, which is exactly the failure the ticker's absence had
-                // hidden.
-                if matches!(row.status, Status::Queued | Status::Starting) {
-                    self.store.reconcile(&id, Status::Downloading, snap.downloaded, snap.total, snap.speed, None);
-                }
                 let path = std::path::Path::new(&row.save_dir).join(&row.name);
                 let verdict = if path.is_file() {
                     Status::Completed
