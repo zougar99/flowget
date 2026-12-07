@@ -138,7 +138,7 @@ Sidebar gives stable navigation, titlebar offers search and Add URL, toolbar con
 4. Agree event freshness / reconnect semantics, details data sources and the capability contract after backend gates.
 5. Confirm Settings grouping and which actions require destructive confirmations.
 
-**Decision:** GO for the Prompt 04 planning specification only, subject to the R1–R4 documentation corrections; **NO-GO for implementation or release** while A2, authorization, S19 and real IPC remain unproven. This review is not approval or proof of those dependencies. Stop here. Prompt 05 planning remains WAIT until separate explicit user approval; never automatically advance from planning to implementation or merge PR #30.
+**Decision:** GO for the Prompt 04 planning specification only, with R1–R4 incorporated. This approval does not authorize implementation, release, Prompt 05 or PR #30 merge. **NO-GO for implementation or release** while A2, authorization, S19 and real IPC remain unproven. This review is not approval or proof of those dependencies. Stop here. Prompt 05 planning remains WAIT until separate explicit user approval; never automatically advance from planning to implementation or merge PR #30.
 
 ## 10. Original Prompt 04 — requirement traceability (planning update)
 
