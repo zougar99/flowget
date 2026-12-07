@@ -128,7 +128,9 @@ fn serve(request: tiny_http::Request, body: &[u8]) {
         r
     };
 
-    match range.and_then(|spec| parse_range(&spec, total)) {
+    // `and_then` consumes the Option, and the 416 branch still needs to know
+    // whether any Range arrived at all.
+    match range.clone().and_then(|spec| parse_range(&spec, total)) {
         Some((start, end)) => {
             let slice = &body[start..=end];
             let mut response = common(Response::from_data(slice.to_vec())).with_status_code(StatusCode(206));

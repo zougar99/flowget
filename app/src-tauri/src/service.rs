@@ -205,16 +205,12 @@ impl DownloadService {
         let path: PathBuf = task.path();
         let (rt, handle) = spawn(task, EngineOptions::default());
         let deadline = Instant::now() + timeout;
-        // The first read is before the sleep, so a task that finished before
-        // the loop started is not missed; the assignment inside the loop is
-        // then not the one the compiler warned about.
+        // Read once before waiting: a task that finished before this call is
+        // not slept on for nothing.
         let mut last = rt.snapshot();
-        loop {
+        while matches!(last.status, LiveStatus::Running) {
             thread::sleep(Duration::from_millis(25));
             last = rt.snapshot();
-            if !matches!(last.status, LiveStatus::Running) {
-                break;
-            }
             if Instant::now() >= deadline {
                 rt.request_cancel();
                 let _ = handle.join();
