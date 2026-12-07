@@ -31,8 +31,15 @@ use tiny_http::{Header, Response, Server, StatusCode};
 // A real server that honours both ends of a Range
 // ---------------------------------------------------------------------------
 
+/// 1 MiB, and above the engine's segmentation threshold.
+///
+/// The first version of this file used 96 KiB and the segmentation test failed:
+/// `run_once` only splits a file when `wanted > 512 * 1024`, so a 96 KiB payload
+/// is fetched on one connection by design. The test was right and the fixture
+/// was too small — which is exactly the kind of thing a test that asserts on the
+/// real engine is supposed to find.
 fn payload() -> Vec<u8> {
-    (0..96 * 1024u32)
+    (0..1024 * 1024u32)
         .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
         .collect()
 }
