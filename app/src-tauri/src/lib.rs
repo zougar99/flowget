@@ -191,7 +191,11 @@ impl App {
                     }
                 }
             }
-            self.store.reconcile(&id, next, snap.downloaded, snap.total, snap.speed, error.clone());
+            if !self.store.reconcile(&id, next, snap.downloaded, snap.total, snap.speed, error.clone()) {
+                // Another command may have changed the row since the snapshot.
+                // Do not settle or forget a task after a refused transition.
+                continue;
+            }
 
             // Verifying → Completed, or → Failed. This is the only place a
             // finished file is called finished, and it reads the disk rather
@@ -212,19 +216,15 @@ impl App {
                 } else {
                     error
                 };
-                self.store.reconcile(&id, verdict, snap.downloaded, snap.total, 0.0, message);
-                self.forget(&id);
-                finished.push(id);
+                if self.store.reconcile(&id, verdict, snap.downloaded, snap.total, 0.0, message) {
+                    self.forget(&id);
+                    finished.push(id);
+                }
                 continue;
             }
 
-            if matches!(
-                next,
-                Status::Failed | Status::Cancelled | Status::Paused
-            ) {
-                if next != Status::Paused {
-                    self.forget(&id);
-                }
+            if matches!(next, Status::Failed | Status::Cancelled) {
+                self.forget(&id);
                 finished.push(id);
             }
         }
