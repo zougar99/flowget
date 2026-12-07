@@ -122,6 +122,15 @@ possible red.
 `Settings`. Make the command take a patch and merge. Exit test:
 `a_partial_patch_keeps_the_other_fields`.
 
+**Also in D, and it is security, not cosmetics (S20):** `require_approval` and
+`auto_start` are declared, defaulted, rendered — and never consulted.
+`Source::initial_status` hard-codes the policy (`rules/model.rs:96-104`). A user
+who turns the switch on gets no change; one who turns it off still gets
+captures parked. `initial_status(source, &settings)` becomes the one policy
+function, with the table in `FLOWGET-SECURITY-AUDIT.md` §S20. **Browser sources
+never auto-queue at any setting.** Exit tests: `require_approval_on_parks_a_manual_url`,
+`require_approval_off_still_parks_a_capture`.
+
 **Add URL:** `App.tsx:119` toasts. Wire a dialog to `api.add_download` →
 `PendingApproval` (a typed URL is the user's own act, but under D1 approval is
 still explicit — decide once, in the UI copy). Exit test:

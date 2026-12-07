@@ -80,7 +80,7 @@
 | D15 | `reveal_path` | **BROKEN** | `commands_api.rs:149` → `Ok(())` | H6 |
 | D16 | `retry` | **BROKEN** | `commands_api.rs:112` status only | H4 |
 | D17 | `update_settings` | **BROKEN** | full `Settings` vs UI `Partial` | H3 |
-| D18 | `require_approval` | **BROKEN** | never read | H8 |
+| D18 | `require_approval` | **BROKEN** | declared `model.rs:117`, defaulted `:138`, asserted `:234` — **no decision reads it** | H8 |
 | D19 | `bootstrap` stats | REAL | `store.bootstrap()` | `engine.running: true` literal (M3) |
 | D20 | free disk | **BROKEN** | `store.rs:218` constant | M2 |
 | D21 | Persistence | MISSING | `store.rs:6` in-memory | H9 |

@@ -55,6 +55,7 @@
 | 10 | zip bomb | `engine.rs:2429` | H |
 | 11 | extension permissions | `manifest.json` | J |
 | 12 | demo backend in bundle | `api.ts:26` | D (build guard) |
+| 13 | `require_approval`/`auto_start` inert | `rules/model.rs:96-104,138`; `Settings.tsx:106` | D |
 
 ## Standing rules (from the brief)
 

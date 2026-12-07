@@ -139,9 +139,9 @@ The full table is `FLOWGET-FEATURE-MATRIX.md`, ~70 rows. The summary:
 | **BACKEND-ONLY** — code with no UI | 9 | add_download, `Source` policy, `recoverable`, `stop_at_bytes`, `GrabFilter`, `scan_links`, `scan_media_streams`, checksum verify, `extract_archive` |
 | **DEMO** — simulated | 4 | `DemoBackend` (228 lines, browser fallback), `Store::seeded()`, `Store::new()`, the `Foundations` page (design browser, intentional) |
 | **MISSING** | 14 | SQLite, migrations, restart recovery, events, queues, scheduler, browser center, security center, plugin system, signed installer, updater in the new app, i18n in the new app, macOS build, FTP in the new app |
-| **BROKEN** | 6 | settings (H3), retry (H4), reveal (H6), add URL entry point (H7), `require_approval` unread (H8), tray pause |
+| **BROKEN** | 7 | settings (H3), retry (H4), reveal (H6), add URL entry point (H7), `require_approval`/`auto_start` inert (H8, S20), tray pause, resume/cancel detach the writer (S19) |
 
-Totals: 94 distinct capabilities. **The repository is not short of code. It is
+Totals: 95 distinct capabilities. **The repository is not short of code. It is
 short of joins.**
 
 ---
@@ -379,7 +379,7 @@ Severity: **S1** blocks any user, **S2** blocks release, **S3** debt.
 | 14 | `EngineOptions::default()` ignores settings | `service.rs:183` | S2 |
 | 15 | Retry is status-only | `commands_api.rs:112` | S2 |
 | 16 | Tray "Pause all" is a no-op | `tray.rs` | S2 |
-| 17 | `require_approval` never read | `rules` grep → 0 | S2 |
+| 17 | `require_approval` and `auto_start` are inert settings — declared, defaulted, rendered, never consulted | `rules/model.rs:96-104,117,138,234`; `Settings.tsx:106` | S1 |
 | 18 | Hand-maintained TS contract | `types.ts` | S3 |
 | 19 | Two apps, one repo, no shared protocol | §1.1 | S3 |
 | 20 | No macOS job; "cross-platform" unearned | `.github/workflows` | S3 |

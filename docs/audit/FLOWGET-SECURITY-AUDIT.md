@@ -230,6 +230,44 @@ than detach. **Tests:** `resume_twice_leaves_one_writer`,
 
 ---
 
+### S20 — `require_approval` and `auto_start` are inert — CONFIRMED-BY-CODE — High
+
+`Settings::require_approval` defaults to `true` (`rules/src/model.rs:138`) and
+the UI renders a switch for it (`Settings.tsx:106`). **Nothing consults it.**
+
+`Source::initial_status` (`model.rs:96-104`) hard-codes the policy:
+
+```rust
+Source::Manual | Source::Cli => Status::Queued,
+Source::Chrome | Source::Firefox | Source::WatchFolder
+    | Source::Scheduler | Source::Api | Source::Recovery => Status::PendingApproval,
+```
+
+So a user who turns `require_approval` **on** still gets `Manual → Queued`,
+which `start` will begin without a second question; and a user who turns it
+**off** still gets browser captures parked in `PendingApproval`.
+
+`Settings::auto_start` defaults to `true` and is equally unread.
+
+**Two settings that look like security controls and control nothing** is worse
+than their absence: the user believes a protection is on.
+
+**Fix (with the token, phase C):** `initial_status(source, &settings)` becomes
+the single policy function —
+
+| `require_approval` | manual | browser | scheduler/CLI/API |
+|---|---|---|---|
+| `true` (default) | `PendingApproval` | `PendingApproval` | `PendingApproval` |
+| `false` (explicit) | `Queued` | `PendingApproval` (never silent) | `PendingApproval` unless the source has its own opt-in |
+
+Browser sources **never** auto-queue, at any setting — that is D1 and the
+brief's invariant 4.
+
+**Tests:** `require_approval_on_parks_a_manual_url`, `require_approval_off_still
+_parks_a_capture`, `the_switch_changes_the_policy`.
+
+---
+
 ## 4. IPC and process
 
 ### S13 — IPC inputs are barely validated — PARTIAL — Medium
