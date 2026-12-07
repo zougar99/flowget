@@ -66,6 +66,59 @@ This is a target, not the current verified call path. Registration restricts ext
 - Accessibility and UI: keyboard/focus, empty/error/stale states, truthful per-profile connection state, privacy-safe diagnostics and explicit fallback explanation.
 - Record exact commands, outcomes and final SHA; run relevant frontend, Rust, integration and exact-SHA CI in a later approved implementation phase. No tests, browser runs or CI were executed for this review.
 
-## 7. Human gate
+## 7. Review corrections R1–R4 and Smart Inbox lifecycle
+
+**Review decision:** GO for this independent review artifact; final Prompt 05 planning remains pending human review of these corrections. Existing architecture, privacy and STOP gates remain in force. No production functionality is approved or asserted.
+
+### R1 — Distinct identity and trust claims
+
+| Concept | Evidence / trust level (proposed) | What it does not prove |
+| --- | --- | --- |
+| Extension identity | The browser's native-host registration allowlist can constrain eligible extension identifiers; verify browser/OS registration and launch behavior in current vendor docs and real installations. This is browser-enforced evidence only within the verified mechanism. | A particular browser profile, browser installation, user approval, or trust of subsequent local IPC. |
+| Browser origin | Browser-provided launch-origin information, where actually available and verified, is a signal under the browser/OS-specific launch model; validate it, not a self-declared JSON field. Local processes may invoke hosts outside that model. | Authentic profile, executable installation, or end-to-end client authentication by itself. |
+| Browser profile | Profile identity and discovery are unverified; treat claimed IDs as untrusted and unknown unless a platform-specific mechanism is validated. Read-only, user-consented discovery only. | Extension or installation identity; access to cookies/history is not justified. |
+| Browser installation | Read-only detection may establish an installation candidate with path/version evidence, subject to platform verification. | Connector installed, registered, connected, healthy, or the installation launching a specific host process. |
+
+Chrome/Edge `allowed_origins` and Firefox `allowed_extensions` are browser-specific registration concepts, not interchangeable identity guarantees; current vendor documentation and actual OS/browser behavior must be verified before use. No independent vendor check or browser test was performed here. Local bridge access controls and authorization remain separate requirements.
+
+### R2 — Interception capability matrix
+
+**Proposed feature policy (not current availability):** context menu, explicit link capture and minimal metadata capture are candidate MVP scope, subject to the relevant dependency and security gates. Download event detection is browser-dependent. Automatic interception and browser download cancellation are disabled by default, experimental and excluded from MVP; automatic fallback is unavailable until proven safe for the exact browser/OS/version. Metadata is untrusted. `downloads.onCreated` must not be treated as proof that the original transfer has not started; cancellation is a separate fallible operation. These API observations require independent current-vendor and real-browser verification.
+
+| Candidate browser | Context menu / explicit link / minimal metadata | Download event detection | Interception / cancellation | Automatic fallback |
+| --- | --- | --- | --- | --- |
+| Chrome | MVP candidates; unverified | Unverified; browser-dependent | Disabled by default; experimental, unverified | Unavailable until proven safe |
+| Edge | MVP candidates; unverified | Unverified; browser-dependent | Disabled by default; experimental, unverified | Unavailable until proven safe |
+| Brave | MVP candidates; unverified | Unverified; browser-dependent | Disabled by default; experimental, unverified | Unavailable until proven safe |
+| Firefox | MVP candidates; unverified | Unverified; browser-dependent | Disabled by default; experimental, unverified | Unavailable until proven safe |
+| Other Chromium | Candidate only; unverified | Unverified | Disabled; no support claim | Unavailable until proven safe |
+
+No browser download may be cancelled or stopped for takeover merely on receipt of an ACK: safe handling and fallback must first be demonstrated for the exact browser/version/OS and explicitly approved. If cancellation, hold, resume or recovery fails or cannot be proven safe, disable takeover and surface the outcome; do not claim zero bytes, guaranteed recovery or no duplicates.
+
+### R3 — Detection is not connection
+
+`Not Detected`, `Detected`, `Connector Not Installed`, `Registered`, `Connected`, `Healthy`, `Stale` and `Disconnected` are proposed display states, not a guaranteed linear progression. Model installation detection, connector installation, host registration and connection/health as separate dimensions; evidence may be unavailable, stale or contradictory. A detected browser does not establish that its connector is installed; registration is not connection, and connection is not health. Each displayed assertion needs its own source, scope (browser/installation/profile only where verified) and last-verified timestamp. If evidence is missing, report **Unknown**, not Not Installed or Disconnected. Define staleness and reconnection semantics during later review; never use literal labels as proof.
+
+### R4 — Proposed application-owned host limits
+
+The existing 8 MiB input check is a code observation, not the proposed safe protocol budget. The following conservative **draft values are design proposals**, not implemented or vendor guarantees; review compatibility and choose stricter effective limits where browser/OS constraints require them:
+
+| Limit | Proposed default / behavior |
+| --- | --- |
+| Framed message | Maximum 64 KiB UTF-8 payload in each direction, checked before allocation/writing; reject oversize or truncated frames. |
+| URL | Maximum 8 KiB UTF-8; reject longer values and unsupported schemes; never truncate into a different URL. |
+| Metadata | At most 16 allowed optional metadata fields, each at most 2 KiB UTF-8; explicit schema and total message cap also apply. |
+| Rate / concurrency | Per verifiable peer, token bucket of 30 requests/minute with burst 10, plus a bounded queue of 32 and an independently enforced global ceiling; reject or backpressure visibly on exhaustion. Avoid trusting claimed IDs for quota identity. |
+| Timeout | 5 seconds for individual host/bridge request handling, excluding user approval; expiry returns an explicit failure/unknown outcome and does not prove the other side stopped. |
+| Schema / actions | Versioned allowlist; reject unknown version, action, fields, invalid types and malformed JSON without side effects; explicitly version future extensions. |
+| Request IDs | Validate syntax/length (maximum 128 UTF-8 bytes); scope to verified connector and, only when reliably established, profile. Same ID with different payload is a conflict; bounded dedupe retention is an open reviewed decision. IDs are not credentials; separate authorization replay protection applies. |
+
+Browser direction-specific size limits vary; do not inherit them as application security guarantees. Determine enforceable identity, global ceiling, retention and timeout/cancellation semantics before implementation. Test exact boundary, one-over, concurrent peers and failed/partial reads and writes; rate limits alone do not authenticate.
+
+### Smart Inbox — conceptual lifecycle
+
+`Received → Validated → Stored → PendingApproval → Authorized → Started → Completed / Failed`, with `Rejected / Expired` as terminal outcomes where backend policy permits. Explicit user approval precedes backend authorization; **Authorized** is a conceptual result, not a claim of an existing persisted status. Backend validates and audits each legal transition and its current request/version/policy; neither extension nor frontend performs transitions authoritatively. Received is not stored; stored is not approved; authorization is not start; started is not completion. Persistence/ack crash ordering, rejection, expiry, duplicate requests and restart behavior require separate design and deterministic tests. Completion requires actual verified output. Missing or ambiguous results remain unknown, never success.
+
+## 8. Human gate
 
 **Prompt 05 planning: PENDING REVIEW.** User approval is required before Prompt 06 planning and separately before any implementation. Implementation, push and merge are not authorized by this document. A2, S19, authorization and real IPC remain NO-GO until independently resolved and validated.
