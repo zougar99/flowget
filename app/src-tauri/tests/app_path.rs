@@ -458,8 +458,33 @@ fn a_download_completes_without_the_test_calling_reconcile() {
     let row = add_download(&app, &server.url("auto.bin"), Source::Manual, None).unwrap();
     commands_api::start(&app, &[row.id.clone()]).expect("start");
 
+    // The worker must have ticked before the long wait: a ticker that never
+    // ran is a different bug from a reconciler that ran and did nothing, and
+    // the two must not look the same in a red run.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.ticker_passes() == 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        app.ticker_passes() > 0,
+        "the worker never ran a pass: ticker_running={}, live_tasks={}",
+        app.ticker_running(),
+        app.live_tasks()
+    );
+
     let status = wait_for_row(&app, &row.id, Duration::from_secs(30));
-    assert_eq!(status, Status::Completed, "automatic reconciliation never completed the row");
+    // The message carries the state that was actually reached and what the
+    // worker claims about itself: a red run must say *where* it stopped
+    // without anyone reading a blob log.
+    assert_eq!(
+        status,
+        Status::Completed,
+        "automatic reconciliation never completed the row: status={status:?}, \
+         ticker_running={}, live_tasks={}, passes={}",
+        app.ticker_running(),
+        app.live_tasks(),
+        app.ticker_passes()
+    );
 
     let file = dir.path().join("auto.bin");
     assert!(file.is_file(), "{} was not written", file.display());

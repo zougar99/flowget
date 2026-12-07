@@ -23,7 +23,7 @@
 //! Tauri async runtime a blocking tick every 250 ms is exactly the "do not
 //! block the UI thread" rule in the brief.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -47,6 +47,10 @@ pub(crate) struct Ticker {
     busy: Arc<AtomicBool>,
     /// Set iff a worker is alive. Read by `start_ticker` to refuse a second one.
     running: Arc<AtomicBool>,
+    /// How many passes have run. A test can assert the worker ticked at all,
+    /// which is the difference between "the reconciler is slow" and "the
+    /// reconciler never started".
+    passes: Arc<AtomicU64>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -56,6 +60,7 @@ impl Ticker {
             stop: Arc::new(AtomicBool::new(false)),
             busy: Arc::new(AtomicBool::new(false)),
             running: Arc::new(AtomicBool::new(false)),
+            passes: Arc::new(AtomicU64::new(0)),
             handle: None,
         }
     }
@@ -63,6 +68,11 @@ impl Ticker {
     /// Is a worker alive?
     pub(crate) fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+
+    /// How many passes have run since this `Ticker` was created.
+    pub(crate) fn passes(&self) -> u64 {
+        self.passes.load(Ordering::SeqCst)
     }
 
     /// Start the worker. `false` when one is already alive — the caller must
@@ -90,10 +100,12 @@ impl Ticker {
 
         let (stop, busy) = (self.stop.clone(), self.busy.clone());
         let running = self.running.clone();
+        let passes = self.passes.clone();
+        self.passes.store(0, Ordering::SeqCst);
         let handle = thread::Builder::new()
             .name("flowget-ticker".into())
             .spawn(move || {
-                run(app, stop, busy);
+                run(app, stop, busy, passes);
                 running.store(false, Ordering::SeqCst);
             })
             .expect("the ticker thread could not be created");
@@ -172,7 +184,8 @@ impl Drop for Ticker {
 
 /// The worker loop. Public to the crate so the unit test can drive one pass on
 /// a thread it controls, but it is not part of the app's surface.
-pub(crate) fn run(app: App, stop: Arc<AtomicBool>, busy: Arc<AtomicBool>) {
+pub(crate) fn run(app: App, stop: Arc<AtomicBool>, busy: Arc<AtomicBool>, passes: Arc<AtomicU64>) {
+    let mut pass: u64 = 0;
     while !stop.load(Ordering::SeqCst) {
         // The guard is a compare-exchange, not a load: two threads that both
         // read `false` would both pass a load. Only the one that moves the
@@ -181,8 +194,21 @@ pub(crate) fn run(app: App, stop: Arc<AtomicBool>, busy: Arc<AtomicBool>) {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
-            app.reconcile_once();
+            let finished = app.reconcile_once();
             busy.store(false, Ordering::SeqCst);
+            pass += 1;
+            passes.store(pass, Ordering::SeqCst);
+            // A diagnostic that travels: the job log is a blob some sandboxes
+            // cannot read, so a ticker that never ticks must say so where the
+            // evidence is. The first pass and every twentieth after it, so a
+            // stalled run does not produce a megabyte of the same line.
+            if pass == 1 || pass % 20 == 0 {
+                eprintln!(
+                    "flowget-ticker: pass {pass}, {} live task(s), {} finished",
+                    app.live_tasks(),
+                    finished.len()
+                );
+            }
         }
 
         // Sleep in small pieces so `stop()` is heard promptly without a

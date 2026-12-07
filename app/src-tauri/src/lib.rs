@@ -210,6 +210,13 @@ impl App {
         ticker.start(self.clone())
     }
 
+    /// How many reconciliation passes the worker has run. Zero on a build that
+    /// never started it, which is what makes a red test say *which* failure it
+    /// saw.
+    pub fn ticker_passes(&self) -> u64 {
+        self.ticker.lock().map(|t| t.passes()).unwrap_or(0)
+    }
+
     /// Is the background reconciler alive?
     pub fn ticker_running(&self) -> bool {
         self.ticker
