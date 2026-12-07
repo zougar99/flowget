@@ -531,13 +531,17 @@ mod reconciliation_coordination_tests {
         let second = app.clone();
         let (tx, rx) = mpsc::channel();
         let second_thread = std::thread::spawn(move || tx.send(second.reconcile_once()).unwrap());
-        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().is_empty());
-        assert!(app.reconcile_busy.load(Ordering::Acquire));
+        let second_skipped = rx.recv_timeout(Duration::from_secs(5)).map(|ids| ids.is_empty()).unwrap_or(false);
+        let manual_still_holds_permit = app.reconcile_busy.load(Ordering::Acquire);
+        // Release the lock even on a failed assertion so a broken guard does
+        // not hang the test while App's ticker is dropped.
         drop(tasks);
         assert!(done_rx.recv_timeout(Duration::from_secs(5)).unwrap().is_empty());
         thread.join().unwrap();
         second_thread.join().unwrap();
         assert!(app.stop_ticker(Duration::from_secs(5)));
         assert!(ticker_returned_while_manual_blocked, "ticker did not skip the occupied reconciliation permit");
+        assert!(second_skipped, "second manual caller did not skip");
+        assert!(manual_still_holds_permit, "manual pass lost admission early");
     }
 }
