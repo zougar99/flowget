@@ -1,6 +1,6 @@
 # Prompt 04 v2 — Professional UI: planning and review gate
 
-**Status: planning only; implementation NO-GO.** This document is a proposed UI architecture and specification, not a claim that any new screen, command, security guarantee, integration, or download feature works. Stop for explicit review before Prompt 05. The original full text of Prompt 04 was not supplied in this turn; this v2 preserves the stated goals (Dashboard, navigation, download details, settings, themes and UX) but cannot claim line-by-line preservation of an unseen prompt.
+**Status: planning only; implementation NO-GO.** This document is a proposed UI architecture and specification, not a claim that any new screen, command, security guarantee, integration, or download feature works. Stop for explicit review before Prompt 05. The user supplied the complete original Prompt 04 after the first draft; section 10 now maps its requirements explicitly. The linked reference images have not been reviewed here, so no claim of reference-image fidelity or licensing clearance is made.
 
 **Planning baseline:** branch `arena/fe3056df-flowget`, commit `f492629bcdd727a11b0315db527c35fdf24afe2d`, with PR #30 open. Paths and line references describe this baseline. `docs/MASTER-IMPLEMENTATION-ROADMAP.md` and `docs/IMPLEMENTATION-STATUS.md` are earlier audit snapshots: their statements that a ticker has no caller do not describe the current PR branch. Ticker setup is present in `app/src-tauri/src/lib.rs:415-426`, but A2 reliability is **not approved**. This plan does not restart Prompt 01, supersede PR #30, approve its supervisor proposal, or authorize a merge.
 
@@ -101,7 +101,7 @@ Sidebar gives stable navigation, titlebar offers search and Add URL, toolbar con
 
 | Dependency / conflict | Consequence and resolution gate |
 | --- | --- |
-| PR #30 A2 lifecycle, S19 | No implementation/release relying on automatic lifecycle until A2 is accepted and S19 is separately resolved or explicitly risk-accepted; don't rewrite existing ticker as a Prompt 04 task. |
+| PR #30 A2 lifecycle, S19 | No implementation/release relying on automatic lifecycle until A2 is accepted and the relevant S19 gate is separately resolved and proven; don't rewrite existing ticker as a Prompt 04 task. |
 | Authorization / S20 and Add URL | Central policy is security-by-design now, not deferred to Prompt 09. Review-vs-start behavior must match D1 and browser approval; settings remain unavailable until enforced. |
 | Prompt 05 browser integration | Need real transport/health, capture persistence, rejection behavior and permission review; current literal status is not a connection signal. |
 | Prompts 06–08 queues, video and torrent | Their screens require supported backend contracts; no fake-ready buttons or UI-only implementation promises. |
@@ -131,3 +131,63 @@ Sidebar gives stable navigation, titlebar offers search and Add URL, toolbar con
 5. Confirm Settings grouping and which actions require destructive confirmations.
 
 **Decision:** GO for review of Prompt 04 planning only; **NO-GO for implementation or release** while A2, authorization, S19 and real IPC remain unproven. Stop here. Proceed to Prompt 05 planning only after explicit user approval; never automatically advance from planning to implementation or merge PR #30.
+
+## 10. Original Prompt 04 — requirement traceability (planning update)
+
+The original Prompt 04 was supplied after the first draft. This table records its requested scope without changing the STOP gate or calling any feature implemented. Availability classifications below are **planning dispositions**, not claims that a complete feature or backend integration was tested.
+
+### Visual direction
+
+Premium desktop, high information density without clutter, deep navy/charcoal dark surfaces, professional blue accent, clear type, consistent spacing, refined icons and restrained animation. Preserve React + TypeScript + Tauri 2, dark/light themes, existing brand and token system where suitable; support reduced motion. References are inspiration only: **do not copy another product pixel-for-pixel**. The supplied reference images and rights have not been audited in this planning pass. Compare the approved five-screen POC with the legacy `flowget.exe` before making any parity claim.
+
+### All 15 requested navigation destinations
+
+| Original destination | Planning disposition / dependency |
+| --- | --- |
+| 1. Dashboard | Existing view; redesign is proposed and all cards require verified metrics. |
+| 2. All Downloads | Existing filtered list; real IPC freshness and complete action support remain unproven. |
+| 3. Active Downloads | Existing filter; do not infer liveness or speed from UI state. |
+| 4. Smart Inbox | Existing Pending view; real connector + centralized authorization are separate gates. |
+| 5. Queues | Future Prompt 06; unavailable until a real queue contract and authorization are proven. |
+| 6. Browser Center | Future Prompt 05; never present fixed browser labels as connection status. |
+| 7. Video Downloads | Future Prompt 07; unavailable until isolated backend and security gates. |
+| 8. Torrent Center | Future Prompt 08; unavailable until real torrent lifecycle and visible upload policy. |
+| 9. Categories | Proposed navigation/list filtering; category CRUD and persistence must be separately verified. |
+| 10. History | Existing filtered view is not proof of persisted history; Prompt 11 recovery gate applies. |
+| 11. Statistics | Proposed; real telemetry and persistence required before charts/counters. |
+| 12. Security Center | Future Prompt 09; security enforcement starts before the dashboard exists. |
+| 13. AI Assistant | Future Prompt 10; read-only and permission boundaries need independent review. |
+| 14. Plugins | Future Prompt 12; unavailable until trust model and sandbox evidence. |
+| 15. Settings | Existing view; only proven settings should be actionable, with S20 disabled/unavailable. |
+
+Whether future destinations are hidden or visibly disabled remains a user review decision. Neither approach permits decorative clickable controls that do nothing or misleading green readiness indicators.
+
+### Dashboard and download details: fields and provenance
+
+- **Dashboard:** active, queued, pending approvals, completed and failed counts; total downloaded; current speed; network activity; storage usage; recent activity. Each requires a real backend measurement with scope and freshness. A row-derived count is different from confirmed engine liveness; an unavailable metric is `—`, not zero. Existing fixed free disk and engine bootstrap values are not evidence.
+- **Details:** filename; URL/domain (redact credentials and sensitive query parameters in display/logging); size; downloaded bytes; progress; speed; ETA; connections; destination; status; hash-verification outcome; error; event history. Define units, source, freshness and unknown semantics per field before enabling it. ETA is only a calculated estimate when valid inputs are available; `Completed` requires verified output, and a computed hash is not by itself proof against an expected hash.
+
+### Original interaction and UX requirements
+
+- **Search, filters and sorting:** explicit field semantics, stable ordering and empty/no-match states; decide client vs backend scope only after data-volume and IPC contracts are known.
+- **Categories:** show only real categories; editing/assignment stays unavailable until commands and persistence are proven.
+- **Multi-selection and bulk actions:** confirmation for consequential actions, per-row authorization and per-item outcomes; no success toast for failed rows. Never issue a side effect solely because a row was selected.
+- **Per-download controls and context menus:** keyboard-accessible and capability-aware; backend validates every transition and authorization, even if UI reports enabled. Unknown/stale state fails closed.
+- **Drag-and-drop URL capture:** proposed request capture only, with validation, privacy-safe metadata and explicit review/approval before start. File drops or unsupported input require an explicit, safe error; no invisible transfer.
+- **Skeletons, empty/error states, confirmations and keyboard shortcuts:** define focus return, screen-reader announcements, discoverability, collision handling and safe defaults; respect reduced motion.
+- **System tray and native notifications:** proposed platform integration; verify actual Tauri capability and opt-in/notification privacy per OS. Tray must not hide ongoing downloads or pretend shutdown occurred. A tray icon or notification is not evidence of running service health.
+- **Light/dark themes, accent colors and compact mode:** existing tokens and settings are starting points; verify actual persistence, contrast, focus and RTL at all densities before claiming readiness.
+
+## 11. Standalone Prompt 04 v2 for a later approved implementation
+
+> **FLOWGET — PROFESSIONAL DESKTOP UI, READINESS-FIRST**
+>
+> First inspect the current branch, PR #30 and its actual code and tests; do not restart already-open A2 work. Review this plan, original Prompt 04, design tokens and the five-screen POC. Do not modify production code until the user approves a bounded implementation phase and its dependencies.
+>
+> Preserve React, TypeScript, Tauri 2, FlowGet/DeveloApp branding and the existing engine. Design all 15 original destinations and all dashboard, details, interaction and UX requirements in section 10. Use the premium navy/charcoal and blue direction without pixel-copying any reference. Prove the source, availability and freshness of each displayed value; missing data must remain unavailable, never simulated.
+>
+> Inventory actual command and policy support; expose only verified operations. Use a typed IPC boundary, separate view state from backend state, and enforce centralized authorization in the backend for every source. Capture, form submission and queueing are not approval. Under D1, approve-and-start must use the proven central policy. Do not present S20, browser connectivity, persistent history or a not-yet-supported module as working.
+>
+> Before implementation, submit the screen/component/navigation design, a requirement-to-evidence matrix, security and accessibility review, affected files, dependencies, rollback, and tests. Stop for explicit approval. In a later approved phase, implement incrementally in a dedicated scoped PR; test real Tauri dispatch, authorization, engine-to-disk file size/SHA-256, backend-to-UI state, errors and restart behavior. Report commands and exact-SHA CI; compilation and mock previews are not real integration. Do not start Prompt 05, another implementation phase or a merge automatically.
+
+**Current gate unchanged:** the above is a future execution prompt, not permission to implement. PR #30 remains NO-GO pending reliability review and explicit approval.
