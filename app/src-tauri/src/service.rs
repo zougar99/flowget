@@ -12,7 +12,7 @@
 //! through it — the Tauri commands included.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -205,6 +205,9 @@ impl DownloadService {
         let path: PathBuf = task.path();
         let (rt, handle) = spawn(task, EngineOptions::default());
         let deadline = Instant::now() + timeout;
+        // The first read is before the sleep, so a task that finished before
+        // the loop started is not missed; the assignment inside the loop is
+        // then not the one the compiler warned about.
         let mut last = rt.snapshot();
         loop {
             thread::sleep(Duration::from_millis(25));

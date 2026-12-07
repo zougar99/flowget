@@ -239,9 +239,13 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
             // Decision: a window that closes cancels what it started and waits
             // for the threads, instead of leaving them writing into a folder
             // nobody is watching.
+            //
+            // `Window` derefs to `Window<R>`, whose `app_handle()` is the
+            // method; the plain field is private in Tauri 2 and `window.app_handle`
+            // does not exist. `Manager` brings the trait method into scope.
             if let tauri::WindowEvent::CloseRequested { .. } = event {
-                let app = window.app_handle();
-                if let Some(state) = app.try_state::<App>() {
+                use tauri::Manager;
+                if let Some(state) = window.try_state::<App>() {
                     state.shutdown(Duration::from_secs(5));
                 }
             }

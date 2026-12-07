@@ -15,7 +15,7 @@ use std::path::Path;
 
 use flowget_rules::model::{Bootstrap, Download, Settings, Status};
 
-use crate::service::{DownloadService, Outcome};
+use crate::service::DownloadService;
 use crate::App;
 
 type R = Result<(), String>;
