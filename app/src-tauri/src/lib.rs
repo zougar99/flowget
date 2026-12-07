@@ -518,6 +518,14 @@ mod reconciliation_coordination_tests {
             std::thread::yield_now();
         }
         assert!(app.start_ticker());
+        // The ticker increments its counter only after reconcile_once returns.
+        // With the registry locked by this test and the manual pass holding
+        // admission, this can only complete if the ticker is refused entry.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.ticker_passes() == 0 && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let ticker_returned_while_manual_blocked = app.ticker_passes() > 0;
         // A second public caller must skip, rather than block on the held
         // registry lock. It operates on a clone like the ticker does.
         let second = app.clone();
@@ -530,5 +538,6 @@ mod reconciliation_coordination_tests {
         thread.join().unwrap();
         second_thread.join().unwrap();
         assert!(app.stop_ticker(Duration::from_secs(5)));
+        assert!(ticker_returned_while_manual_blocked, "ticker did not skip the occupied reconciliation permit");
     }
 }
