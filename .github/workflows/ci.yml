@@ -249,7 +249,12 @@ jobs:
               echo "```"
             } > rules-comment.md
             cat rules-comment.md
-            gh pr comment "${{ github.event.pull_request.number }}" --body-file rules-comment.md || true
+            pr=$(gh pr list --head "$GITHUB_REF_NAME" --state open --json number --jq ".[0].number")
+            if [ -n "$pr" ]; then
+              gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body-file rules-comment.md || true
+            else
+              echo "no open pull request for $GITHUB_REF_NAME: the comment is skipped"
+            fi
             exit "$code"
           fi
           echo "the rules pass with no window" >> "$GITHUB_STEP_SUMMARY"
@@ -298,7 +303,12 @@ jobs:
               echo "```"
             } > ../shell-comment.md
             cat ../shell-comment.md
-            gh pr comment "${{ github.event.pull_request.number }}" --body-file ../shell-comment.md || true
+            pr=$(gh pr list --head "$GITHUB_REF_NAME" --state open --json number --jq ".[0].number")
+            if [ -n "$pr" ]; then
+              gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body-file ../shell-comment.md || true
+            else
+              echo "no open pull request for $GITHUB_REF_NAME: the comment is skipped"
+            fi
             exit "$code"
           fi
           echo "the shell compiles" >> "$GITHUB_STEP_SUMMARY"
@@ -357,7 +367,12 @@ jobs:
             echo "Run: \`${{ github.run_id }}\`"
           } > comment.md
           cat comment.md
-          gh pr comment "${{ github.event.pull_request.number }}" --body-file comment.md || true
+          pr=$(gh pr list --head "$GITHUB_REF_NAME" --state open --json number --jq ".[0].number")
+          if [ -n "$pr" ]; then
+            gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body-file comment.md || true
+          else
+            echo "no open pull request for $GITHUB_REF_NAME: the comment is skipped"
+          fi
 
 
   # The style of the code is not a matter of taste once more than one person
