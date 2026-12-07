@@ -283,8 +283,12 @@ jobs:
           # `which` first: a `cargo` that is not on PATH writes nothing to the
           # log, and every later diagnostic then reports an empty file as if
           # the build had failed silently.
+          set -x
+          echo "pwd: $(pwd)"
+          echo "PATH: $PATH"
           echo "cargo: $(command -v cargo || echo NOT-FOUND)"
           echo "rustc: $(command -v rustc || echo NOT-FOUND)"
+          ls -la
           cargo --version
           set +e
           cargo check --message-format=short --all-targets 2>&1 | tee shell.log
@@ -302,12 +306,13 @@ jobs:
             # `file:line: error[E0308]: ...` and a filter that expects a space
             # before "error" matched nothing, which is how this step posted an
             # empty comment twice. The tail of the log is taken whole.
-            tail -c 12000 shell.log > ../shell.tail
             {
               echo "### the shell does not compile"
               echo
+              echo "**the log is $(wc -c < shell.log) bytes**"
+              echo
               echo "```"
-              cat ../shell.tail
+              head -c 14000 shell.log
               echo "```"
             } > ../shell-comment.md
             cat ../shell-comment.md
