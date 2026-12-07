@@ -306,16 +306,26 @@ jobs:
             # `file:line: error[E0308]: ...` and a filter that expects a space
             # before "error" matched nothing, which is how this step posted an
             # empty comment twice. The tail of the log is taken whole.
-            # The log goes in as a quoted block, not a fenced one. A fenced
-            # block was pasted and arrived empty twice: the compiler's output
-            # on this runner carries a character the fence does not survive.
-            # An indented block has no delimiter to lose.
+            # Three lessons are baked into these five lines:
+            # 1. a fenced block arrived empty, so the log is pasted indented;
+            # 2. cargo colours its output, and the escapes survive into the
+            #    comment, so they are stripped;
+            # 3. `head` on a 25 KB log showed only "Downloaded crates", because
+            #    the compiler speaks last. The errors are selected, then tailed.
             {
               echo "### the shell does not compile"
               echo
               echo "**the log is $(wc -c < shell.log) bytes**"
               echo
-              sed -e 's/^/    /' shell.log | head -c 12000
+              sed -e 's/\x1b\[[0-9;]*m//g' shell.log \
+                | grep -vE '^\s*(Downloaded|Downloading|Updating|Locking|Adding|Compiling|Checking)' \
+                | grep -E 'error|warning|-->|^ *\||^ *=' \
+                | tail -n 60 \
+                | sed -e 's/^/    /'
+              echo
+              echo "last 20 lines, unfiltered:"
+              echo
+              tail -n 20 shell.log | sed -e 's/\x1b\[[0-9;]*m//g' -e 's/^/    /'
             } > ../shell-comment.md
             cat ../shell-comment.md
             pr=$(gh pr list --head "$GITHUB_REF_NAME" --state open --json number --jq ".[0].number")
