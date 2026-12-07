@@ -399,8 +399,11 @@ jobs:
             echo "### download_e2e — the B2 test evidence"
             echo
             echo '```'
-            grep -E "^(test |running |test result)|^error|^  -->|^   =|^note:|unresolved|cannot find|no function" \
-              app/src-tauri/e2e.log 2>/dev/null | head -80 || true
+            # The failure detail is on the lines after "failures:", and the
+            # panic line names the assertion. Printed separately because a
+            # `--nocapture` test log interleaves them with the passes.
+            sed -e 's/\x1b\[[0-9;]*m//g' app/src-tauri/e2e.log 2>/dev/null \
+              | sed -n '/^failures:/,$p' | head -40 || true
             echo '```'
             echo
             echo "Run: \`${{ github.run_id }}\`"
