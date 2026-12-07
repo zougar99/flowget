@@ -37,6 +37,16 @@ pub struct Task {
     pub handle: Option<JoinHandle<()>>,
 }
 
+// The permit is shared by every clone and acquired at the public entry point,
+// not just by the ticker. A skipped pass can be retried on the next tick.
+struct ReconcilePermit<'a>(&'a AtomicBool);
+
+impl Drop for ReconcilePermit<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 pub struct App {
     pub store: Arc<Store>,
     pub service: crate::service::DownloadService,
@@ -55,6 +65,7 @@ pub struct App {
     /// set may read a registry that is being drained, and there is no reason
     /// for it to.
     stopping: Arc<AtomicBool>,
+    reconcile_busy: Arc<AtomicBool>,
 }
 
 impl App {
@@ -68,6 +79,7 @@ impl App {
             engine_enabled: true,
             ticker: Mutex::new(crate::ticker::Ticker::new()),
             stopping: Arc::new(AtomicBool::new(false)),
+            reconcile_busy: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -86,6 +98,7 @@ impl App {
             engine_enabled: true,
             ticker: Mutex::new(crate::ticker::Ticker::new()),
             stopping: Arc::new(AtomicBool::new(false)),
+            reconcile_busy: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -130,6 +143,18 @@ impl App {
         // `shutdown` is draining. It would find nothing and do nothing, but it
         // can hold the tasks lock while `shutdown` wants it, so it does not
         // start at all.
+        if self.stopping.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
+
+        // Non-blocking admission keeps ticker shutdown from waiting for a
+        // manual caller. All callers and clones use the same permit. A guard
+        // releases it on every return path, including unwinding.
+        if self.reconcile_busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            return Vec::new();
+        }
+        let _permit = ReconcilePermit(&self.reconcile_busy);
+        // Shutdown may have started between the first check and admission.
         if self.stopping.load(Ordering::SeqCst) {
             return Vec::new();
         }
@@ -312,6 +337,7 @@ impl Clone for App {
             engine_enabled: self.engine_enabled,
             ticker: Mutex::new(crate::ticker::Ticker::new()),
             stopping: self.stopping.clone(),
+            reconcile_busy: self.reconcile_busy.clone(),
         }
     }
 }
@@ -374,4 +400,41 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
                 }
             }
         })
+}
+
+#[cfg(test)]
+mod reconciliation_coordination_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn manual_call_and_ticker_share_the_reconciliation_permit() {
+        let app = App::new();
+        let tasks = app.tasks.lock().unwrap();
+        let manual = app.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let result = manual.reconcile_once();
+            done_tx.send(result).unwrap();
+        });
+        // The manual call takes the shared permit, then blocks on tasks.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.reconcile_busy.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "manual call did not enter");
+            std::thread::yield_now();
+        }
+        assert!(app.start_ticker());
+        // A second public caller must skip, rather than block on the held
+        // registry lock. It operates on a clone like the ticker does.
+        let second = app.clone();
+        let (tx, rx) = mpsc::channel();
+        let second_thread = std::thread::spawn(move || tx.send(second.reconcile_once()).unwrap());
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().is_empty());
+        assert!(app.reconcile_busy.load(Ordering::Acquire));
+        drop(tasks);
+        assert!(done_rx.recv_timeout(Duration::from_secs(5)).unwrap().is_empty());
+        thread.join().unwrap();
+        second_thread.join().unwrap();
+        assert!(app.stop_ticker(Duration::from_secs(5)));
+    }
 }

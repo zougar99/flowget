@@ -370,7 +370,7 @@ jobs:
           # status and this step is green while the test is red. That bug shipped
           # once in this very workflow and hid a failing test for a whole run.
           set -uo pipefail
-          cargo test --test download_e2e --test app_path -- --nocapture 2>&1 | tee e2e.log
+          cargo test --lib --test download_e2e --test app_path -- --nocapture 2>&1 | tee e2e.log
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
             # The job log lives in a blob store the agent sandbox cannot read.
