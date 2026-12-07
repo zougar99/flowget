@@ -273,6 +273,8 @@ jobs:
       - name: Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: The shell compiles against the rules
+        id: shellcheck
+        continue-on-error: true
         working-directory: app/src-tauri
         shell: bash
         env:
@@ -315,9 +317,23 @@ jobs:
             else
               echo "no open pull request for $GITHUB_REF_NAME: the comment is skipped"
             fi
-            exit "$code"
+          else
+            echo "the shell compiles" >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo "the shell compiles" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the compile log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shell-compile-log
+          path: app/src-tauri/shell.log
+          if-no-files-found: warn
+
+      - name: Stop if the shell did not compile
+        if: steps.shellcheck.outcome == 'failure'
+        run: |
+          echo "::error title=the shell::it did not compile; see the shell-compile-log artifact"
+          exit 1
 
       # The end-to-end download test. `cargo check` above does not compile
       # `tests/`, so a test that never ran used to look like a test that
