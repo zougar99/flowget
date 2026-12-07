@@ -43,3 +43,4 @@ site/.cache/
 
 # Source snapshots handed to reviewers (build artifacts, not source)
 flowget-source-*.zip
+flowget-audit-*.zip
