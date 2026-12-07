@@ -166,6 +166,17 @@ impl App {
                 let Some(row) = self.store.downloads().into_iter().find(|d| d.id == id) else {
                     continue;
                 };
+                // A fast finish: the engine may complete between two passes,
+                // so the first snapshot this pass sees is already `Complete`.
+                // The state machine has no `Starting → Verifying` edge on
+                // purpose, and it is right not to: `Downloading` is what
+                // happened, and the row must pass through it rather than
+                // skipping it. Without this line the row stays `Starting` for
+                // ever, which is exactly the failure the ticker's absence had
+                // hidden.
+                if matches!(row.status, Status::Queued | Status::Starting) {
+                    self.store.reconcile(&id, Status::Downloading, snap.downloaded, snap.total, snap.speed, None);
+                }
                 let path = std::path::Path::new(&row.save_dir).join(&row.name);
                 let verdict = if path.is_file() {
                     Status::Completed
