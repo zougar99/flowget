@@ -78,7 +78,7 @@ function seed(): { downloads: Download[]; categories: Category[]; settings: Sett
 
   const settings: Settings = {
     theme: "dark",
-    accent: "flow",
+    accent: "violet",
     density: "comfortable",
     maxConnections: 8,
     globalSpeedLimit: 0,
@@ -165,7 +165,7 @@ export class DemoBackend {
     // a silent no-op: say so.
     const known = [
       "bootstrap", "start_items", "pause_items", "resume_items", "cancel_items", "retry_items",
-      "delete_items", "approve_items", "reject_items", "update_settings", "get_downloads", "reveal_path",
+      "delete_items", "approve_items", "reject_items", "update_settings", "get_downloads", "add_download", "reveal_path",
     ];
     if (!known.includes(cmd)) throw new Error(`unknown command: ${cmd}`);
 
@@ -193,7 +193,7 @@ export class DemoBackend {
         for (const d of this.ids(ids)) if (d.status === "downloading" || d.status === "starting") d.status = "paused";
         break;
       case "resume_items":
-        for (const d of this.ids(ids)) if (d.status === "paused") d.status = "starting";
+        for (const d of this.ids(ids)) if (d.status === "paused" || d.status === "queued") d.status = "starting";
         break;
       case "cancel_items":
         for (const d of this.ids(ids)) if (d.status !== "completed") d.status = "cancelled";
@@ -216,6 +216,48 @@ export class DemoBackend {
         return this.settings;
       case "get_downloads":
         return this.downloads;
+      case "add_download": {
+        const input = args as { url?: string; source?: Source; name?: string };
+        const url = input.url?.trim() ?? "";
+        let parsed: URL;
+        try {
+          parsed = new URL(url);
+        } catch {
+          throw new Error("Enter a valid HTTP or HTTPS address");
+        }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          throw new Error("Only HTTP and HTTPS addresses are supported");
+        }
+        const pathName = parsed.pathname.split("/").filter(Boolean).pop();
+        let suggestedName = pathName ?? "download";
+        try {
+          suggestedName = decodeURIComponent(suggestedName);
+        } catch {
+          // Keep the literal segment if the URL contains malformed escapes.
+        }
+        const name = (input.name?.trim() || suggestedName).replace(/[\\/:*?\"<>|\u0000-\u001f]/g, "_") || "download";
+        const added: Download = {
+          id: `manual-${now()}-${Math.random().toString(36).slice(2, 8)}`,
+          name,
+          url: parsed.href,
+          saveDir: this.categories[0]?.saveDir ?? "Downloads",
+          size: 0,
+          downloaded: 0,
+          speed: 0,
+          status: "queued",
+          source: "manual",
+          category: "other",
+          queue: null,
+          connections: this.settings.maxConnections,
+          addedAt: now(),
+          finishedAt: null,
+          error: null,
+          samples: [],
+        };
+        this.downloads = [added, ...this.downloads];
+        this.push();
+        return added;
+      }
       case "reveal_path":
         // The browser has no filesystem: a toast is the honest answer here.
         this.emit({ kind: "toast", level: "info", message: `Would open ${a.path} in Explorer (desktop build only)` });

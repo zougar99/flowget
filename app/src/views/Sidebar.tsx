@@ -42,16 +42,11 @@ export function Sidebar() {
       <Nav view={{ kind: "failed" }} icon="reject" label="Failed" extra={<Count n={c.failed} />} />
       <Nav view={{ kind: "history" }} icon="clock" label="History" />
 
-      <div className="side-group t-caption-3">Browsers</div>
-      <div className="side-item t-body-5" style={{ cursor: "default" }}>
-        <span className="dot dot--online" aria-hidden="true" />
-        <span className="side-item__label">Chrome</span>
-        <span className="t-caption-5" style={{ color: "var(--text-tertiary)" }}>connected</span>
-      </div>
-      <div className="side-item t-body-5" style={{ cursor: "default" }}>
-        <span className="dot dot--idle" aria-hidden="true" />
-        <span className="side-item__label">Firefox</span>
-        <span className="t-caption-5" style={{ color: "var(--text-tertiary)" }}>waiting</span>
+      <div className="side-group t-caption-3">Browser integration</div>
+      <div className="side-item t-body-5" style={{ cursor: "default" }} aria-label="Browser connector is not connected">
+        <span className="dot dot--off" aria-hidden="true" />
+        <span className="side-item__label">Connector</span>
+        <span className="t-caption-5" style={{ color: "var(--text-tertiary)" }}>not connected</span>
       </div>
 
       <div style={{ flex: 1 }} />

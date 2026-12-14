@@ -137,20 +137,32 @@ pub fn delete(app: &App, ids: &[String], delete_file: Option<bool>) -> R {
     if delete_file == Some(true) {
         return Err("deleting the file on disk needs the confirm dialog (not wired yet)".into());
     }
-    app.store.remove(ids);
-    Ok(())
+    app.store.remove(ids)
 }
 
 pub fn update_settings(app: &App, patch: Settings) -> Result<Settings, String> {
-    Ok(app.store.update_settings(patch))
+    app.store.update_settings(patch)
 }
 
-#[allow(unused_variables)]
-pub fn reveal_path(path: String) -> R {
-    // The opener plugin is the one that knows the platform's file manager; it
-    // needs an `AppHandle`, so the thin wrapper in `commands.rs` does the work
-    // and this body stays for the tests that assert the refusal rules.
-    Ok(())
+pub fn reveal_path(app: &App, path: String) -> R {
+    let requested = Path::new(&path);
+    let is_download_directory = app.store.downloads().iter().any(|row| Path::new(&row.save_dir) == requested);
+    if !is_download_directory {
+        return Err("refusing to open a folder that is not a download destination".into());
+    }
+    std::fs::create_dir_all(requested)
+        .map_err(|error| format!("cannot open {}: {error}", requested.display()))?;
+
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("explorer").arg(requested).spawn();
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(requested).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open").arg(requested).spawn();
+
+    result
+        .map(|_| ())
+        .map_err(|error| format!("could not open {}: {error}", requested.display()))
 }
 
 /// Add a download from a URL the user typed or a source that captured it.
@@ -172,7 +184,7 @@ pub fn add_download(app: &App, url: &str, source: flowget_rules::model::Source, 
         .or_else(|| url.rsplit('/').next().map(|n| crate::service::safe_name(n)))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "download".to_string());
-    Ok(app.store.add_capture(&file, url, source))
+    app.store.add_capture(&file, url, source)
 }
 
 #[cfg(test)]
@@ -212,6 +224,13 @@ mod tests {
         let a = app();
         let added = add_download(&a, "https://example.com/x.bin", Source::Chrome, None).unwrap();
         assert_eq!(added.status, Status::PendingApproval);
+    }
+
+    #[test]
+    fn reveal_refuses_paths_that_are_not_a_download_destination() {
+        let a = app();
+        let refused = reveal_path(&a, std::env::temp_dir().join("unrelated").to_string_lossy().into_owned());
+        assert!(refused.unwrap_err().contains("not a download destination"));
     }
 
     #[test]

@@ -63,8 +63,9 @@ export function SettingsView() {
     // so the change is instant, and the backend keeps the preference.
     if (p.theme) document.documentElement.dataset.theme = p.theme;
     if (p.accent) document.documentElement.dataset.accent = p.accent;
-    set((st) => ({ ...st, settings: st.settings ? { ...st.settings, ...p } : st.settings }));
-    void attempt(set, () => api.updateSettings(p));
+    const next = { ...s, ...p };
+    set((st) => ({ ...st, settings: next }));
+    void attempt(set, () => api.updateSettings(next));
   };
 
   return (

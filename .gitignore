@@ -39,4 +39,5 @@ Desktop.ini
 app/node_modules/
 app/dist/
 app/src-tauri/target/
+app/winui/artifacts/
 site/.cache/

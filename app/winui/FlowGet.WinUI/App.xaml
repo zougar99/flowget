@@ -1,0 +1,26 @@
+<Application
+    x:Class="FlowGet.WinUI.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Microsoft.UI.Xaml.Controls"
+    RequestedTheme="Dark">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <controls:XamlControlsResources />
+      </ResourceDictionary.MergedDictionaries>
+      <SolidColorBrush x:Key="FlowAccentBrush" Color="#8B7CFF" />
+      <SolidColorBrush x:Key="FlowSurfaceBrush" Color="#FF111218" />
+      <SolidColorBrush x:Key="FlowCardBrush" Color="#FF1A1B23" />
+      <SolidColorBrush x:Key="FlowStrokeBrush" Color="#FF2B2C37" />
+      <SolidColorBrush x:Key="FlowMutedBrush" Color="#FF9B9DAC" />
+      <Style x:Key="AccentButtonStyle" TargetType="Button">
+        <Setter Property="Background" Value="#FF7564E8" />
+        <Setter Property="Foreground" Value="White" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="14,8" />
+        <Setter Property="CornerRadius" Value="8" />
+      </Style>
+    </ResourceDictionary>
+  </Application.Resources>
+</Application>

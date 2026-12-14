@@ -70,8 +70,8 @@ pub async fn update_settings(app: State<'_, App>, patch: Settings) -> Result<Set
 }
 
 #[tauri::command]
-pub async fn reveal_path(path: String) -> R {
-    commands_api::reveal_path(path)
+pub async fn reveal_path(app: State<'_, App>, path: String) -> R {
+    commands_api::reveal_path(&app, path)
 }
 
 /// A URL the user typed, or a source that captured one.

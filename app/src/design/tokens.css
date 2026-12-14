@@ -462,7 +462,7 @@
   --leading-4xl: 40px;
 
   /* One typeface per file; no italics; nothing above bold. */
-  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Segoe UI Variable", "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, mono;
 
   --weight-regular: 400;
@@ -516,9 +516,9 @@
 
 /* ---- geometry ----------------------------------------------------------- */
 :root {
-  --sidebar-w: 232px;
-  --row-h: 56px;
-  --titlebar-h: 48px;
-  --statusbar-h: 32px;
-  --content-max: 1200px;
+  --sidebar-w: 248px;
+  --row-h: 64px;
+  --titlebar-h: 52px;
+  --statusbar-h: 30px;
+  --content-max: 1360px;
 }

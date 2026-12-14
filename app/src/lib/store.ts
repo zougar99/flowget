@@ -3,7 +3,7 @@
 // whether a download may start.
 import { createContext, useContext } from "react";
 import type { Bootstrap, CoreEvent, Download, Settings, Stats, View } from "./types";
-import { api, onCoreEvent } from "./api";
+import { api, inTauri, onCoreEvent } from "./api";
 
 export interface Toast {
   id: number;
@@ -55,13 +55,74 @@ export async function boot(set: Setter): Promise<() => void> {
       stats: b.stats,
       version: b.version,
     }));
-    return await onCoreEvent((e: CoreEvent) => {
+    const unlisten = await onCoreEvent((e: CoreEvent) => {
       if (e.kind === "updated") set((s) => ({ ...s, downloads: e.downloads }));
       else if (e.kind === "stats") set((s) => ({ ...s, stats: e.stats }));
       else if (e.kind === "settings") set((s) => ({ ...s, settings: e.settings }));
       else if (e.kind === "toast")
         set((s) => ({ ...s, toasts: [...s.toasts, { id: toastId++, level: e.level, message: e.message }] }));
     });
+
+    // Until the desktop shell emits CoreEvents, read its authoritative store
+    // on a short interval. The backend ticker reconciles engine snapshots into
+    // that store, so the installed app gets live progress without demo timers.
+    let stopped = false;
+    let refreshing = false;
+    const refresh = async () => {
+      if (refreshing || stopped) return;
+      refreshing = true;
+      try {
+        const snapshot = await api.getDownloads();
+        if (stopped) return;
+        set((s) => {
+          const previous = new Map(s.downloads.map((download) => [download.id, download]));
+          const downloads = snapshot.map((download) => {
+            const old = previous.get(download.id);
+            const active = download.status === "starting" || download.status === "downloading" || download.status === "verifying";
+            const advanced = !old || old.downloaded !== download.downloaded || old.speed !== download.speed;
+            const samples = active
+              ? advanced ? [...(old?.samples ?? download.samples), download.speed].slice(-40) : (old?.samples ?? download.samples)
+              : download.samples;
+            return { ...download, samples };
+          });
+          const sameRows = s.downloads.length === downloads.length && downloads.every((download, index) => {
+            const old = s.downloads[index];
+            return old.id === download.id && old.status === download.status && old.downloaded === download.downloaded &&
+              old.size === download.size && old.speed === download.speed && old.name === download.name &&
+              old.error === download.error && old.samples.length === download.samples.length;
+          });
+          if (sameRows) return s;
+
+          const active = downloads.filter((d) => d.status === "starting" || d.status === "downloading" || d.status === "verifying");
+          return {
+            ...s,
+            downloads,
+            stats: s.stats ? {
+              ...s.stats,
+              activeSpeed: active.reduce((sum, d) => sum + d.speed, 0),
+              activeCount: active.length,
+              queuedCount: downloads.filter((d) => d.status === "queued").length,
+              pendingCount: downloads.filter((d) => d.status === "pendingApproval").length,
+              totalDownloaded: downloads.reduce((sum, d) => sum + d.downloaded, 0),
+            } : s.stats,
+          };
+        });
+      } catch {
+        // A single missed poll is transient; command errors still surface from
+        // the action that caused them instead of filling the toast stack.
+      } finally {
+        refreshing = false;
+      }
+    };
+    let timer: number | undefined;
+    if (inTauri) {
+      timer = window.setInterval(() => void refresh(), 350);
+    }
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearInterval(timer);
+      unlisten();
+    };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     set((s) => ({ ...s, ready: true, error: message }));

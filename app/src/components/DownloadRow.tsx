@@ -139,11 +139,11 @@ export function DownloadRow({ d }: { d: Download }) {
               <Icon name="pause" size={16} />
             </button>
           ) : d.status === "paused" || d.status === "queued" ? (
-            <button className="btn btn--icon" title="Resume" aria-label={`Resume ${d.name}`} onClick={() => void attempt(set, () => api.resume([d.id]))}>
+            <button className="btn btn--icon" title={d.status === "queued" ? "Start" : "Resume"} aria-label={`${d.status === "queued" ? "Start" : "Resume"} ${d.name}`} onClick={() => void attempt(set, () => api.resume([d.id]))}>
               <Icon name="play" size={16} />
             </button>
           ) : d.status === "failed" ? (
-            <button className="btn btn--icon" title="Retry" aria-label={`Retry ${d.name}`} onClick={() => void attempt(set, () => api.retry([d.id]))}>
+            <button className="btn btn--icon" title="Retry" aria-label={`Retry ${d.name}`} onClick={() => void attempt(set, async () => { await api.retry([d.id]); await api.start([d.id]); })}>
               <Icon name="retry" size={16} />
             </button>
           ) : null}

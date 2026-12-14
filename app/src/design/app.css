@@ -210,6 +210,7 @@
 .list { display: flex; flex-direction: column; gap: var(--spacing-75); }
 
 .row {
+  animation: row-arrive 180ms var(--ease) both;
   display: grid;
   grid-template-columns: 40px minmax(0, 1fr) 168px 132px 88px;
   align-items: center;
@@ -255,6 +256,10 @@
   white-space: nowrap;
 }
 .badge--active { background: var(--surface-info-subtle); color: var(--text-info); }
+.badge--active::before {
+  content: ""; width: 6px; height: 6px; flex: none; border-radius: var(--radius-full);
+  background: currentColor; animation: status-pulse 1.6s ease-in-out infinite;
+}
 .badge--wait { background: var(--surface-warning-subtle); color: var(--text-warning); }
 .badge--ok { background: var(--surface-success-subtle); color: var(--text-success); }
 .badge--fail { background: var(--surface-error-subtle); color: var(--text-error); }
@@ -333,6 +338,41 @@
 
 .divider { height: 1px; background: var(--border-primary); margin: var(--spacing-100) 0; }
 
+/* ---- add-download dialog ------------------------------------------------- */
+.dialog-backdrop {
+  animation: backdrop-in 140ms ease-out both;
+  position: fixed; inset: 0; z-index: 40;
+  display: grid; place-items: center;
+  padding: var(--spacing-300);
+  background: var(--overlay-lg);
+}
+.dialog {
+  animation: dialog-in 180ms var(--ease) both;
+  width: min(520px, 100%);
+  padding: var(--spacing-300);
+  background: var(--surface-secondary);
+  box-shadow: 0 16px 48px var(--overlay-lg);
+}
+.dialog__header { display: flex; align-items: flex-start; gap: var(--spacing-200); margin-bottom: var(--spacing-300); }
+.dialog__header > div { flex: 1; }
+.dialog__header h2 { margin: 0 0 var(--spacing-50); color: var(--text-primary); }
+.dialog__header p { margin: 0; color: var(--text-tertiary); }
+.dialog__field { display: flex; flex-direction: column; gap: var(--spacing-75); margin-bottom: var(--spacing-200); }
+.dialog__input {
+  width: 100%; min-height: 38px; padding: 0 var(--spacing-100);
+  border: 1px solid var(--border-primary); border-radius: var(--radius-8);
+  background: var(--surface-primary); color: var(--text-primary); outline: none;
+}
+.dialog__input:hover { border-color: var(--border-tertiary); }
+.dialog__input:focus-visible { border-color: var(--border-action-primary); box-shadow: 0 0 0 2px var(--surface-info-subtle); }
+.dialog__input[aria-invalid="true"] { border-color: var(--border-error); }
+.dialog__error { margin: 0 0 var(--spacing-200); color: var(--text-error); }
+.dialog__actions { display: flex; justify-content: flex-end; gap: var(--spacing-75); padding-top: var(--spacing-100); }
+
+.startup-error { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--spacing-100); padding: var(--spacing-400); text-align: center; color: var(--text-primary); }
+.startup-error h1, .startup-error p { margin: 0; }
+.startup-error p { max-width: 60ch; color: var(--text-secondary); overflow-wrap: anywhere; }
+
 /* ---- empty state -------------------------------------------------------- */
 .empty { display: grid; place-items: center; text-align: center; padding: var(--spacing-800) var(--spacing-300); }
 .empty__mark { opacity: 0.9; border-radius: var(--radius-16); }
@@ -371,6 +411,17 @@
 .toast--error { border-color: var(--border-error); }
 .toast--error .toast__icon { color: var(--icon-error); }
 .toast--info .toast__icon { color: var(--icon-info); }
+
+@keyframes row-arrive {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes dialog-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes status-pulse { 50% { opacity: 0.45; transform: scale(0.75); } }
 
 /* ---- responsive --------------------------------------------------------- */
 @media (max-width: 1080px) {
