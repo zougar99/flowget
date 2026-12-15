@@ -464,17 +464,35 @@ jobs:
             $failed = $true
           }
           if ($failed) {
-            $diagnostics = Select-String -Path winui-build.log -Pattern '(?i)(: error(\[|:|\s)|error\s+(MC|WMC|XDG|MSB)\d+|(?:build|publish|compile|xaml).{0,30}(failed|error)|exception|exit code|XamlCompiler\.exe)' | Select-Object -Last 30
-            $diagnostics | ForEach-Object { Write-Host "::error title=winui-build::$($_.Line)" }
-            if (-not $diagnostics) {
-              Get-Content winui-build.log -Tail 40 | ForEach-Object { Write-Host "::error title=winui-build::$_" }
+            $compilerOutputFiles = Get-ChildItem app/winui/FlowGet.WinUI/obj -Filter output.json -Recurse -ErrorAction SilentlyContinue
+            foreach ($file in $compilerOutputFiles) {
+              try {
+                $payload = Get-Content $file.FullName -Raw | ConvertFrom-Json
+                $entries = @($payload.MSBuildLogEntries)
+                $details = @($entries | Where-Object { $_.ErrorCode -or $_.Message -match '(?i)\b(error|exception|failed|cannot|unable)\b' })
+                if (-not $details) {
+                  $details = @($entries | Where-Object { $_.Message -notmatch 'Xaml Compiler Marker:.*perfXC_' } | Select-Object -Last 25)
+                }
+                foreach ($entry in $details) {
+                  $line = "XAML compiler [$($entry.ErrorCode)]: $($entry.Message)"
+                  Add-Content winui-build.log $line
+                }
+                foreach ($property in $payload.PSObject.Properties | Where-Object { $_.Name -match '(?i)error|exception|diagnostic' }) {
+                  Add-Content winui-build.log "XAML compiler $($property.Name): $($property.Value | ConvertTo-Json -Depth 5 -Compress)"
+                }
+              } catch {
+                Add-Content winui-build.log "Could not parse XAML compiler output $($file.FullName): $_"
+              }
             }
+            $diagnostics = Select-String -Path winui-build.log -Pattern '(?i)(: error(\[|:|\s)|error\s+(MC|WMC|XDG|MSB)\d+|(?:build|publish|compile|xaml).{0,30}(failed|error)|exception|exit code|XamlCompiler\.exe)' | Select-Object -Last 25
             @('## WinUI installer build diagnostics', '```text') | Add-Content $env:GITHUB_STEP_SUMMARY
-            $diagnostics | ForEach-Object { $_.Line } | Add-Content $env:GITHUB_STEP_SUMMARY
-            Get-ChildItem app/winui/FlowGet.WinUI/obj -Filter output.json -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
-              "XAML compiler output file: $($_.FullName)" | Add-Content $env:GITHUB_STEP_SUMMARY
-              Get-Content $_.FullName | Add-Content $env:GITHUB_STEP_SUMMARY
-              Write-Host "::error title=xaml-compiler-output::$(Get-Content $_.FullName -Raw)"
+            if ($diagnostics) {
+              $diagnostics | ForEach-Object {
+                Add-Content $env:GITHUB_STEP_SUMMARY $_.Line
+                Write-Host "::error title=winui-build::$($_.Line)"
+              }
+            } else {
+              Get-Content winui-build.log -Tail 40 | ForEach-Object { Add-Content $env:GITHUB_STEP_SUMMARY $_ }
             }
             '```' | Add-Content $env:GITHUB_STEP_SUMMARY
             exit 1
@@ -485,6 +503,7 @@ jobs:
           name: flowget-winui-output
           path: |
             app/winui/artifacts/FlowGet-Setup.exe
+            app/winui/FlowGet.WinUI/obj/**/output.json
             winui-build.log
           if-no-files-found: warn
 
