@@ -172,11 +172,11 @@ public sealed partial class MainWindow : Window
         ViewModel.SelectedDownload = DownloadList.SelectedItem as DownloadItem;
     }
 
-    private async void ApproveSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(ViewModel.StartSelectedAsync, "Could not approve download");
-    private async void PauseSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(ViewModel.PauseSelectedAsync, "Could not pause download");
-    private async void StartSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(ViewModel.StartSelectedAsync, "Could not start download");
-    private async void RetrySelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(ViewModel.RetrySelectedAsync, "Could not retry download");
-    private async void CancelSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(ViewModel.CancelSelectedAsync, "Could not cancel download");
+    private async void ApproveSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(() => ViewModel.StartSelectedAsync(), "Could not approve download");
+    private async void PauseSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(() => ViewModel.PauseSelectedAsync(), "Could not pause download");
+    private async void StartSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(() => ViewModel.StartSelectedAsync(), "Could not start download");
+    private async void RetrySelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(() => ViewModel.RetrySelectedAsync(), "Could not retry download");
+    private async void CancelSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(() => ViewModel.CancelSelectedAsync(), "Could not cancel download");
 
     private async void RemoveSelected_Click(object sender, RoutedEventArgs e)
     {
@@ -190,10 +190,10 @@ public sealed partial class MainWindow : Window
             XamlRoot = RootGrid.XamlRoot
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        await RunActionAsync(ViewModel.RemoveSelectedAsync, "Could not remove download");
+        await RunActionAsync(() => ViewModel.RemoveSelectedAsync(), "Could not remove download");
     }
 
-    private async void RevealSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(ViewModel.RevealSelectedAsync, "Could not open download folder");
+    private async void RevealSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(() => ViewModel.RevealSelectedAsync(), "Could not open download folder");
 
     private void CloseDetails_Click(object sender, RoutedEventArgs e)
     {
