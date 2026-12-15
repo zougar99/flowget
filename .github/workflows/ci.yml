@@ -464,12 +464,14 @@ jobs:
             $failed = $true
           }
           if ($failed) {
-            $diagnostics = Select-String -Path winui-build.log -Pattern '(?i)(error|failed|exception|not found|cannot|exit code)' | Select-Object -Last 15
-            if ($diagnostics) {
-              $diagnostics | ForEach-Object { Write-Host "::error title=winui-build::$($_.Line)" }
-            } else {
-              Get-Content winui-build.log -Tail 15 | ForEach-Object { Write-Host "::error title=winui-build::$_" }
+            $diagnostics = Select-String -Path winui-build.log -Pattern '(?i)(\.xaml|XamlCompiler|error\s+(MC|WMC|XDG|MSB)\d+|error|failed|exception|not found|cannot|exit code)' | Select-Object -Last 60
+            $diagnostics | ForEach-Object { Write-Host "::error title=winui-build::$($_.Line)" }
+            if (-not $diagnostics) {
+              Get-Content winui-build.log -Tail 40 | ForEach-Object { Write-Host "::error title=winui-build::$_" }
             }
+            @('## WinUI installer build diagnostics', '```text') | Add-Content $env:GITHUB_STEP_SUMMARY
+            $diagnostics | ForEach-Object { $_.Line } | Add-Content $env:GITHUB_STEP_SUMMARY
+            '```' | Add-Content $env:GITHUB_STEP_SUMMARY
             exit 1
           }
       - uses: actions/upload-artifact@v4

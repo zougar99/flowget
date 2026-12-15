@@ -18,6 +18,7 @@ try {
 
     dotnet publish $ProjectDir -c Release -r win-x64 --self-contained true `
         -p:WindowsAppSDKSelfContained=true `
+        -v:diag `
         -o (Join-Path $Artifacts 'publish')
     if ($LASTEXITCODE -ne 0) { throw '.NET WinUI publish failed.' }
     if (-not (Test-Path (Join-Path $Artifacts 'publish\FlowGet.WinUI.exe'))) { throw 'The WinUI executable was not produced.' }
