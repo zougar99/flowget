@@ -471,6 +471,11 @@ jobs:
             }
             @('## WinUI installer build diagnostics', '```text') | Add-Content $env:GITHUB_STEP_SUMMARY
             $diagnostics | ForEach-Object { $_.Line } | Add-Content $env:GITHUB_STEP_SUMMARY
+            Get-ChildItem app/winui/FlowGet.WinUI/obj -Filter output.json -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+              "XAML compiler output file: $($_.FullName)" | Add-Content $env:GITHUB_STEP_SUMMARY
+              Get-Content $_.FullName | Add-Content $env:GITHUB_STEP_SUMMARY
+              Write-Host "::error title=xaml-compiler-output::$(Get-Content $_.FullName -Raw)"
+            }
             '```' | Add-Content $env:GITHUB_STEP_SUMMARY
             exit 1
           }
