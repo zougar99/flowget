@@ -478,6 +478,7 @@ mod tests {
         let item = store.add_capture("small.zip", "https://example.com/small.zip", Source::Manual).unwrap();
         store.transition(&[item.id.clone()], Status::Starting).unwrap();
         store.reconcile(&item.id, Status::Downloading, 128, 128, 0.0, None);
+        store.reconcile(&item.id, Status::Verifying, 128, 128, 0.0, None);
         store.reconcile(&item.id, Status::Completed, 128, 128, 0.0, None);
         assert_eq!(store.bootstrap().stats.total_downloaded - before, 128);
     }

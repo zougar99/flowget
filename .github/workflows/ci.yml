@@ -453,12 +453,28 @@ jobs:
           Add-Content $env:GITHUB_PATH 'C:\Program Files (x86)\Inno Setup 6'
       - name: Build native app and installer
         shell: pwsh
-        run: ./app/winui/Build-Windows.ps1
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $failed = $false
+          try {
+            & ./app/winui/Build-Windows.ps1 *>&1 | Tee-Object -FilePath winui-build.log
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          } catch {
+            $_ | Out-String | Add-Content winui-build.log
+            $failed = $true
+          }
+          if ($failed) {
+            Get-Content winui-build.log -Tail 40 | ForEach-Object { Write-Host "::error title=winui-build::$_" }
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: flowget-winui-installer
-          path: app/winui/artifacts/FlowGet-Setup.exe
-          if-no-files-found: error
+          name: flowget-winui-output
+          path: |
+            app/winui/artifacts/FlowGet-Setup.exe
+            winui-build.log
+          if-no-files-found: warn
 
   # The style of the code is not a matter of taste once more than one person
   # touches it: a line over the width of `rustfmt.toml` is a diff nobody can
