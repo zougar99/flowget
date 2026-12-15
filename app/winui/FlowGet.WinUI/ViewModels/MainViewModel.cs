@@ -207,8 +207,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         var filtered = Downloads.Where(item => MatchesFilter(item) &&
             (_searchText.Length == 0 || item.Name.Contains(_searchText, StringComparison.OrdinalIgnoreCase) ||
              item.Url.Contains(_searchText, StringComparison.OrdinalIgnoreCase))).ToList();
-        VisibleDownloads.Clear();
-        foreach (var item in filtered) VisibleDownloads.Add(item);
+        // Keep existing rows (and the selected item) stable during the 650 ms refresh.
+        for (var index = VisibleDownloads.Count - 1; index >= 0; index--)
+            if (!filtered.Contains(VisibleDownloads[index])) VisibleDownloads.RemoveAt(index);
+        for (var index = 0; index < filtered.Count; index++)
+        {
+            var oldIndex = VisibleDownloads.IndexOf(filtered[index]);
+            if (oldIndex < 0) VisibleDownloads.Insert(index, filtered[index]);
+            else if (oldIndex != index) VisibleDownloads.Move(oldIndex, index);
+        }
         OnPropertyChanged(nameof(VisibleDownloads));
     }
 
@@ -220,6 +227,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         "completed" => item.Status == "completed",
         "failed" => item.Status == "failed",
         "paused" => item.Status == "paused",
+        "cancelled" => item.Status == "cancelled",
         _ => true,
     };
 

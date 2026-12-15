@@ -13,19 +13,21 @@ public sealed partial class MainWindow : Window
 {
     public MainViewModel ViewModel { get; }
     private bool _isClosing;
+    private bool _initialized;
 
     public MainWindow()
     {
+        ViewModel = new MainViewModel(DispatcherQueue.GetForCurrentThread());
         InitializeComponent();
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hwnd);
         AppWindow.GetFromWindowId(windowId).Resize(new SizeInt32(1280, 820));
-        ViewModel = new MainViewModel(DispatcherQueue.GetForCurrentThread());
         RootGrid.DataContext = ViewModel;
         DownloadList.ItemsSource = ViewModel.VisibleDownloads;
         ViewModel.PropertyChanged += ViewModel_PropertyChanged;
         ViewModel.DownloadsUpdated += ViewModel_DownloadsUpdated;
         Closed += MainWindow_Closed;
+        _initialized = true;
         NavView.SelectedItem = NavView.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(x => (x.Tag?.ToString() ?? "") == "all");
         _ = InitializeAsync();
     }
@@ -80,7 +82,8 @@ public sealed partial class MainWindow : Window
         DetailsPane.DataContext = selected;
         DetailsPane.Visibility = selected is null ? Visibility.Collapsed : Visibility.Visible;
         ApprovalButton.Visibility = selected?.NeedsApproval == true ? Visibility.Visible : Visibility.Collapsed;
-        PauseButton.Visibility = selected?.IsActive == true ? Visibility.Visible : Visibility.Collapsed;
+        RejectButton.Visibility = selected?.NeedsApproval == true ? Visibility.Visible : Visibility.Collapsed;
+        PauseButton.Visibility = selected?.Status is "starting" or "downloading" ? Visibility.Visible : Visibility.Collapsed;
         StartButton.Visibility = selected?.Status is "queued" or "paused" ? Visibility.Visible : Visibility.Collapsed;
         RetryButton.Visibility = selected?.Status == "failed" ? Visibility.Visible : Visibility.Collapsed;
         CancelButton.Visibility = selected?.Status is "queued" or "pendingApproval" or "starting" or "downloading" or "paused" ? Visibility.Visible : Visibility.Collapsed;
@@ -96,7 +99,7 @@ public sealed partial class MainWindow : Window
 
     private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
-        if (args.SelectedItem is not NavigationViewItem item) return;
+        if (!_initialized || args.SelectedItem is not NavigationViewItem item) return;
         var filter = item.Tag?.ToString() ?? "all";
         if (filter == "settings")
         {
@@ -115,6 +118,7 @@ public sealed partial class MainWindow : Window
             "completed" => "Successfully finished downloads",
             "paused" => "Transfers paused by you",
             "failed" => "Downloads that need another try",
+            "cancelled" => "Transfers you cancelled or rejected",
             _ => "Manage, inspect and resume your transfers"
         };
         UpdateWindowState();
@@ -131,7 +135,7 @@ public sealed partial class MainWindow : Window
         {
             Title = "New download",
             Content = panel,
-            PrimaryButtonText = "Download",
+            PrimaryButtonText = "Add to queue",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = RootGrid.XamlRoot
@@ -163,16 +167,19 @@ public sealed partial class MainWindow : Window
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
+        if (!_initialized) return;
         ViewModel.SetSearch(SearchBox.Text);
         UpdateWindowState();
     }
 
     private void DownloadList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (!_initialized) return;
         ViewModel.SelectedDownload = DownloadList.SelectedItem as DownloadItem;
     }
 
     private async void ApproveSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(() => ViewModel.StartSelectedAsync(), "Could not approve download");
+    private async void RejectSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(() => ViewModel.RejectSelectedAsync(), "Could not reject download");
     private async void PauseSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(() => ViewModel.PauseSelectedAsync(), "Could not pause download");
     private async void StartSelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(() => ViewModel.StartSelectedAsync(), "Could not start download");
     private async void RetrySelected_Click(object sender, RoutedEventArgs e) => await RunActionAsync(() => ViewModel.RetrySelectedAsync(), "Could not retry download");
