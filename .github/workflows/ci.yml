@@ -464,7 +464,7 @@ jobs:
             $failed = $true
           }
           if ($failed) {
-            $diagnostics = Select-String -Path winui-build.log -Pattern '(?i)(error\s+(MC|WMC|XDG|MSB)\d+|error|failed|exception|not found|cannot|exit code)' | Select-Object -Last 30
+            $diagnostics = Select-String -Path winui-build.log -Pattern '(?i)(: error(\[|:|\s)|error\s+(MC|WMC|XDG|MSB)\d+|(?:build|publish|compile|xaml).{0,30}(failed|error)|exception|exit code|XamlCompiler\.exe)' | Select-Object -Last 30
             $diagnostics | ForEach-Object { Write-Host "::error title=winui-build::$($_.Line)" }
             if (-not $diagnostics) {
               Get-Content winui-build.log -Tail 40 | ForEach-Object { Write-Host "::error title=winui-build::$_" }
