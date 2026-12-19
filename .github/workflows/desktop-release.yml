@@ -1,31 +1,75 @@
 name: Native Windows installer
 
-# Manual builds only until the native build and installation are validated.
+# Publish only the exact installer that passed CI for the selected commit.
 on:
   workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: Successful CI push run containing flowget-native-installer
+        required: true
+        type: string
+      tag:
+        description: Release tag (must match the package version, e.g. v0.8.1)
+        required: true
+        type: string
 
 permissions:
-  contents: read
+  contents: write
+  actions: read
 
 jobs:
-  windows:
-    runs-on: windows-latest
+  publish:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: . -> target
-      - name: Install Inno Setup
-        shell: pwsh
+      - name: Verify CI and release version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.ci_run_id }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          choco install innosetup --yes --no-progress
-          Add-Content $env:GITHUB_PATH 'C:\Program Files (x86)\Inno Setup 6'
-      - name: Build native application and installer
-        shell: pwsh
-        run: ./app/native/Build-Windows.ps1
-      - uses: actions/upload-artifact@v4
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo 'Invalid CI run ID'; exit 1; }
+          version=$(sed -n '/^\[package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml)
+          [[ "$RELEASE_TAG" == "v$version" ]] || { echo 'Tag does not match Cargo.toml'; exit 1; }
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          [[ $(jq -r '.head_sha' <<< "$run") == "$GITHUB_SHA" ]] || { echo 'CI commit does not match this workflow commit'; exit 1; }
+          [[ $(jq -r '.conclusion' <<< "$run") == success ]] || { echo 'CI did not succeed'; exit 1; }
+          [[ $(jq -r '.event' <<< "$run") == push && $(jq -r '.name' <<< "$run") == CI ]] || { echo 'Not a CI push run'; exit 1; }
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" >/dev/null 2>&1; then
+            echo 'Tag already exists; refusing to replace a release'; exit 1
+          fi
+      - name: Download tested Windows installer
+        uses: actions/download-artifact@v4
         with:
-          name: FlowGet-native-windows
-          path: app/native/artifacts/FlowGet-Setup.exe
-          if-no-files-found: error
+          name: flowget-native-installer
+          path: release
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ci_run_id }}
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          test -s release/FlowGet-Setup.exe
+          (cd release && sha256sum FlowGet-Setup.exe > SHA256SUMS.txt)
+          cat > release/notes.md <<'NOTES'
+          ## Windows native application
+
+          Download **FlowGet-Setup.exe** to install the Rust desktop application.
+          The installer includes the software OpenGL renderer used by FlowGet.
+
+          The installer is unsigned, so Windows SmartScreen may display a warning.
+          Browser integration and the legacy command-line interface are not enabled
+          in this build. The installed application does not use the experimental
+          backend's data store.
+
+          CI built and tested the installer, including launching and reopening the
+          installed application. See SHA256SUMS.txt to verify the downloaded file.
+          NOTES
+          gh release create "$RELEASE_TAG" release/FlowGet-Setup.exe release/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "FlowGet ${RELEASE_TAG#v} — Windows native" \
+            --notes-file release/notes.md --latest

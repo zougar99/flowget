@@ -11,7 +11,7 @@
 [Setup]
 AppId={{CF7DFE56-6BE9-4B2A-9ED7-23B415BBEA7D}
 AppName=FlowGet
-AppVersion=0.7.2
+AppVersion=0.8.1
 AppPublisher=FlowGet
 SetupIconFile={#IconFile}
 DefaultDirName={autopf}\FlowGet
