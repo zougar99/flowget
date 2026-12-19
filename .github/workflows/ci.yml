@@ -194,7 +194,18 @@ jobs:
           workspaces: app/backend -> app/backend/target
       - name: Test native backend and download engine integration
         working-directory: app/backend
-        run: cargo test --all-targets
+        shell: bash
+        run: |
+          set +e
+          cargo test --all-targets --color never > native-backend-test.log 2>&1
+          code=$?
+          if [ "$code" -ne 0 ]; then
+            tail -80 native-backend-test.log
+            grep -E '^error|^ *--> |^test .*FAILED|^failures:|^thread .*panicked|^  (left|right):' native-backend-test.log | tail -8 | while IFS= read -r line; do
+              echo "::error title=native backend::$line"
+            done
+          fi
+          exit "$code"
       - name: Test download rules
         working-directory: app/rules
         run: cargo test
