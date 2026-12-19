@@ -193,11 +193,17 @@ fn lock_pid(path: &std::path::Path) -> u32 {
 
 fn native_lock_owner_alive(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
-    { pid != 0 && std::path::Path::new(&format!("/proc/{pid}")).exists() }
+    {
+        pid != 0 && std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
     #[cfg(target_os = "windows")]
-    { pid != 0 && native_owner_is_alive(pid) }
+    {
+        pid != 0 && native_owner_is_alive(pid)
+    }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    { pid != 0 && process_is_alive(pid) }
+    {
+        pid != 0 && process_is_alive(pid)
+    }
 }
 
 /// Claim the native UI lock without probing the legacy localhost bridge.
@@ -213,12 +219,15 @@ pub fn claim_native_instance_lock() -> std::io::Result<bool> {
         std::fs::create_dir_all(parent)?;
     }
     let create = || -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
         write!(file, "{} {}", std::process::id(), IPC_PORT)
     };
     match create() {
         Ok(()) => return Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
     if native_lock_owner_alive(lock_pid(&path)) {
@@ -275,7 +284,9 @@ fn native_owner_is_alive(pid: u32) -> bool {
         let owner = std::path::Path::new(&path).file_name();
         let ours = std::env::current_exe().ok();
         match (owner, ours.as_deref().and_then(std::path::Path::file_name)) {
-            (Some(owner), Some(ours)) => owner.to_string_lossy().eq_ignore_ascii_case(&ours.to_string_lossy()),
+            (Some(owner), Some(ours)) => owner
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&ours.to_string_lossy()),
             _ => true,
         }
     }
@@ -289,21 +300,31 @@ pub fn restore_native_instance_window() -> bool {
     type Window = *mut c_void;
     #[link(name = "user32")]
     extern "system" {
-        fn EnumWindows(callback: unsafe extern "system" fn(Window, isize) -> i32, data: isize) -> i32;
+        fn EnumWindows(
+            callback: unsafe extern "system" fn(Window, isize) -> i32,
+            data: isize,
+        ) -> i32;
         fn GetWindowThreadProcessId(window: Window, pid: *mut u32) -> u32;
         fn GetWindowTextW(window: Window, text: *mut u16, max: i32) -> i32;
         fn ShowWindowAsync(window: Window, command: i32) -> i32;
         fn SetForegroundWindow(window: Window) -> i32;
     }
-    struct Search { pid: u32, found: bool }
+    struct Search {
+        pid: u32,
+        found: bool,
+    }
     unsafe extern "system" fn visit(window: Window, data: isize) -> i32 {
         let search = &mut *(data as *mut Search);
         let mut pid = 0;
         GetWindowThreadProcessId(window, &mut pid);
-        if pid != search.pid { return 1; }
+        if pid != search.pid {
+            return 1;
+        }
         let mut title = [0u16; 128];
         let len = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32);
-        if len <= 0 || String::from_utf16_lossy(&title[..len as usize]) != "FlowGet - Download Manager" {
+        if len <= 0
+            || String::from_utf16_lossy(&title[..len as usize]) != "FlowGet - Download Manager"
+        {
             return 1;
         }
         // SW_RESTORE shows a hidden or minimized window without blocking on
@@ -320,9 +341,13 @@ pub fn restore_native_instance_window() -> bool {
     } else {
         legacy_pid
     };
-    if pid == 0 || !native_owner_is_alive(pid) { return false; }
+    if pid == 0 || !native_owner_is_alive(pid) {
+        return false;
+    }
     let mut search = Search { pid, found: false };
-    unsafe { EnumWindows(visit, &mut search as *mut Search as isize); }
+    unsafe {
+        EnumWindows(visit, &mut search as *mut Search as isize);
+    }
     search.found
 }
 

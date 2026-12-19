@@ -132,7 +132,9 @@ fn main() {
                 return;
             }
             Err(error) => {
-                show_startup_error(&format!("Could not access the FlowGet instance lock: {error}"));
+                show_startup_error(&format!(
+                    "Could not access the FlowGet instance lock: {error}"
+                ));
                 std::process::exit(1);
             }
         }
