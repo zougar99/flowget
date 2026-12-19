@@ -112,7 +112,7 @@ fn main() {
     let (_ipc_tx, ipc_rx) = mpsc::channel::<ipc::IpcRequest>();
     let (_api_tx, api_rx) = mpsc::channel::<api::ApiRequest>();
     if !ephemeral && !ipc::claim_native_instance_lock() {
-        eprintln!("FlowGet is already running.");
+        show_startup_error("FlowGet is already running. Check the taskbar and system tray.");
         return;
     }
 
@@ -165,8 +165,32 @@ fn main() {
         eprintln!("{message}");
         if let Some(path) = std::env::var_os("FLOWGET_STARTUP_LOG") {
             let _ = std::fs::write(path, &message);
+        } else {
+            show_startup_error(&format!(
+                "{message}\n\nPlease reinstall FlowGet or update your graphics driver."
+            ));
         }
         std::process::exit(1);
+    }
+}
+
+fn show_startup_error(message: &str) {
+    eprintln!("{message}");
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn MessageBoxW(
+                window: *mut std::ffi::c_void,
+                text: *const u16,
+                title: *const u16,
+                flags: u32,
+            ) -> i32;
+        }
+        let text: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+        let title: Vec<u16> = "FlowGet".encode_utf16().chain(std::iter::once(0)).collect();
+        // The strings are NUL-terminated and remain alive for the call.
+        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x10) };
     }
 }
 

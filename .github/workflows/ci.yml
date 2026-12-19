@@ -238,25 +238,13 @@ jobs:
             $executable = Join-Path $destination 'flowget.exe'
             if (-not (Test-Path $executable)) { throw 'Installer did not install flowget.exe.' }
 
-            # GitHub's headless Windows VM exposes only OpenGL 1.1. Use a
-            # pinned Mesa llvmpipe renderer in this temporary install only;
-            # it is not part of the packaged application.
-            $archive = Join-Path $env:RUNNER_TEMP 'mesa.7z'
-            $mesa = Join-Path $env:RUNNER_TEMP 'mesa'
-            $url = 'https://github.com/pal1000/mesa-dist-win/releases/download/26.2.8/mesa3d-26.2.8-release-msvc.7z'
-            Invoke-WebRequest -Uri $url -OutFile $archive
-            $expected = 'e4d6da116961fc5ab94c0b94ec3717a2f1c6fb93571d39f7544a20bb56c13c53'
-            if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Mesa archive checksum mismatch.' }
-            & 'C:\Program Files\7-Zip\7z.exe' x $archive "-o$mesa" -y | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Could not extract the Mesa archive.' }
-            $gl = Get-ChildItem $mesa -Filter opengl32.dll -Recurse | Where-Object { $_.Directory.Name -eq 'x64' } | Select-Object -First 1
-            if (-not $gl) { throw 'Mesa x64 OpenGL driver was not found.' }
-            $gallium = Join-Path $gl.Directory.FullName 'libgallium_wgl.dll'
-            if (-not (Test-Path $gallium)) { throw 'Mesa x64 Gallium driver was not found.' }
-            Copy-Item $gl.FullName, $gallium -Destination $destination
-            $env:GALLIUM_DRIVER = 'llvmpipe'
+            foreach ($file in @('opengl32.dll', 'libgallium_wgl.dll', 'THIRD_PARTY_NOTICES.txt')) {
+              if (-not (Test-Path (Join-Path $destination $file))) { throw "Installer did not install $file." }
+            }
+            # Test the actual installed files, with no renderer injected by CI.
+            Remove-Item Env:GALLIUM_DRIVER -ErrorAction SilentlyContinue
             $env:FLOWGET_STARTUP_LOG = Join-Path $env:RUNNER_TEMP 'flowget-startup-error.txt'
-            $app = Start-Process -FilePath $executable -ArgumentList '--demo' -PassThru
+            $app = Start-Process -FilePath $executable -ArgumentList '--show' -PassThru
             try {
               Start-Sleep -Seconds 8
               $app.Refresh()

@@ -5,7 +5,7 @@ and `src/app/` implement its native egui interface, and `engine/` and `domain/`
 provide its Rust download engine and data model. The native application does not
 use C#, a web frontend or a WebView.
 
-On Windows, with Rust and Inno Setup 6 installed, build the executable and installer:
+On Windows, with Rust, 7-Zip and Inno Setup 6 installed, build the executable and installer. The build downloads a pinned, checksum-verified Mesa package from GitHub for application-local OpenGL rendering:
 
 ```powershell
 ./app/native/Build-Windows.ps1

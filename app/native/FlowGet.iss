@@ -28,6 +28,10 @@ WizardStyle=modern
 
 [Files]
 Source: "{#SourceDir}\flowget.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\opengl32.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\libgallium_wgl.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\third_party\*"; DestDir: "{app}\third_party"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked

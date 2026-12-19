@@ -143,7 +143,7 @@ FlowGet's desktop interface and transfer engine are written in Rust. The window
 uses egui/eframe, not a browser or WebView. The C#/WinUI experiment and the
 React/Tauri frontend have been removed from the current application source.
 
-To build the native executable and installer on Windows with Rust and Inno Setup 6:
+To build the native executable and installer on Windows with Rust, 7-Zip and Inno Setup 6 (the build also downloads a pinned, checksum-verified Mesa renderer from GitHub):
 
 ```powershell
 ./app/native/Build-Windows.ps1
