@@ -17,6 +17,14 @@ pub struct Release {
 
 pub const RELEASES: &[Release] = &[
     Release {
+        version: "0.8.1",
+        notes: &[
+            "A native Rust desktop application with a dashboard and live transfers.",
+            "Reopening FlowGet restores its window, and the installer includes a software renderer.",
+            "Browser integration and the legacy command line are not enabled in this build.",
+        ],
+    },
+    Release {
         version: "0.7.2",
         notes: &[
             "The README that comes with the portable copy points at a command that exists instead of a folder that never did.",
