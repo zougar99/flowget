@@ -244,7 +244,9 @@ jobs:
             # Test the actual installed files, with no renderer injected by CI.
             Remove-Item Env:GALLIUM_DRIVER -ErrorAction SilentlyContinue
             $env:FLOWGET_STARTUP_LOG = Join-Path $env:RUNNER_TEMP 'flowget-startup-error.txt'
-            $app = Start-Process -FilePath $executable -ArgumentList '--show' -PassThru
+            # Launch exactly as the installed shortcut does, with no demo or
+            # forced-visibility flags.
+            $app = Start-Process -FilePath $executable -PassThru
             try {
               Start-Sleep -Seconds 8
               $app.Refresh()
@@ -252,6 +254,7 @@ jobs:
                 $detail = if (Test-Path $env:FLOWGET_STARTUP_LOG) { Get-Content $env:FLOWGET_STARTUP_LOG -Raw } else { 'No startup error was logged.' }
                 throw "Native app exited during startup with code $($app.ExitCode). $detail"
               }
+              if ($app.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Native app is running but no visible main window was found.' }
             } finally {
               $app.Refresh()
               if (-not $app.HasExited) {
