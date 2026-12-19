@@ -230,25 +230,31 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $installer = (Resolve-Path app/native/artifacts/FlowGet-Setup.exe).Path
-          $destination = Join-Path $env:RUNNER_TEMP 'flowget-native-smoke'
-          $setup = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$destination") -Wait -PassThru
-          if ($setup.ExitCode -ne 0) { throw "Installer exited with code $($setup.ExitCode)." }
-          $executable = Join-Path $destination 'flowget.exe'
-          if (-not (Test-Path $executable)) { throw 'Installer did not install flowget.exe.' }
-          $app = Start-Process -FilePath $executable -ArgumentList '--demo' -PassThru
           try {
-            Start-Sleep -Seconds 8
-            $app.Refresh()
-            if ($app.HasExited) { throw "Native app exited during startup with code $($app.ExitCode)." }
-          } finally {
-            $app.Refresh()
-            if (-not $app.HasExited) {
-              if (-not $app.CloseMainWindow()) { $app.Kill() }
-              if (-not $app.WaitForExit(10000)) { $app.Kill(); $app.WaitForExit() }
+            $installer = (Resolve-Path app/native/artifacts/FlowGet-Setup.exe).Path
+            $destination = Join-Path $env:RUNNER_TEMP 'flowget-native-smoke'
+            $setup = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$destination") -Wait -PassThru
+            if ($setup.ExitCode -ne 0) { throw "Installer exited with code $($setup.ExitCode)." }
+            $executable = Join-Path $destination 'flowget.exe'
+            if (-not (Test-Path $executable)) { throw 'Installer did not install flowget.exe.' }
+            $app = Start-Process -FilePath $executable -ArgumentList '--demo' -PassThru
+            try {
+              Start-Sleep -Seconds 8
+              $app.Refresh()
+              if ($app.HasExited) { throw "Native app exited during startup with code $($app.ExitCode)." }
+            } finally {
+              $app.Refresh()
+              if (-not $app.HasExited) {
+                if (-not $app.CloseMainWindow()) { $app.Kill() }
+                if (-not $app.WaitForExit(10000)) { $app.Kill(); $app.WaitForExit() }
+              }
             }
+          } catch {
+            Write-Host "::error title=native installer smoke test::$($_.Exception.Message)"
+            throw
           }
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: flowget-native-installer
           path: app/native/artifacts/FlowGet-Setup.exe
