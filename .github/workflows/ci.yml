@@ -244,6 +244,11 @@ jobs:
             # Test the actual installed files, with no renderer injected by CI.
             Remove-Item Env:GALLIUM_DRIVER -ErrorAction SilentlyContinue
             $env:FLOWGET_STARTUP_LOG = Join-Path $env:RUNNER_TEMP 'flowget-startup-error.txt'
+            # Simulate a stale lock whose PID has since been reused by this
+            # PowerShell process. It must not be mistaken for FlowGet.
+            $lockFolder = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'FlowGet'
+            New-Item -ItemType Directory -Force -Path $lockFolder | Out-Null
+            Set-Content -Path (Join-Path $lockFolder 'instance.lock') -Value "$PID 1003"
             # Launch exactly as the installed shortcut does, with no demo or
             # forced-visibility flags.
             $app = Start-Process -FilePath $executable -PassThru
@@ -255,6 +260,26 @@ jobs:
                 throw "Native app exited during startup with code $($app.ExitCode). $detail"
               }
               if ($app.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Native app is running but no visible main window was found.' }
+
+              # Reopening the installed shortcut should restore the original
+              # window, not show an error or launch a second engine.
+              Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class FlowGetWindows { [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd); }'
+              [FlowGetWindows]::ShowWindowAsync($app.MainWindowHandle, 6) | Out-Null
+              Start-Sleep -Seconds 2
+              if (-not [FlowGetWindows]::IsIconic($app.MainWindowHandle)) { throw 'Could not minimize the first window for the reopen test.' }
+              $second = Start-Process -FilePath $executable -PassThru
+              try {
+                if (-not $second.WaitForExit(10000)) { throw 'Second launch did not exit after requesting window restore.' }
+                if ($second.ExitCode -ne 0) { throw "Second launch failed with code $($second.ExitCode)." }
+                Start-Sleep -Seconds 2
+                $app.Refresh()
+                if ($app.HasExited -or [FlowGetWindows]::IsIconic($app.MainWindowHandle)) {
+                  throw 'Reopening did not restore the original window.'
+                }
+              } finally {
+                $second.Refresh()
+                if (-not $second.HasExited) { $second.Kill(); $second.WaitForExit() }
+              }
             } finally {
               $app.Refresh()
               if (-not $app.HasExited) {
@@ -293,7 +318,7 @@ jobs:
         shell: bash
         run: |
           cargo fmt --all --check && exit 0
-          if [ "$GITHUB_REF" != "refs/heads/arena/fe3056df-flowget" ]; then
+          if [ "$GITHUB_REF" != "refs/heads/arena/66c4e2c2-flowget" ]; then
             echo "::error title=rustfmt::the tree is not formatted: run cargo fmt"
             exit 1
           fi

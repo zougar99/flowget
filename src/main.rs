@@ -119,9 +119,23 @@ fn main() {
     // browser bridge is started by the native application.
     let (_ipc_tx, ipc_rx) = mpsc::channel::<ipc::IpcRequest>();
     let (_api_tx, api_rx) = mpsc::channel::<api::ApiRequest>();
-    if !ephemeral && !ipc::claim_native_instance_lock() {
-        show_startup_error("FlowGet is already running. Check the taskbar and system tray.");
-        return;
+    if !ephemeral {
+        match ipc::claim_native_instance_lock() {
+            Ok(true) => {}
+            Ok(false) => {
+                if !ipc::restore_native_instance_window() {
+                    show_startup_error(
+                        "FlowGet is already running, but its window could not be restored. \
+                         Check the taskbar or system tray. If it is stuck, end FlowGet in Task Manager and try again.",
+                    );
+                }
+                return;
+            }
+            Err(error) => {
+                show_startup_error(&format!("Could not access the FlowGet instance lock: {error}"));
+                std::process::exit(1);
+            }
+        }
     }
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
@@ -166,7 +180,7 @@ fn main() {
         }),
     );
     if !ephemeral {
-        ipc::release_instance_lock();
+        ipc::release_native_instance_lock();
     }
     if let Err(err) = result {
         let message = format!("Native window could not start: {err:?}");
