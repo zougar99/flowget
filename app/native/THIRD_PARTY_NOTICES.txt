@@ -1,0 +1,12 @@
+FlowGet includes the following application-local graphics components:
+
+Mesa 26.2.8 (opengl32.dll and libgallium_wgl.dll), distributed by
+mesa-dist-win. Mesa is developed by its contributors; its components are
+subject to multiple licenses. See third_party/mesa/LICENSE-AND-COPYRIGHT.rst
+and the accompanying third_party/mesa/licenses directory. Source and licensing
+information: https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-26.2.8
+Windows distribution: https://github.com/pal1000/mesa-dist-win/releases/tag/26.2.8
+Distribution scripts: see third_party/mesa/DISTRIBUTION-LICENSE.txt.
+
+These files are installed beside FlowGet only and do not replace Windows
+system graphics files.

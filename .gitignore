@@ -38,5 +38,6 @@ Desktop.ini
 # The desktop app: dependencies and the build output are not sources.
 app/node_modules/
 app/dist/
-app/src-tauri/target/
+app/backend/target/
+app/native/artifacts/
 site/.cache/

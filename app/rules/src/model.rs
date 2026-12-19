@@ -126,7 +126,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "dark".into(),
-            accent: "flow".into(),
+            accent: "violet".into(),
             density: "comfortable".into(),
             max_connections: 8,
             global_speed_limit: 0,
