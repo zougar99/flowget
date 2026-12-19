@@ -6012,11 +6012,15 @@ impl FlowGetApp {
         let recent = recent_downloads(&self.rows);
         let pending = self.pending_approvals().len();
         let can_start = self.rows.iter().any(|row| {
-            matches!(row.d.status, Status::Paused | Status::Queued | Status::Error)
+            matches!(
+                row.d.status,
+                Status::Paused | Status::Queued | Status::Error
+            )
         });
-        let can_pause = self.rows.iter().any(|row| {
-            matches!(row.d.status, Status::Downloading | Status::Queued)
-        });
+        let can_pause = self
+            .rows
+            .iter()
+            .any(|row| matches!(row.d.status, Status::Downloading | Status::Queued));
 
         // The numbers ease towards their new value instead of jumping; the
         // frame keeps being repainted, so the animation is smooth.
@@ -6066,10 +6070,16 @@ impl FlowGetApp {
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add_enabled(can_pause, egui::Button::new("Pause all")).clicked() {
+                        if ui
+                            .add_enabled(can_pause, egui::Button::new("Pause all"))
+                            .clicked()
+                        {
                             pause_all = true;
                         }
-                        if ui.add_enabled(can_start, egui::Button::new("Start all")).clicked() {
+                        if ui
+                            .add_enabled(can_start, egui::Button::new("Start all"))
+                            .clicked()
+                        {
                             start_all = true;
                         }
                         if ui
@@ -6091,10 +6101,8 @@ impl FlowGetApp {
                 ui.horizontal(|ui| {
                     dashboard_card(ui, theme, card_w, card_h, "Active now", |ui| {
                         ui.horizontal(|ui| {
-                            let (dot, _) = ui.allocate_exact_size(
-                                Vec2::new(11.0, 11.0),
-                                Sense::hover(),
-                            );
+                            let (dot, _) =
+                                ui.allocate_exact_size(Vec2::new(11.0, 11.0), Sense::hover());
                             // A live dot: it breathes while something downloads.
                             let color = if data.active > 0 {
                                 mix(panel_fill(theme), accent(), 0.35 + 0.65 * pulse)
@@ -6103,13 +6111,10 @@ impl FlowGetApp {
                             };
                             ui.painter().circle_filled(dot.center(), 4.2, color);
                             ui.label(
-                                RichText::new(format!(
-                                    "{}",
-                                    active_shown.round() as u64
-                                ))
-                                .size(26.0)
-                                .strong()
-                                .color(if data.active > 0 { accent() } else { green() }),
+                                RichText::new(format!("{}", active_shown.round() as u64))
+                                    .size(26.0)
+                                    .strong()
+                                    .color(if data.active > 0 { accent() } else { green() }),
                             );
                         });
                         ui.label(
@@ -6192,11 +6197,9 @@ impl FlowGetApp {
                         );
                         ui.add_space(2.0);
                         ui.label(
-                            RichText::new(
-                                "Paste a download link to get started.",
-                            )
-                            .size(11.0)
-                            .color(muted_color()),
+                            RichText::new("Paste a download link to get started.")
+                                .size(11.0)
+                                .color(muted_color()),
                         );
                         ui.add_space(10.0);
                         if ui
@@ -6287,10 +6290,13 @@ impl FlowGetApp {
                                         if ui
                                             .add(
                                                 egui::Button::new(
-                                                    RichText::new(ellipsize(&download.filename, 58))
-                                                        .size(12.0)
-                                                        .strong()
-                                                        .color(text_color()),
+                                                    RichText::new(ellipsize(
+                                                        &download.filename,
+                                                        58,
+                                                    ))
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(text_color()),
                                                 )
                                                 .frame(false),
                                             )
@@ -6345,7 +6351,12 @@ impl FlowGetApp {
                             );
                             return;
                         }
-                        let biggest = data.categories.first().map(|entry| entry.1).unwrap_or(1).max(1);
+                        let biggest = data
+                            .categories
+                            .first()
+                            .map(|entry| entry.1)
+                            .unwrap_or(1)
+                            .max(1);
                         for (category, size, count) in data.categories.iter().take(5) {
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -6375,7 +6386,11 @@ impl FlowGetApp {
                                 bar.min,
                                 Vec2::new(bar.width() * fraction, bar.height()),
                             );
-                            ui.painter().rect_filled(filled, 2.0, status_color_for_category(*category, theme));
+                            ui.painter().rect_filled(
+                                filled,
+                                2.0,
+                                status_color_for_category(*category, theme),
+                            );
                             ui.add_space(5.0);
                         }
                     });
@@ -6407,9 +6422,7 @@ impl FlowGetApp {
                                 ui.label(RichText::new(text).size(10.5).color(text_color()));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
-                                        RichText::new(when.as_str())
-                                            .size(9.0)
-                                            .color(muted_color()),
+                                        RichText::new(when.as_str()).size(9.0).color(muted_color()),
                                     );
                                 });
                             });
@@ -6428,9 +6441,7 @@ impl FlowGetApp {
                         for (name, size) in data.largest.iter().take(5) {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(name.as_str())
-                                        .size(10.5)
-                                        .color(text_color()),
+                                    RichText::new(name.as_str()).size(10.5).color(text_color()),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
@@ -15574,17 +15585,20 @@ fn draw_empty_state(
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(76.0), Sense::hover());
         let painter = ui.painter();
         let (outer_ring, inner_ring) = match theme {
-            Theme::Light => (Color32::from_rgb(0xEA, 0xF1, 0xFA), Color32::from_rgb(0xD8, 0xE7, 0xF8)),
-            Theme::Dark => (Color32::from_rgb(0x2A, 0x2D, 0x32), Color32::from_rgb(0x1E, 0x20, 0x24)),
+            Theme::Light => (
+                Color32::from_rgb(0xEA, 0xF1, 0xFA),
+                Color32::from_rgb(0xD8, 0xE7, 0xF8),
+            ),
+            Theme::Dark => (
+                Color32::from_rgb(0x2A, 0x2D, 0x32),
+                Color32::from_rgb(0x1E, 0x20, 0x24),
+            ),
         };
         painter.circle_filled(rect.center(), 36.0, outer_ring);
         painter.circle_filled(rect.center(), 27.0, inner_ring);
         let center = rect.center();
         painter.rect_filled(
-            Rect::from_center_size(
-                egui::pos2(center.x, center.y - 5.0),
-                Vec2::new(5.0, 16.0),
-            ),
+            Rect::from_center_size(egui::pos2(center.x, center.y - 5.0), Vec2::new(5.0, 16.0)),
             2.0,
             accent(),
         );
