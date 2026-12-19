@@ -6,6 +6,14 @@ use std::sync::mpsc;
 use std::sync::Arc;
 
 fn main() {
+    // The Windows installer ships Mesa beside the executable. Select the
+    // reliable software driver unless the user explicitly chose another one;
+    // Mesa's automatic D3D12 selection can fail on headless or older systems.
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("GALLIUM_DRIVER").is_none() {
+        std::env::set_var("GALLIUM_DRIVER", "llvmpipe");
+    }
+
     let mut screenshot: Option<PathBuf> = None;
     let mut demo = false;
     let mut dialog: Option<String> = None;
