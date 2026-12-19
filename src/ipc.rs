@@ -178,6 +178,34 @@ pub fn claim_instance_lock() -> bool {
     create_lock(&path)
 }
 
+/// Claim the native UI lock without probing the legacy localhost bridge.
+/// An existing live owner is respected even if it does not publish a port.
+pub fn claim_native_instance_lock() -> bool {
+    let path = instance_lock_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if create_lock(&path) {
+        return true;
+    }
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        let pid = text
+            .split_whitespace()
+            .next()
+            .and_then(|p| p.parse::<u32>().ok())
+            .unwrap_or(0);
+        #[cfg(target_os = "linux")]
+        let alive = pid != 0 && std::path::Path::new(&format!("/proc/{pid}")).exists();
+        #[cfg(not(target_os = "linux"))]
+        let alive = pid != 0 && process_is_alive(pid);
+        if alive {
+            return false;
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    create_lock(&path)
+}
+
 /// True when the process that owns the lock is still running.
 ///
 /// The pid is checked first (it is the cheapest and the most certain sign);

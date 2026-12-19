@@ -5,8 +5,7 @@
 members = ["domain", "engine"]
 exclude = [
   "installer",
-  # The desktop app is its own workspace: it builds with the Tauri toolchain,
-  # and a `cargo test` at the root must not try to compile a webview.
+  # The native desktop backend and rules each have their own workspace.
   "app",
 ]
 

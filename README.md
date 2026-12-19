@@ -137,32 +137,24 @@ letters yet, so **Darija in Latin characters is the comfortable choice** today.
 
 ## Install
 
-### From a release (no toolchain)
+### Native Rust Windows application
 
-Grab the file for your platform from **[Releases](https://github.com/zougar99/flowget/releases/latest)**:
+FlowGet's desktop interface and transfer engine are written in Rust. The window
+uses egui/eframe, not a browser or WebView. The C#/WinUI experiment and the
+React/Tauri frontend have been removed from the current application source.
 
-| Platform | File | What it is |
-|---|---|---|
-| Windows | `FlowGet_<version>_x64-setup.exe` | the NSIS setup — recommended, installs per user |
-| Windows | `FlowGet_<version>_x64_en-US.msi` | an MSI, for a managed machine |
-| Windows | `FlowGet-<version>-portable.exe` | no install, no admin: download and double-click |
-| Linux | `FlowGet_<version>_amd64.deb` | `sudo apt install ./FlowGet_*.deb` |
-| Linux | `FlowGet_<version>_amd64.AppImage` | `chmod +x` then run |
+To build the native executable and installer on Windows with Rust and Inno Setup 6:
 
-The installers are not code-signed, so SmartScreen shows *"Windows protected your
-PC"* on first run: **More info → Run anyway**. Every release also publishes a
-`SHA256SUMS`; `docs/release/INSTALL.md` explains how to check a file before
-running it, and what the program needs.
+```powershell
+./app/native/Build-Windows.ps1
+```
 
-The files are built by CI on a tag, on Windows and Ubuntu, so what is published is
-exactly what the repository says: no local build, no Rust, no trust in a stranger's zip.
-
-### The old program, and the new one
-
-Releases up to **v0.7.2** ship the egui program (`FlowGet-Setup.exe`,
-`flowget-portable-<version>.zip`). From **v0.8.0** the release carries the desktop
-app — a React front end on a Tauri 2 shell. The two are built by two workflows; the
-old one moved to the `legacy-v*` tag prefix when the new one took `v*`.
+The resulting installer is `app/native/artifacts/FlowGet-Setup.exe`. The current
+build has not yet been verified on Windows. It does not start localhost APIs;
+the legacy CLI and browser bridge are disabled in this build. The egui app uses
+its own existing Rust state and engine; `app/backend` is a separate experimental
+backend and its state is not automatically migrated or displayed in the egui UI.
+Older releases and the legacy setup tool below are separate from this installer.
 
 ### The setup program (from source)
 

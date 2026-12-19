@@ -1,14 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use flowget::{api, app, cli, ipc, native_host};
-use serde_json::json;
+use flowget::{api, app, cli, ipc};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::Duration;
-
-/// The port the extension connects to (the browser integration module uses 1001;
-/// 1001 belongs to FlowGet itself when it is installed).
 
 fn main() {
     let mut screenshot: Option<PathBuf> = None;
@@ -20,16 +15,14 @@ fn main() {
     let mut portable = false;
     let mut theme: Option<flowget::model::Theme> = None;
     let mut locale: Option<flowget::i18n::Locale> = None;
-    let mut api_port: u16 = api::API_PORT;
     let args: Vec<String> = std::env::args().collect();
 
     // The command line of the app: the commands drive the running instance,
     // the other options belong to the window.
     let command = cli::parse(&args);
     if !matches!(command, cli::Command::Run) {
-        // The command talks to the app that is already running.
-        let code = cli::run(&command);
-        std::process::exit(code);
+        eprintln!("The native build does not enable the legacy localhost command API.");
+        std::process::exit(2);
     }
 
     let mut index = 1;
@@ -91,12 +84,6 @@ fn main() {
                 // server.
                 portable = true;
             }
-            "--api-port" => {
-                if let Some(value) = args.get(index + 1).and_then(|v| v.parse::<u16>().ok()) {
-                    api_port = value;
-                    index += 1;
-                }
-            }
             _ => {}
         }
         index += 1;
@@ -111,12 +98,8 @@ fn main() {
     }
 
     if native_messaging {
-        // Browser native messaging host mode: listen on stdin/stdout.
-        if let Err(err) = native_host::run_native_host() {
-            eprintln!("flowget native messaging host error: {err}");
-            std::process::exit(1);
-        }
-        return;
+        eprintln!("Browser native messaging is not connected in this native build.");
+        std::process::exit(2);
     }
 
     // Only one desktop instance may own the window and the state file.
@@ -124,87 +107,13 @@ fn main() {
     // running instance.
     let ephemeral = screenshot_mode || demo;
 
-    // The local command channel for the browser extension.
-    let (ipc_tx, ipc_rx) = mpsc::channel::<ipc::IpcRequest>();
-    // A copy of the sender, so the port can be opened again if another
-    // program takes it.
-    let ipc_tx_keepalive = ipc_tx.clone();
-    // The channel of the local API (the command line and the scripts).
-    let (api_tx, api_rx) = mpsc::channel::<api::ApiRequest>();
-
-    if !ephemeral {
-        // The lock makes the decision atomic: exactly one instance owns the
-        // window and the state file.
-        //
-        // It is claimed **before** the ports are opened. On Windows a second
-        // socket may take a port that is already in use, so a second copy of
-        // the app would steal the port of the running one — the browser would
-        // then no longer find the app.
-        if !ipc::claim_instance_lock() {
-            // Another instance owns the app: hand the request over and quit.
-            let request = match sniff_media.as_deref() {
-                Some(url) => json!({ "action": "sniff_media", "url": url }),
-                None => json!({ "action": "show" }),
-            };
-            let _ = ipc::send_to_app(&request);
-            return;
-        }
-    }
-
-    let (ipc_port, _ipc_keepalive) = if ephemeral {
-        // Keep the channel open without opening the port: the running
-        // instance must keep it.
-        (None, Some(ipc_tx))
-    } else {
-        match ipc::start_server(ipc_tx) {
-            Ok(port) => (Some(port), None),
-            Err(err) => {
-                eprintln!("flowget ipc server error: {err}");
-                (None, None)
-            }
-        }
-    };
-    // The port is written again and again, so the browser always finds the app
-    // (even when the file was removed by something else). It is also checked:
-    // when the port is really free (another program took it), the app takes
-    // it back.
-    if let Some(port) = ipc_port {
-        ipc::publish_port(port);
-        let tx = ipc_tx_keepalive.clone();
-        std::thread::Builder::new()
-            .name("flowget-port".to_string())
-            .spawn(move || {
-                let mut round = 0u32;
-                loop {
-                    std::thread::sleep(Duration::from_secs(3));
-                    ipc::publish_port(port);
-                    round += 1;
-                    // Every ten seconds: is the port still ours?
-                    if round.is_multiple_of(10) && !ipc::port_is_open(port) {
-                        // Nobody is listening any more: the port was taken away.
-                        let _ = ipc::start_server(tx.clone());
-                    }
-                }
-            })
-            .ok();
-    }
-
-    if !ephemeral {
-        // The token of the local API is created now, so `flowget token` and a
-        // script can use it from the first moment.
-        let _ = flowget::model::bridge_token();
-    }
-    if !ephemeral {
-        // The local API: a script or another program can drive the app
-        // without the browser.
-        match api::start_on(api_tx, api_port) {
-            Ok(port) => {
-                eprintln!("flowget api listening on 127.0.0.1:{port}");
-            }
-            Err(err) => {
-                eprintln!("flowget api server: {err}");
-            }
-        }
+    // The UI and engine run in the same process. No localhost listener or
+    // browser bridge is started by the native application.
+    let (_ipc_tx, ipc_rx) = mpsc::channel::<ipc::IpcRequest>();
+    let (_api_tx, api_rx) = mpsc::channel::<api::ApiRequest>();
+    if !ephemeral && !ipc::claim_native_instance_lock() {
+        eprintln!("FlowGet is already running.");
+        return;
     }
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
@@ -251,7 +160,6 @@ fn main() {
         eprintln!("eframe error: {err:?}");
     }
     if !ephemeral {
-        ipc::remove_port_file();
         ipc::release_instance_lock();
     }
 }
