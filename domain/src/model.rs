@@ -1331,6 +1331,7 @@ pub fn app_data_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         use std::ffi::c_void;
+        #[link(name = "shell32")]
         extern "system" {
             fn SHGetKnownFolderPath(
                 folder: *const u8,
@@ -1338,6 +1339,9 @@ pub fn app_data_dir() -> PathBuf {
                 token: *mut c_void,
                 out: *mut *mut u16,
             ) -> i32;
+        }
+        #[link(name = "ole32")]
+        extern "system" {
             fn CoTaskMemFree(ptr: *mut c_void);
         }
         // FOLDERID_RoamingAppData = {62AB5D82-FDC1-4DC3-A9DD-070D1D49DBC3}

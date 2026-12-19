@@ -178,6 +178,184 @@ pub fn claim_instance_lock() -> bool {
     create_lock(&path)
 }
 
+/// The native application's lock follows its state into the writable user
+/// profile (or the portable data directory), not the installed program folder.
+pub fn native_instance_lock_path() -> PathBuf {
+    crate::model::state_path().with_file_name("instance.lock")
+}
+
+fn lock_pid(path: &std::path::Path) -> u32 {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.split_whitespace().next()?.parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+fn native_lock_owner_alive(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        pid != 0 && std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        pid != 0 && native_owner_is_alive(pid)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        pid != 0 && process_is_alive(pid)
+    }
+}
+
+/// Claim the native UI lock without probing the legacy localhost bridge.
+/// Permission and filesystem errors are reported rather than misidentified as
+/// a running instance. Respect a live owner of the older install-folder lock.
+pub fn claim_native_instance_lock() -> std::io::Result<bool> {
+    let path = native_instance_lock_path();
+    let legacy = instance_lock_path();
+    if legacy != path && native_lock_owner_alive(lock_pid(&legacy)) {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let create = || -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        write!(file, "{} {}", std::process::id(), IPC_PORT)
+    };
+    match create() {
+        Ok(()) => return Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    if native_lock_owner_alive(lock_pid(&path)) {
+        return Ok(false);
+    }
+    std::fs::remove_file(&path)?;
+    match create() {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Release only the lock belonging to this native process.
+pub fn release_native_instance_lock() {
+    let path = native_instance_lock_path();
+    if lock_pid(&path) == std::process::id() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// A PID from an old lock can be reused by an unrelated process after a crash.
+/// When Windows permits it, check the executable name before respecting it.
+#[cfg(target_os = "windows")]
+fn native_owner_is_alive(pid: u32) -> bool {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn QueryFullProcessImageNameW(
+            process: *mut c_void,
+            flags: u32,
+            name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    if !process_is_alive(pid) {
+        return false;
+    }
+    unsafe {
+        let handle = OpenProcess(0x1000, 0, pid);
+        if handle.is_null() {
+            return true; // Do not steal a lock from an inaccessible process.
+        }
+        let mut name = vec![0u16; 32768];
+        let mut size = name.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, name.as_mut_ptr(), &mut size);
+        CloseHandle(handle);
+        if ok == 0 {
+            return true;
+        }
+        let path = String::from_utf16_lossy(&name[..size as usize]);
+        let owner = std::path::Path::new(&path).file_name();
+        let ours = std::env::current_exe().ok();
+        match (owner, ours.as_deref().and_then(std::path::Path::file_name)) {
+            (Some(owner), Some(ours)) => owner
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&ours.to_string_lossy()),
+            _ => true,
+        }
+    }
+}
+
+/// Restore the existing native window without opening a network listener.
+/// Restrict the search to the lock owner and the desktop's exact window title.
+#[cfg(target_os = "windows")]
+pub fn restore_native_instance_window() -> bool {
+    use std::ffi::c_void;
+    type Window = *mut c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(
+            callback: unsafe extern "system" fn(Window, isize) -> i32,
+            data: isize,
+        ) -> i32;
+        fn GetWindowThreadProcessId(window: Window, pid: *mut u32) -> u32;
+        fn GetWindowTextW(window: Window, text: *mut u16, max: i32) -> i32;
+        fn ShowWindowAsync(window: Window, command: i32) -> i32;
+        fn SetForegroundWindow(window: Window) -> i32;
+    }
+    struct Search {
+        pid: u32,
+        found: bool,
+    }
+    unsafe extern "system" fn visit(window: Window, data: isize) -> i32 {
+        let search = &mut *(data as *mut Search);
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, &mut pid);
+        if pid != search.pid {
+            return 1;
+        }
+        let mut title = [0u16; 128];
+        let len = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32);
+        if len <= 0
+            || String::from_utf16_lossy(&title[..len as usize]) != "FlowGet - Download Manager"
+        {
+            return 1;
+        }
+        // SW_RESTORE shows a hidden or minimized window without blocking on
+        // its UI thread; Windows may still decline the foreground request.
+        ShowWindowAsync(window, 9);
+        SetForegroundWindow(window);
+        search.found = true;
+        0
+    }
+    let native_pid = lock_pid(&native_instance_lock_path());
+    let legacy_pid = lock_pid(&instance_lock_path());
+    let pid = if native_pid != 0 && native_owner_is_alive(native_pid) {
+        native_pid
+    } else {
+        legacy_pid
+    };
+    if pid == 0 || !native_owner_is_alive(pid) {
+        return false;
+    }
+    let mut search = Search { pid, found: false };
+    unsafe {
+        EnumWindows(visit, &mut search as *mut Search as isize);
+    }
+    search.found
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn restore_native_instance_window() -> bool {
+    false
+}
+
 /// True when the process that owns the lock is still running.
 ///
 /// The pid is checked first (it is the cheapest and the most certain sign);

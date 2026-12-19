@@ -5,14 +5,13 @@
 members = ["domain", "engine"]
 exclude = [
   "installer",
-  # The desktop app is its own workspace: it builds with the Tauri toolchain,
-  # and a `cargo test` at the root must not try to compile a webview.
+  # The native desktop backend and rules each have their own workspace.
   "app",
 ]
 
 [package]
 name = "flowget"
-version = "0.7.2"
+version = "0.8.1"
 edition = "2021"
 description = "A desktop download manager inspired by classic Windows download managers"
 

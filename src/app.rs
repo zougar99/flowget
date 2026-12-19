@@ -1400,8 +1400,9 @@ impl FlowGetApp {
         };
         let show_options = wanted == "preferences";
         let show_browser = wanted == "browser";
-        // The dashboard can be the page that is shown right away (screenshots).
-        let start_view = if wanted == "dashboard" {
+        // Open on the overview by default; named dialogs still open over the
+        // downloads list, as do transfer/detail screenshot modes.
+        let start_view = if wanted.is_empty() || wanted == "dashboard" {
             View::Dashboard
         } else {
             View::Downloads
@@ -6004,6 +6005,22 @@ impl FlowGetApp {
         let mut add_url = false;
         let mut start_all = false;
         let mut pause_all = false;
+        let mut open_all = false;
+        let mut review_pending = false;
+        let mut open_transfer = None;
+        let mut toggle_transfer = None;
+        let recent = recent_downloads(&self.rows);
+        let pending = self.pending_approvals().len();
+        let can_start = self.rows.iter().any(|row| {
+            matches!(
+                row.d.status,
+                Status::Paused | Status::Queued | Status::Error
+            )
+        });
+        let can_pause = self
+            .rows
+            .iter()
+            .any(|row| matches!(row.d.status, Status::Downloading | Status::Queued));
 
         // The numbers ease towards their new value instead of jumping; the
         // frame keeps being repainted, so the animation is smooth.
@@ -6053,10 +6070,16 @@ impl FlowGetApp {
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Pause all").clicked() {
+                        if ui
+                            .add_enabled(can_pause, egui::Button::new("Pause all"))
+                            .clicked()
+                        {
                             pause_all = true;
                         }
-                        if ui.button("Start all").clicked() {
+                        if ui
+                            .add_enabled(can_start, egui::Button::new("Start all"))
+                            .clicked()
+                        {
                             start_all = true;
                         }
                         if ui
@@ -6078,10 +6101,8 @@ impl FlowGetApp {
                 ui.horizontal(|ui| {
                     dashboard_card(ui, theme, card_w, card_h, "Active now", |ui| {
                         ui.horizontal(|ui| {
-                            let (dot, _) = ui.allocate_exact_size(
-                                Vec2::new(11.0, 11.0),
-                                Sense::hover(),
-                            );
+                            let (dot, _) =
+                                ui.allocate_exact_size(Vec2::new(11.0, 11.0), Sense::hover());
                             // A live dot: it breathes while something downloads.
                             let color = if data.active > 0 {
                                 mix(panel_fill(theme), accent(), 0.35 + 0.65 * pulse)
@@ -6090,13 +6111,10 @@ impl FlowGetApp {
                             };
                             ui.painter().circle_filled(dot.center(), 4.2, color);
                             ui.label(
-                                RichText::new(format!(
-                                    "{}",
-                                    active_shown.round() as u64
-                                ))
-                                .size(26.0)
-                                .strong()
-                                .color(if data.active > 0 { accent() } else { green() }),
+                                RichText::new(format!("{}", active_shown.round() as u64))
+                                    .size(26.0)
+                                    .strong()
+                                    .color(if data.active > 0 { accent() } else { green() }),
                             );
                         });
                         ui.label(
@@ -6179,11 +6197,9 @@ impl FlowGetApp {
                         );
                         ui.add_space(2.0);
                         ui.label(
-                            RichText::new(
-                                "Copy a link, take one over from the browser, or add one right here.",
-                            )
-                            .size(11.0)
-                            .color(muted_color()),
+                            RichText::new("Paste a download link to get started.")
+                                .size(11.0)
+                                .color(muted_color()),
                         );
                         ui.add_space(10.0);
                         if ui
@@ -6196,9 +6212,9 @@ impl FlowGetApp {
                         }
                         ui.add_space(8.0);
                         for tip in [
-                            "The browser companion sends a download here as soon as it starts.",
-                            "A copied link shows up in the corner of the window.",
-                            "Failed downloads are retried by the queue, with the activity log here.",
+                            "Use Add URL to download a file from the web.",
+                            "Pause, resume and inspect transfers from the downloads list.",
+                            "Search the list or choose a category to find your files.",
                         ] {
                             ui.label(
                                 RichText::new(format!("·  {tip}"))
@@ -6220,6 +6236,105 @@ impl FlowGetApp {
                     return;
                 }
 
+                // The overview reads the same live download rows as the list.
+                // Actions are deferred until after drawing so a transfer can
+                // never be started merely by painting or reviewing the page.
+                if pending > 0 {
+                    egui::Frame::NONE
+                        .fill(design::fade(amber(), 0.10))
+                        .stroke(Stroke::new(1.0_f32, design::fade(amber(), 0.35)))
+                        .corner_radius(10.0)
+                        .inner_margin(Margin::symmetric(14, 10))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(format!("{pending} waiting for approval"))
+                                        .strong()
+                                        .color(amber()),
+                                );
+                                ui.label(
+                                    RichText::new("These transfers will not start until approved.")
+                                        .size(11.0)
+                                        .color(muted_color()),
+                                );
+                                if ui.button("Review").clicked() {
+                                    review_pending = true;
+                                }
+                            });
+                        });
+                    ui.add_space(10.0);
+                }
+
+                if !recent.is_empty() {
+                    let width = ui.available_width();
+                    let height = 72.0 + recent.len() as f32 * 54.0;
+                    dashboard_card(ui, theme, width, height, "Recent transfers", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Your latest downloads · click a name for details")
+                                    .size(11.0)
+                                    .color(muted_color()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.button("View all").clicked() {
+                                    open_all = true;
+                                }
+                            });
+                        });
+                        ui.add_space(5.0);
+                        for download in &recent {
+                            ui.push_id(download.id, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width((width - 172.0).max(100.0));
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(ellipsize(
+                                                        &download.filename,
+                                                        58,
+                                                    ))
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(text_color()),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .on_hover_text(&download.filename)
+                                            .clicked()
+                                        {
+                                            open_transfer = Some(download.id);
+                                        }
+                                        ui.add(
+                                            egui::ProgressBar::new(download.fraction())
+                                                .desired_width(ui.available_width())
+                                                .desired_height(5.0),
+                                        );
+                                    });
+                                    ui.vertical(|ui| {
+                                        ui.set_min_width(110.0);
+                                        ui.label(
+                                            RichText::new(download.status.label())
+                                                .size(10.5)
+                                                .color(status_color(download.status)),
+                                        );
+                                        let label = recent_action_label(download.status);
+                                        if ui.small_button(label).clicked() {
+                                            if download.status == Status::PendingApproval {
+                                                open_transfer = Some(download.id);
+                                            } else {
+                                                toggle_transfer = Some(download.id);
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.add_space(4.0);
+                            });
+                        }
+                    });
+                    ui.add_space(10.0);
+                }
+
                 // The live graph and the categories.
                 let wide = (ui.available_width() * 0.58).max(280.0);
                 let narrow = (ui.available_width() - wide - gap).max(190.0);
@@ -6236,7 +6351,12 @@ impl FlowGetApp {
                             );
                             return;
                         }
-                        let biggest = data.categories.first().map(|entry| entry.1).unwrap_or(1).max(1);
+                        let biggest = data
+                            .categories
+                            .first()
+                            .map(|entry| entry.1)
+                            .unwrap_or(1)
+                            .max(1);
                         for (category, size, count) in data.categories.iter().take(5) {
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -6266,7 +6386,11 @@ impl FlowGetApp {
                                 bar.min,
                                 Vec2::new(bar.width() * fraction, bar.height()),
                             );
-                            ui.painter().rect_filled(filled, 2.0, status_color_for_category(*category, theme));
+                            ui.painter().rect_filled(
+                                filled,
+                                2.0,
+                                status_color_for_category(*category, theme),
+                            );
                             ui.add_space(5.0);
                         }
                     });
@@ -6298,9 +6422,7 @@ impl FlowGetApp {
                                 ui.label(RichText::new(text).size(10.5).color(text_color()));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
-                                        RichText::new(when.as_str())
-                                            .size(9.0)
-                                            .color(muted_color()),
+                                        RichText::new(when.as_str()).size(9.0).color(muted_color()),
                                     );
                                 });
                             });
@@ -6319,9 +6441,7 @@ impl FlowGetApp {
                         for (name, size) in data.largest.iter().take(5) {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(name.as_str())
-                                        .size(10.5)
-                                        .color(text_color()),
+                                    RichText::new(name.as_str()).size(10.5).color(text_color()),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
@@ -6346,6 +6466,24 @@ impl FlowGetApp {
         }
         if pause_all {
             self.pause_all();
+        }
+        if let Some(id) = toggle_transfer {
+            self.toggle_row(id);
+        }
+        if open_all || review_pending || open_transfer.is_some() {
+            self.view = View::Downloads;
+            self.active_queue.clear();
+            self.search.clear();
+            self.filter = if review_pending {
+                Filter::PendingApproval
+            } else {
+                Filter::All
+            };
+            if let Some(id) = open_transfer {
+                self.select_only(id);
+                self.prefs.show_details = true;
+                self.dirty = true;
+            }
         }
     }
 
@@ -7285,6 +7423,7 @@ impl FlowGetApp {
                         ui.horizontal(|ui| {
                             if ui.button("Show all downloads").clicked() {
                                 self.filter = Filter::All;
+                                self.active_queue.clear();
                                 self.search.clear();
                             }
                             if !self.search.trim().is_empty()
@@ -15194,6 +15333,30 @@ fn short_hash(hash: &str) -> String {
     hash.chars().take(24).collect()
 }
 
+/// Recent non-archived transfers, newest first, independent of the list filter.
+fn recent_downloads(rows: &[Row]) -> Vec<Download> {
+    let mut downloads: Vec<Download> = rows
+        .iter()
+        .filter(|row| !row.d.archived)
+        .map(|row| row.d.clone())
+        .collect();
+    downloads.sort_by_key(|download| std::cmp::Reverse((download.added_at, download.id)));
+    downloads.truncate(4);
+    downloads
+}
+
+/// The button tells the user exactly what the existing download action will do.
+fn recent_action_label(status: Status) -> &'static str {
+    match status {
+        Status::Queued => "Start",
+        Status::PendingApproval => "Review",
+        Status::Downloading => "Pause",
+        Status::Paused => "Resume",
+        Status::Complete => "Open file",
+        Status::Error => "Retry",
+    }
+}
+
 /// A card of the dashboard: its title and a body built by the caller.
 fn dashboard_card(
     ui: &mut egui::Ui,
@@ -15422,17 +15585,20 @@ fn draw_empty_state(
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(76.0), Sense::hover());
         let painter = ui.painter();
         let (outer_ring, inner_ring) = match theme {
-            Theme::Light => (Color32::from_rgb(0xEA, 0xF1, 0xFA), Color32::from_rgb(0xD8, 0xE7, 0xF8)),
-            Theme::Dark => (Color32::from_rgb(0x2A, 0x2D, 0x32), Color32::from_rgb(0x1E, 0x20, 0x24)),
+            Theme::Light => (
+                Color32::from_rgb(0xEA, 0xF1, 0xFA),
+                Color32::from_rgb(0xD8, 0xE7, 0xF8),
+            ),
+            Theme::Dark => (
+                Color32::from_rgb(0x2A, 0x2D, 0x32),
+                Color32::from_rgb(0x1E, 0x20, 0x24),
+            ),
         };
         painter.circle_filled(rect.center(), 36.0, outer_ring);
         painter.circle_filled(rect.center(), 27.0, inner_ring);
         let center = rect.center();
         painter.rect_filled(
-            Rect::from_center_size(
-                egui::pos2(center.x, center.y - 5.0),
-                Vec2::new(5.0, 16.0),
-            ),
+            Rect::from_center_size(egui::pos2(center.x, center.y - 5.0), Vec2::new(5.0, 16.0)),
             2.0,
             accent(),
         );
@@ -15460,7 +15626,7 @@ fn draw_empty_state(
         );
         ui.add_space(2.0);
         ui.label(
-            RichText::new("The browser companion can also hand a download over, and a copied link shows up in the corner.")
+            RichText::new("Add a link to start a transfer, then follow its progress here.")
                 .size(10.0)
                 .color(card_muted(theme)),
         );
@@ -15615,6 +15781,22 @@ mod tests {
             segments: Vec::new(),
             pause_requested: false,
         }
+    }
+
+    #[test]
+    fn dashboard_recent_downloads_are_sorted_and_hide_archived() {
+        let mut rows: Vec<Row> = (0..6)
+            .map(|id| queued_row(id, Priority::Normal, None))
+            .collect();
+        for row in &mut rows {
+            row.d.added_at = row.d.id as i64;
+        }
+        rows[5].d.archived = true;
+        let ids: Vec<u64> = recent_downloads(&rows).iter().map(|d| d.id).collect();
+        assert_eq!(ids, vec![4, 3, 2, 1]);
+        assert_eq!(recent_action_label(Status::PendingApproval), "Review");
+        assert_eq!(recent_action_label(Status::Complete), "Open file");
+        assert_eq!(recent_action_label(Status::Downloading), "Pause");
     }
 
     #[test]
