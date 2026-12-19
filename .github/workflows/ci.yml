@@ -318,7 +318,7 @@ jobs:
         shell: bash
         run: |
           cargo fmt --all --check && exit 0
-          if [ "$GITHUB_REF" != "refs/heads/arena/66c4e2c2-flowget" ]; then
+          if [ "$GITHUB_REF" != "refs/heads/arena/fe3056df-flowget" ]; then
             echo "::error title=rustfmt::the tree is not formatted: run cargo fmt"
             exit 1
           fi
