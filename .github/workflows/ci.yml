@@ -201,7 +201,7 @@ jobs:
           code=$?
           if [ "$code" -ne 0 ]; then
             tail -80 native-backend-test.log
-            grep -E '^error|^ *--> |^test .*FAILED|^failures:|^thread .*panicked|^  (left|right):' native-backend-test.log | tail -8 | while IFS= read -r line; do
+            grep -E 'unresolved external|undefined reference|LNK[0-9]+|^error|^ *--> |^test .*FAILED|^failures:|^thread .*panicked|^  (left|right):' native-backend-test.log | tail -8 | while IFS= read -r line; do
               echo "::error title=native backend::$line"
             done
           fi
