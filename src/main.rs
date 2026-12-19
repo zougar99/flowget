@@ -140,7 +140,7 @@ fn main() {
         ..Default::default()
     };
 
-    if let Err(err) = eframe::run_native(
+    let result = eframe::run_native(
         "FlowGet",
         native_options,
         Box::new(move |cc| {
@@ -156,11 +156,17 @@ fn main() {
                 locale,
             )))
         }),
-    ) {
-        eprintln!("eframe error: {err:?}");
-    }
+    );
     if !ephemeral {
         ipc::release_instance_lock();
+    }
+    if let Err(err) = result {
+        let message = format!("Native window could not start: {err:?}");
+        eprintln!("{message}");
+        if let Some(path) = std::env::var_os("FLOWGET_STARTUP_LOG") {
+            let _ = std::fs::write(path, &message);
+        }
+        std::process::exit(1);
     }
 }
 

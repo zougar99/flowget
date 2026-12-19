@@ -237,11 +237,15 @@ jobs:
             if ($setup.ExitCode -ne 0) { throw "Installer exited with code $($setup.ExitCode)." }
             $executable = Join-Path $destination 'flowget.exe'
             if (-not (Test-Path $executable)) { throw 'Installer did not install flowget.exe.' }
+            $env:FLOWGET_STARTUP_LOG = Join-Path $env:RUNNER_TEMP 'flowget-startup-error.txt'
             $app = Start-Process -FilePath $executable -ArgumentList '--demo' -PassThru
             try {
               Start-Sleep -Seconds 8
               $app.Refresh()
-              if ($app.HasExited) { throw "Native app exited during startup with code $($app.ExitCode)." }
+              if ($app.HasExited) {
+                $detail = if (Test-Path $env:FLOWGET_STARTUP_LOG) { Get-Content $env:FLOWGET_STARTUP_LOG -Raw } else { 'No startup error was logged.' }
+                throw "Native app exited during startup with code $($app.ExitCode). $detail"
+              }
             } finally {
               $app.Refresh()
               if (-not $app.HasExited) {
